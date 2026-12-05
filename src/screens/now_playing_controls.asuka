@@ -1,0 +1,409 @@
+import ../theme
+import ../models
+import ../stores
+import ../components
+import mygo_core
+
+fn qualityTitle(q: string) -> string = match q { "high" => tr.playerQualityHigh(), "lossless" => tr.playerQualityLossless(), _ => tr.playerQualityStandard() }
+
+fn playModeTitle(mode: string) -> string = match mode {
+  "repeatAll" => tr.playerRepeatAll()
+  "repeatOne" => tr.playerRepeatOne()
+  "shuffle" => tr.playerShuffleOn()
+  _ => tr.playerRepeatOff()
+}
+
+fn playModeIcon(mode: string) -> string = match mode {
+  "shuffle" => "shuffle"
+  "repeatOne" => "repeat.1"
+  _ => "repeat"
+}
+
+component MetaActionButtons(
+  effectiveQuality: string,
+  fg: Color,
+  secondary: Color,
+  primary: Color,
+  canLike: bool,
+  stacked: bool,
+  sidePad: float,
+) {
+  event chooseQuality(q: string)
+  event toggleLike
+  use app: stores.AppStore
+  use player: stores.PlayerStore
+  let env = environment()
+  let p = player.playback
+  let qualityRef = Ref()
+  let qualityPressed = qualityRef.pressed
+  let likeSize = 48.0
+  let likeGlyph = 24.0
+  let likeEndInset = (likeSize - likeGlyph) / 2.0
+  state bounceTick = 0
+  state bounce = false
+  task(bounceTick) {
+    if bounceTick > 0 && !env.reduceMotion {
+      animate(theme.motion(theme.spatialFast, env.reduceMotion)) { bounce = true }
+      await sleep(180ms)
+      animate(theme.motion(theme.spatialFast, env.reduceMotion)) { bounce = false }
+    }
+  }
+  fn qualityAction(q: string) -> Action = .button(title: qualityTitle(q), checked: effectiveQuality == q, run: () => { emit chooseQuality(q) })
+  Row {
+    padding: if stacked { [0, sidePad] } else { [0, 0] }
+    justify: if stacked { .end } else { .start }
+    shrink: if stacked { 1 } else { 0 }
+    minHeight: if stacked { 48 } else { 0 }
+    align: .center; gap: 0
+    if p.pluginId == stores.offlinePluginId() {
+      Row { height: 26; padding: [0, 9]; gap: 4; shrink: 0; align: .center; justify: .center; radius: 999; clip: true; background: secondary.opacity(0.10); border: 0.75; borderColor: secondary.opacity(0.28)
+        Symbol("square.and.arrow.down") { width: 12; height: 12; color: secondary }
+        Text(tr.offlineSourceBadge()) { lines: 1; font: Font(size: 12, weight: .medium); color: fg }
+      }
+    } else {
+      Menu {
+        ref: qualityRef
+        minWidth: 48; minHeight: 48; shrink: 0; radius: 12; clip: true; align: .center; justify: .center; label: "{tr.playerQuality()}: {qualityTitle(effectiveQuality)}"
+        opacity: if qualityPressed { 0.72 } else { 1.0 }
+        actions: [.section(title: "", items: [qualityAction("standard"), qualityAction("high"), qualityAction("lossless")])]
+        Row { height: 26; padding: [0, 9]; gap: 4; align: .center; justify: .center; radius: 999; clip: true; background: secondary.opacity(0.10); border: 0.75; borderColor: secondary.opacity(0.28)
+          Symbol("waveform") { width: 12; height: 12; color: secondary }
+          Text(qualityTitle(effectiveQuality)) { lines: 1; font: Font(size: 12, weight: .medium); color: fg }
+          Symbol("chevron.down") { width: 9; height: 9; color: secondary }
+        }
+      }
+    }
+    if canLike {
+      View {
+        margin: [0, -likeEndInset, 0, 0]; shrink: 0; opacity: if player.likedKnown { 1.0 } else { 0.45 }
+        components.IconControl(if player.liked { "heart.fill" } else { "heart" }, if player.liked { tr.playerUnlike() } else { tr.playerLike() }) {
+          size: likeSize; glyphSize: likeGlyph; glyphScale: if bounce { 1.18 } else { 1.0 }
+          fg: if player.liked { theme.likeHeartColor(env.dark) } else { secondary }
+          on activate {
+            if !player.likePending || player.likedTrackKey != player.trackKey() {
+              app.haptic("confirm"); emit toggleLike; bounceTick += 1
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+pub component CoverControls(
+  compact: bool,
+  lyricsMode: bool = false,
+  morphCover: bool = false,
+  coverSize: float = 0.0,
+  coverStageH: float = 0.0,
+  lyricsVisible: bool = false,
+  morphBusy: bool = false,
+  animateTextWidth: bool = true,
+) {
+  event settings
+  event toggleLike
+  event showCover
+  event openComments
+  event addToPlaylist
+  event openQueue
+  use app: stores.AppStore
+  use player: stores.PlayerStore
+  let env = environment()
+  let p = player.playback
+  let pal = player.albumPalette
+  let fg = theme.hexColor(pal.onSurface, .label)
+  let secondary = theme.hexColor(pal.onSurfaceVariant, .secondaryLabel)
+  let primary = theme.hexColor(pal.primary, .accent)
+  let container = theme.hexColor(pal.surfaceContainer, .secondaryBackground)
+  let activeBg = theme.hexColor(pal.primaryContainer, .accent)
+  let activeFg = theme.hexColor(pal.onPrimaryContainer, .label)
+  let snap = app.pluginById(p.pluginId)
+  let rawQuality = if !p.quality.isEmpty() { p.quality } else { app.preferredQuality }
+  let effectiveQuality = match rawQuality { "high" => "high", "lossless" => "lossless", _ => "standard" }
+  let mode = player.playMode()
+  let modeActive = mode != "sequence"
+  let canLike = snap?.can("like") ?? false
+  let canStream = snap?.can("stream") ?? false
+  let canComment = snap?.can("comments") ?? false
+  let canAdd = snap?.can("addToPlaylist") ?? false
+  let dlItem = app.downloadForTrack(p.pluginId, p.trackId)
+  let dlActive = (dlItem?.status == "queued") || (dlItem?.status == "downloading")
+  let dlDone = dlItem?.status == "completed"
+  let dlStartedMsg = tr.downloadStarted(title: p.title)
+  let dlAlreadyMsg = tr.downloadAlreadyActive(title: p.title)
+  async fn triggerDownload() {
+    if !player.hasTrack() { return }
+    if dlActive {
+      snackbar(dlAlreadyMsg)
+      return
+    }
+    let qTrack = stores.toQueueTrack(p.pluginId, player.currentTrackModel(), p.remoteMode)
+    let r = await app.downloadTrack(qTrack, effectiveQuality)
+    if r.ok { snackbar(dlStartedMsg) } else { report(r) }
+  }
+  // Portrait layout dimensions stay 100% static across Cover <-> Lyrics: every visual
+  // compaction delta is applied via GPU Transform (ViewPropertyAnimator) with constant
+  // `portraitControlsShift = 76dp` so Android performs ZERO measure/layout passes during morph.
+  let hasError = !p.error.isEmpty()
+  let shiftDelta = models.portraitControlsShift
+  let portraitLyrics = !compact && morphCover && lyricsMode
+  let sidePad = if compact { 16.0 } else { 24.0 }
+  let thumbSize = 48.0
+  let thumbGap = 12.0
+  let thumbSlotOffset = thumbSize + thumbGap
+  let textScaleLyrics = 0.82
+  let fontScaleSafe = max(env.fontScale, 1.0)
+  let metaRowH = max(56.0, 56.0 * fontScaleSafe)
+  let thumbTop = (metaRowH - thumbSize) / 2.0
+  state metaWrapperW = 0.0
+  state metaAreaW = 0.0
+  state textCompact = peek(lyricsMode)
+  state dragMs: int? = none
+  state pendingCommitMs: int? = none
+  let shownMs = dragMs ?? player.positionMs
+  fn clearSeek() { pendingCommitMs = none; dragMs = none }
+  task(player.trackKey()) { clearSeek() }
+  // Delay inner TextView ellipsis tightening/widening by the actual Android-scaled VPA
+  // duration so TextView never re-measures mid-flight at 0.5x/1x/2x, while settling
+  // instantaneously when reduced motion, 0x scale, or the no-morph Scroll fallback is active.
+  task((lyricsMode, env.reduceMotion, animateTextWidth)) {
+    if !animateTextWidth {
+      textCompact = lyricsMode
+      return
+    }
+    let waitMs = models.scaledMotionWaitMs(340, app.animatorDurationScale(), env.reduceMotion)
+    if waitMs > 0 { await sleep(waitMs * 1ms) }
+    textCompact = lyricsMode
+  }
+  task(pendingCommitMs) {
+    if let target = pendingCommitMs {
+      if abs(player.positionMs - target) >= 1500 { await sleep(1200ms) }
+      if pendingCommitMs == target { clearSeek() }
+    }
+  }
+  task(player.positionMs) { if let target = pendingCommitMs, abs(player.positionMs - target) < 1500 { clearSeek() } }
+  async fn skip(next: bool) {
+    let valid = if next { player.canSkipNext() } else { player.canSkipPrev() }
+    app.haptic(if valid { "confirm" } else { "reject" })
+    if valid { if next { report(await player.skipNext()) } else { report(await player.skipPrev()) } }
+  }
+  fn chooseQuality(q: string) { player.applyQuality(app, q); app.haptic("tick") }
+  let availW = max(env.width - env.safeLeft - env.safeRight, 280.0)
+  let effectiveWrapperW = if metaWrapperW > 0.0 { metaWrapperW } else if compact { models.compactControlsWidth(availW) } else { availW }
+  // Keep Cover thumb, Title/Artist, Quality, and Like aligned on one horizontal row
+  // whenever width permits (`>= 300dp` in compact landscape, `>= 340dp` in portrait) so
+  // compact bottom actions lift clear of the viewport edge without clipping.
+  let stackMetaActions = models.shouldStackMetaActions(compact, effectiveWrapperW, fontScaleSafe)
+  let fallbackMetaW = if stackMetaActions { max(effectiveWrapperW - sidePad * 2.0, 120.0) } else { max(effectiveWrapperW - sidePad * 2.0 - 110.0, 120.0) }
+  let effectiveMetaW = if metaAreaW > 0.0 { metaAreaW } else { fallbackMetaW }
+  let textScale = if lyricsMode { textScaleLyrics } else { 1.0 }
+  let textTargetLeft = if lyricsMode { thumbSlotOffset } else { 0.0 }
+  // Outer text container keeps fixed width `effectiveMetaW` (owning the scale pivot), so
+  // tightening the inner Column's ellipsis width after the VPA ends never shifts `textTx`.
+  let textTx = models.morphTextTranslateX(effectiveMetaW, textScale, textTargetLeft)
+  let lyricsClipW = max(effectiveMetaW - thumbSlotOffset, 48.0)
+  let textInnerW = if textCompact { min(effectiveMetaW, lyricsClipW / textScaleLyrics) } else { effectiveMetaW }
+  let safeCoverSize = max(coverSize, thumbSize)
+  let thumbScale = thumbSize / safeCoverSize
+  let fitScale = models.portraitCoverFitScale(coverStageH, safeCoverSize)
+  let coverScale = if lyricsMode { thumbScale } else { fitScale }
+  let coverTx = if lyricsMode { 0.0 } else { effectiveWrapperW / 2.0 - (sidePad + thumbSize / 2.0) }
+  let coverTy = if lyricsMode { 0.0 } else { -(coverStageH / 2.0) - 4.0 - (metaRowH / 2.0) }
+  // Pass true screen-space corner radius (28dp -> 12dp) plus `visualScale` so MyGoArtworkFrame
+  // interpolates screen-space radius linearly divided by live scale (zero overshoot!), and
+  // enable native corner/glow animation only during an active morph so non-animated stage
+  // resizes outside `morphBusy` snap radius and scale in lockstep.
+  let coverVisualCorner = if lyricsMode { 12.0 } else { 28.0 }
+  let artMotionMs = if !env.reduceMotion && (morphBusy || animating()) { 340.0 } else { 0.0 }
+  let seekShiftY = if portraitLyrics { 64.0 - shiftDelta } else { 0.0 }
+  let timeShiftY = if portraitLyrics { -4.0 } else { 0.0 }
+  let transportShiftY = if portraitLyrics { 43.0 - shiftDelta } else { 0.0 }
+  let actionsShiftY = if portraitLyrics { 10.0 - shiftDelta } else { 0.0 }
+  let playBtnScale = if portraitLyrics { 58.0 / 76.0 } else { 1.0 }
+  let skipBtnScale = if portraitLyrics { 48.0 / 56.0 } else { 1.0 }
+  let skipBtnShiftX = if portraitLyrics { 19.0 } else { 0.0 }
+  let basePlaySize = if compact { 64.0 } else { 76.0 }
+  let baseSkipSize = if compact { 52.0 } else { 56.0 }
+  let baseSkipGlyph = if compact { 28.0 } else { 30.0 }
+  Column {
+    minWidth: 0
+    gap: if compact { models.compactControlsGap } else { 12 }
+    padding: if compact { [models.compactControlsPadTop, 0, models.compactControlsPadBottom, 0] } else { [4, 0, 12, 0] }
+    if compact {
+      Row {
+        minHeight: 16; align: .center
+        padding: [0, sidePad]; opacity: if lyricsMode { 0.0 } else { 1.0 }; a11yHidden: lyricsMode
+        Text(if p.pluginId == stores.offlinePluginId() { tr.offlineSourceBadge() } else if p.remoteMode { tr.playerRemoteBadge() } else { tr.playerPlayingFrom(source: snap?.displayName() ?? p.pluginId) }) { font: .footnote; lines: 1; color: secondary }
+      }
+    }
+    View {
+      on layout(frame) {
+        if frame.width > 0.0 && abs(frame.width - metaWrapperW) > 0.5 {
+          if morphBusy && !env.reduceMotion { animate(theme.stageSmooth) { metaWrapperW = frame.width } }
+          else { metaWrapperW = frame.width }
+        }
+      }
+      Column {
+        gap: 0
+        Row {
+          padding: [0, sidePad]; align: .center; gap: 8
+          View {
+            grow: 1; minWidth: 0; height: metaRowH; clip: true
+            on layout(frame) {
+              if frame.width > 0.0 && abs(frame.width - metaAreaW) > 0.5 {
+                if morphBusy && !env.reduceMotion { animate(theme.stageSmooth) { metaAreaW = frame.width } }
+                else { metaAreaW = frame.width }
+              }
+            }
+            if morphCover {
+              if lyricsMode {
+                View {
+                  absolute: true; left: 0; top: thumbTop; width: thumbSize; height: thumbSize
+                  role: .button; label: tr.playerCover()
+                  on press { emit showCover }
+                }
+              }
+            } else {
+              View {
+                absolute: true; left: 0; top: thumbTop; width: thumbSize; height: thumbSize
+                a11yHidden: true; hidden: !lyricsVisible
+                opacity: if lyricsMode { 1.0 } else { 0.0 }
+                transform: Transform(scale: if lyricsMode { 1.0 } else { 0.85 })
+                components.Artwork(p.pluginId, player.currentArtworkUrl()) { resolvedPath: player.effectiveArtworkPath(); seedKey: player.trackKey(); monogram: p.title.slice(0, 1); size: thumbSize; cornerRadius: 12 }
+              }
+              if lyricsMode {
+                View {
+                  absolute: true; left: 0; top: thumbTop; width: thumbSize; height: thumbSize
+                  role: .button; label: tr.playerCover()
+                  on press { emit showCover }
+                }
+              }
+            }
+            // Fixed-width outer container owns GPU scale+translate (VPA, zero relayout);
+            // inner Column swaps ellipsis width only after the morph settles.
+            View {
+              absolute: true; left: 0; top: 0; bottom: 0; width: effectiveMetaW
+              transform: Transform(x: textTx, scale: textScale)
+              Column {
+                width: textInnerW; height: metaRowH; justify: .center; gap: 3.5
+                Text(p.title) { lines: 1; font: Font(size: 21.5, weight: .bold); color: fg }
+                Text(p.artist) { lines: 1; font: Font(size: 16.5, weight: .regular); color: secondary }
+              }
+            }
+          }
+          if !stackMetaActions {
+            MetaActionButtons(effectiveQuality, fg, secondary, primary, canLike, false, sidePad) {
+              on chooseQuality(q) { chooseQuality(q) }
+              on toggleLike { emit toggleLike }
+            }
+          }
+        }
+        if stackMetaActions {
+          MetaActionButtons(effectiveQuality, fg, secondary, primary, canLike, true, sidePad) {
+            on chooseQuality(q) { chooseQuality(q) }
+            on toggleLike { emit toggleLike }
+          }
+        }
+        // Error banner lives inside metaWrapper with fixed spacing so appearing/clearing
+        // never changes `portraitControlsShift` (76dp) or triggers stale VPA overwrites.
+        if hasError {
+          Row {
+            margin: [8, sidePad, 0, sidePad]; padding: [4, 12]; gap: 8; align: .center; radius: 12; background: container
+            Text(stores.formatError(p.errorCode, p.error)) { grow: 1; minWidth: 0; font: .callout; color: fg }
+            if p.errorCode == "signIn" { Button(tr.librarySignIn()) { shrink: 0; minHeight: 48; icon: "person.circle"; background: primary; color: theme.hexColor(pal.onPrimary, .label); on press { report(await app.startSignIn(p.pluginId)) } } }
+            else if p.errorCode == "setup" { Button(tr.playerOpenSettings()) { shrink: 0; minHeight: 48; icon: "gearshape"; background: activeBg; color: activeFg; on press { emit settings } } }
+          }
+        }
+      }
+      // Single persistent Cover Artwork in portrait mode: fixed `size: safeCoverSize` (never
+      // re-decodes), native VPA for GPU translation/scale, and native Kotlin screen-space
+      // spring (`cornerMotionMs: 340` + `visualScale`) for zero-overshoot corners and glow.
+      if morphCover {
+        View {
+          absolute: true
+          left: sidePad + thumbSize / 2.0 - safeCoverSize / 2.0
+          top: metaRowH / 2.0 - safeCoverSize / 2.0
+          width: safeCoverSize; height: safeCoverSize; a11yHidden: true
+          transform: Transform(x: coverTx, y: coverTy, scale: coverScale)
+          components.Artwork(p.pluginId, player.currentArtworkUrl()) {
+            resolvedPath: player.effectiveArtworkPath()
+            seedKey: player.trackKey()
+            monogram: p.title.slice(0, 1)
+            size: safeCoverSize
+            cornerRadius: coverVisualCorner
+            visualScale: coverScale
+            cornerMotionMs: artMotionMs
+            showGlow: !lyricsMode
+            glowColor: pal.primary
+          }
+        }
+      }
+    }
+    Column {
+      padding: [0, sidePad]
+      transform: Transform(y: seekShiftY)
+      mygo_core.MyGoWavySeekbar {
+        height: 48; margin: [0, -2, 0, -2]; positionMs: player.positionMs; durationMs: p.durationMs; playing: p.playing; canSeek: p.canSeek; reduceMotion: env.reduceMotion
+        activeColor: pal.primary; inactiveColor: pal.trackInactive; thumbColor: pal.primary; trackKey: player.trackKey()
+        on seekStart { pendingCommitMs = none; dragMs = player.positionMs }; on seekPreview(ms) { dragMs = ms }
+        on seekCommit(ms) { dragMs = ms; pendingCommitMs = ms; player.seekTo(ms) }; on seekCancel { clearSeek() }; on seekRejected { clearSeek() }
+      }
+      Row { padding: [0, 0]; margin: [-6, 0, 0, 0]; justify: .spaceBetween; transform: Transform(y: timeShiftY)
+        Text(models.formatDuration(shownMs)) { font: theme.tabularTimeFont; color: secondary }
+        Text(models.formatDuration(p.durationMs)) { font: theme.tabularTimeFont; color: secondary }
+      }
+    }
+    Row {
+      height: basePlaySize; justify: .center; align: .center; gap: if compact { 18 } else { 24 }
+      transform: Transform(y: transportShiftY)
+      View {
+        transform: Transform(x: skipBtnShiftX, scale: skipBtnScale)
+        components.IconControl("backward.fill", tr.playerPrevious()) { size: baseSkipSize; glyphSize: baseSkipGlyph; fg: fg; dim: !player.canSkipPrev(); on activate { await skip(false) } }
+      }
+      View {
+        width: basePlaySize; height: basePlaySize
+        transform: Transform(scale: playBtnScale)
+        mygo_core.MyGoPlayButton {
+          width: basePlaySize; height: basePlaySize; playing: p.playing; loading: p.loading; enabled: player.hasTrack(); reduceMotion: env.reduceMotion
+          containerColor: pal.primary; contentColor: pal.onPrimary; label: if p.playing { tr.playerPause() } else { tr.playerPlay() }; on press { player.togglePlayPause() }
+        }
+      }
+      View {
+        transform: Transform(x: -skipBtnShiftX, scale: skipBtnScale)
+        components.IconControl("forward.fill", tr.playerNext()) { size: baseSkipSize; glyphSize: baseSkipGlyph; fg: fg; dim: !player.canSkipNext(); on activate { await skip(true) } }
+      }
+    }
+    if !compact { View { height: 8 } }
+    Row {
+      padding: [0, 16]; justify: if canComment || canAdd || canStream { .spaceBetween } else { .spaceAround }; align: .center
+      transform: Transform(y: actionsShiftY)
+      components.IconControl(playModeIcon(mode), playModeTitle(mode)) {
+        fgHex: if modeActive { pal.onPrimaryContainer } else { pal.onSurfaceVariant }
+        bg: if modeActive { activeBg } else { #00000000 }
+        fg: if modeActive { activeFg } else { secondary }
+        on activate { app.haptic("tick"); let _ = player.cyclePlayMode() }
+      }
+      if canComment {
+        components.IconControl("bubble.left", tr.playerComments()) {
+          fg: secondary; on activate { emit openComments }
+        }
+      }
+      if canStream {
+        components.IconControl(if dlDone { "checkmark.circle.fill" } else { "square.and.arrow.down" }, tr.trackDownload()) {
+          bg: if dlActive { activeBg } else { #00000000 }
+          fg: if dlActive { activeFg } else if dlDone { primary } else { secondary }
+          dim: !player.hasTrack()
+          on activate { await triggerDownload() }
+        }
+      }
+      if canAdd {
+        components.IconControl("queue_add", tr.trackAddToPlaylist()) {
+          fgHex: pal.onSurfaceVariant; fg: secondary; on activate { emit addToPlaylist }
+        }
+      }
+      components.IconControl("music.note.list", tr.playerQueue()) {
+        fg: secondary; on activate { emit openQueue }
+      }
+    }
+  }
+}

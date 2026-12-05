@@ -1,0 +1,485 @@
+import ../theme
+import ../stores
+import mygo_core
+import platform/clock
+
+component MiniPlayerCarousel(
+  cardBg: Color,
+  barAccent: Color,
+  shownOnSurface: Color,
+  shownOnSurfaceHex: string,
+  shownOnSurfaceVariant: string,
+) {
+  event holdPaletteChanged(holding: bool)
+  event openNowPlaying
+  use app: stores.AppStore
+  use player: stores.PlayerStore
+  let env = environment()
+  let cardRef = Ref()
+  let cardPressed = cardRef.pressed
+  let p = player.playback
+  let t = app.themeTokens
+  let liveTrackKey = player.trackKey()
+  // Stable track identity excludes queueIndex so inserting/removing earlier queue entries
+  // never triggers a false transition or consumes a pending skip acknowledgment.
+  let liveIdentity = if !p.currentItemId.isEmpty() { "{liveTrackKey}|{p.currentItemId}" } else { liveTrackKey }
+  let liveArtworkUrl = player.currentArtworkUrl()
+  let liveArtworkPath = player.effectiveArtworkPath()
+  let liveSubtitle = if !p.error.isEmpty() { stores.formatError(p.errorCode, p.error) } else if p.loading { tr.playerLoading() } else { p.artist }
+  let liveCurr = TrackSlot(
+    present: player.hasTrack(),
+    itemId: p.currentItemId,
+    pluginId: p.pluginId,
+    trackId: p.trackId,
+    trackKey: liveTrackKey,
+    artworkUrl: liveArtworkUrl,
+    artworkPath: liveArtworkPath,
+    title: p.title,
+    subtitle: liveSubtitle,
+    hasError: !p.error.isEmpty(),
+  )
+  let livePrev = slotFromQueueTrack(app, player.neighborQueueTrack(-1))
+  let liveNext = slotFromQueueTrack(app, player.neighborQueueTrack(1))
+
+  state centerSlot = 1
+  state stripX = 0.0
+  state stripOpacity = 1.0
+  state stripSeq = 0
+  state opacitySeq = 0
+  state opacityRecoverTick = 0
+  state commitActive = false
+  state commitId = 0
+  state commitDir = 0
+  state commitTargetItemId = ""
+  state commitFailed = false
+  state commitStepAcked = false
+  state commitHapticOnLand = false
+  state commitStartItemId = ""
+  state commitPrev = TrackSlot()
+  state commitCurr = TrackSlot()
+  state commitNext = TrackSlot()
+  state fallbackStepActive = false
+  state fallbackStepSeq = 0
+  state fallbackStepItemId = ""
+  state fallbackStepDone = false
+  state queuedConveyorDirs: [int] = []
+  state externalFading = false
+  state externalSnap = TrackSlot()
+  state externalShowingSnap = false
+  state cachedIdentity = peek(liveIdentity)
+  state cachedSlot = peek(liveCurr)
+  state pendingSteps: [StepRequest] = []
+  state stepDraining = false
+  state gestureAxis = ""
+  state gestureInvalidated = false
+  state dragBaseX = 0.0
+  state dragHoldingCommit = false
+  state crossed = false
+  state pullGen = -1
+  state trackW = 0.0
+
+  let slotW = trackW
+  let slotStep = if slotW > 0.0 { slotW + 16.0 } else { 1000.0 }
+  let threshold = min(max(slotW, 180.0) * 0.22, 56.0)
+  // Keep palette steady during drags, glides, AND short/cancelled return glides so
+  // edge scrims always match the pill background 1:1 and color morphs only after landing.
+  let holdingPalette = commitActive || gestureAxis == "h" || stripX != 0.0
+  task(holdingPalette) { emit holdPaletteChanged(holdingPalette) }
+
+  let shownPrev = if commitActive { commitPrev } else { livePrev }
+  let shownCurr = if commitActive { commitCurr } else if externalShowingSnap { externalSnap } else { liveCurr }
+  let shownNext = if commitActive { commitNext } else { liveNext }
+
+  fn syncCacheFromLive() {
+    cachedIdentity = liveIdentity
+    cachedSlot = liveCurr
+  }
+  fn clearCommitState() {
+    commitActive = false; commitDir = 0; commitTargetItemId = ""
+    commitFailed = false; commitStepAcked = false; commitHapticOnLand = false; commitStartItemId = ""
+  }
+  fn completeCommitRebase(rotateDir: int) {
+    let fireLandTick = commitHapticOnLand && rotateDir != 0 && !p.currentItemId.isEmpty() && p.currentItemId != commitStartItemId
+    if rotateDir != 0 { centerSlot = rotatedCenterSlot(centerSlot, rotateDir) }
+    clearCommitState()
+    stripX = 0.0; opacitySeq += 1; stripOpacity = 1.0
+    syncCacheFromLive()
+    if fireLandTick { app.haptic("tick") }
+  }
+  fn isTargetCurrent() -> bool = !commitTargetItemId.isEmpty() && p.currentItemId == commitTargetItemId
+  // Frame-synced cubic ease-out glide on stripX via Choreographer (`frames()`, true 120 Hz).
+  async fn glideStrip(targetX: float, durationMs: int, seq: int) -> bool {
+    let startX = stripX; let delta = targetX - startX
+    if abs(delta) < 0.5 || durationMs <= 0 || env.reduceMotion { stripX = targetX; return seq == stripSeq }
+    let startAt = clock.monotonic()
+    do {
+      for await _ in frames() {
+        if seq != stripSeq { return false }
+        let elapsed = (clock.monotonic() - startAt).milliseconds()
+        if elapsed >= durationMs { stripX = targetX; return seq == stripSeq }
+        stripX = startX + delta * easeOutCubic(float(elapsed) / float(durationMs))
+      }
+    } catch _ {}
+    if seq == stripSeq { stripX = targetX; return true }
+    return false
+  }
+  async fn fadeStripOpacity(targetOpacity: float, durationMs: int, oseq: int) -> bool {
+    let startOp = stripOpacity; let delta = targetOpacity - startOp
+    if abs(delta) < 0.01 || durationMs <= 0 || env.reduceMotion { stripOpacity = targetOpacity; return oseq == opacitySeq }
+    let startAt = clock.monotonic()
+    do {
+      for await _ in frames() {
+        if oseq != opacitySeq { return false }
+        let elapsed = (clock.monotonic() - startAt).milliseconds()
+        if elapsed >= durationMs { stripOpacity = targetOpacity; return oseq == opacitySeq }
+        stripOpacity = startOp + delta * max(0.0, min(1.0, float(elapsed) / float(durationMs)))
+      }
+    } catch _ {}
+    if oseq == opacitySeq { stripOpacity = targetOpacity; return true }
+    return false
+  }
+  task(opacityRecoverTick) {
+    if opacityRecoverTick <= 0 { return }
+    let ms = opacityRecoveryMs(stripOpacity)
+    opacitySeq += 1
+    let oseq = opacitySeq
+    if ms <= 0 || env.reduceMotion { stripOpacity = 1.0; return }
+    let _ = await fadeStripOpacity(1.0, ms, oseq)
+  }
+  // Keep cached settled track current when cover/title/subtitle finishes loading,
+  // and refresh only the locked slot whose itemId still matches live playback.
+  task((liveIdentity, liveArtworkUrl, liveArtworkPath, p.title, liveSubtitle)) {
+    if !liveIdentity.isEmpty() && liveIdentity == cachedIdentity && !commitActive && !externalShowingSnap && gestureAxis.isEmpty() {
+      syncCacheFromLive()
+    }
+    if commitActive && !p.currentItemId.isEmpty() {
+      if commitNext.present && commitNext.itemId == p.currentItemId { commitNext = liveCurr }
+      else if commitPrev.present && commitPrev.itemId == p.currentItemId { commitPrev = liveCurr }
+      else if commitCurr.present && commitCurr.itemId == p.currentItemId { commitCurr = liveCurr }
+    }
+  }
+  // Observes authoritative playback item changes for external takeovers and cross-fades.
+  task(liveIdentity) {
+    if liveIdentity.isEmpty() {
+      stripSeq += 1
+      opacitySeq += 1
+      queuedConveyorDirs = []
+      fallbackStepActive = false
+      clearCommitState()
+      externalFading = false
+      externalShowingSnap = false
+      cachedIdentity = ""
+      stripX = 0.0
+      stripOpacity = 1.0
+      return
+    }
+    if commitActive {
+      let matchesKnownSlot = !p.currentItemId.isEmpty() && (
+        p.currentItemId == commitTargetItemId ||
+        p.currentItemId == commitCurr.itemId ||
+        (dragHoldingCommit && (p.currentItemId == commitNext.itemId || p.currentItemId == commitPrev.itemId))
+      )
+      if matchesKnownSlot {
+        if commitNext.present && commitNext.itemId == p.currentItemId { commitNext = liveCurr }
+        else if commitPrev.present && commitPrev.itemId == p.currentItemId { commitPrev = liveCurr }
+        else if commitCurr.present && commitCurr.itemId == p.currentItemId { commitCurr = liveCurr }
+      } else {
+        stripSeq += 1
+        queuedConveyorDirs = []
+        if dragHoldingCommit { dragHoldingCommit = false; gestureInvalidated = true }
+        completeCommitRebase(0)
+      }
+      return
+    }
+    if fallbackStepActive {
+      if !fallbackStepDone || (!fallbackStepItemId.isEmpty() && p.currentItemId == fallbackStepItemId) {
+        syncCacheFromLive()
+        return
+      }
+      fallbackStepActive = false
+    }
+    if !gestureAxis.isEmpty() {
+      if gestureAxis == "h" && !dragHoldingCommit {
+        stripSeq += 1
+        opacitySeq += 1
+        gestureInvalidated = true
+        stripX = 0.0
+        stripOpacity = 1.0
+      }
+      syncCacheFromLive()
+      return
+    }
+    if cachedIdentity.isEmpty() || cachedIdentity == liveIdentity {
+      if externalFading { opacitySeq += 1; externalFading = false; externalShowingSnap = false; stripX = 0.0; stripOpacity = 1.0 }
+      syncCacheFromLive()
+      return
+    }
+    if env.reduceMotion {
+      opacitySeq += 1; externalFading = false; externalShowingSnap = false; stripX = 0.0; stripOpacity = 1.0
+      syncCacheFromLive()
+      return
+    }
+    stripSeq += 1
+    let seq = stripSeq
+    opacitySeq += 1
+    let oseq = opacitySeq
+    let wasFading = externalFading
+    externalFading = true
+    if wasFading {
+      externalShowingSnap = false; stripX = 0.0; syncCacheFromLive()
+      if await fadeStripOpacity(1.0, 180, oseq) && seq == stripSeq { externalFading = false }
+      return
+    }
+    externalSnap = cachedSlot
+    externalShowingSnap = true
+    syncCacheFromLive()
+    if !await fadeStripOpacity(0.0, 100, oseq) || seq != stripSeq { return }
+    externalShowingSnap = false
+    stripX = 0.0
+    if await fadeStripOpacity(1.0, 180, oseq) && seq == stripSeq { externalFading = false }
+  }
+  // FIFO drainer for non-blocking MyGoPlayer.stepQueue calls.
+  async fn enqueueStep(req: StepRequest) -> bool {
+    pendingSteps.push(req)
+    if stepDraining { return true }
+    stepDraining = true
+    defer { stepDraining = false }
+    while !pendingSteps.isEmpty() {
+      let nextReq = pendingSteps.popFirst() ?? StepRequest()
+      let res = await player.stepQueue(nextReq.delta, nextReq.itemId)
+      let ok = res.ok && !res.data.isEmpty()
+      if commitActive && nextReq.commitId != 0 && nextReq.commitId == commitId {
+        if !ok { commitFailed = true } else { commitTargetItemId = res.data; commitStepAcked = true }
+      }
+      if nextReq.fallbackSeq != 0 && nextReq.fallbackSeq == fallbackStepSeq {
+        fallbackStepItemId = if ok { res.data } else { "" }
+        fallbackStepDone = true
+      }
+      if !ok { queuedConveyorDirs = [] }
+    }
+    return true
+  }
+  async fn finishLockedCommit(targetDir: int, targetSlot: TrackSlot, dispatchCommand: bool, brisk: bool) -> bool {
+    stripSeq += 1
+    let seq = stripSeq
+    commitId += 1
+    let cid = commitId
+    commitDir = targetDir
+    commitTargetItemId = targetSlot.itemId
+    commitFailed = false
+    let willDispatch = dispatchCommand && (targetDir != 0 || !targetSlot.itemId.isEmpty())
+    commitStepAcked = !willDispatch
+    externalFading = false
+    externalShowingSnap = false
+    let targetX = float(targetDir) * slotStep
+    let durationMs = if brisk { 170 } else { 220 }
+    if willDispatch {
+      let cmdItemId = if targetDir == 0 { targetSlot.itemId } else { "" }
+      let _ = await all(
+        glideStrip(targetX, durationMs, seq),
+        enqueueStep(StepRequest(delta: -targetDir, itemId: cmdItemId, commitId: cid)),
+      )
+    } else {
+      let _ = await glideStrip(targetX, durationMs, seq)
+    }
+    if seq != stripSeq || !commitActive || commitId != cid { return true }
+    if commitFailed {
+      queuedConveyorDirs = []
+      let _ = await glideStrip(0.0, 180, seq)
+      if seq == stripSeq && commitActive && commitId == cid { completeCommitRebase(0) }
+      return true
+    }
+    let waitStart = clock.monotonic()
+    while true {
+      if seq != stripSeq || !commitActive || commitId != cid { return true }
+      if commitFailed { break }
+      if commitStepAcked && isTargetCurrent() {
+        completeCommitRebase(targetDir)
+        if !queuedConveyorDirs.isEmpty() {
+          let nextDir = queuedConveyorDirs.popFirst() ?? 0
+          if nextDir != 0 { let _ = await startCarouselTransition(nextDir, true) }
+        }
+        return true
+      }
+      if (clock.monotonic() - waitStart).milliseconds() >= 650 { break }
+      await sleep(20ms)
+    }
+    if seq != stripSeq || !commitActive || commitId != cid { return true }
+    queuedConveyorDirs = []
+    let _ = await glideStrip(0.0, 180, seq)
+    if seq == stripSeq && commitActive && commitId == cid { completeCommitRebase(0) }
+    return true
+  }
+  async fn settleFallbackStep(delta: int, glideBack: bool, hapticOnLand: bool) -> bool {
+    let startItemId = p.currentItemId
+    stripSeq += 1
+    let seq = stripSeq
+    fallbackStepSeq = seq
+    fallbackStepItemId = ""
+    fallbackStepDone = false
+    fallbackStepActive = true
+    defer { if fallbackStepSeq == seq { fallbackStepActive = false } }
+    if glideBack {
+      if externalFading || stripOpacity < 0.99 { externalFading = false; externalShowingSnap = false; opacitySeq += 1; opacityRecoverTick += 1 }
+      let _ = await all(glideStrip(0.0, 160, seq), enqueueStep(StepRequest(delta: delta, itemId: "", fallbackSeq: seq)))
+    } else {
+      stripX = 0.0; opacitySeq += 1; stripOpacity = 1.0
+      let _ = await enqueueStep(StepRequest(delta: delta, itemId: "", fallbackSeq: seq))
+    }
+    if seq != stripSeq { return false }
+    let waitStart = clock.monotonic()
+    while seq == stripSeq && (!fallbackStepDone || (!fallbackStepItemId.isEmpty() && p.currentItemId != fallbackStepItemId)) && (clock.monotonic() - waitStart).milliseconds() < 350 {
+      await sleep(20ms)
+    }
+    if seq != stripSeq || !fallbackStepDone { return false }
+    let landedNew = !fallbackStepItemId.isEmpty() && fallbackStepItemId != startItemId && p.currentItemId == fallbackStepItemId
+    if hapticOnLand && landedNew { app.haptic("tick") }
+    return landedNew
+  }
+  async fn startCarouselTransition(dir: int, brisk: bool = false, hapticOnLand: bool = false) -> bool {
+    let delta = -dir
+    let valid = if dir < 0 { player.canSkipNext() } else { player.canSkipPrev() }
+    if !valid { queuedConveyorDirs = []; return true }
+    if env.reduceMotion {
+      queuedConveyorDirs = []; clearCommitState()
+      let _ = await settleFallbackStep(delta, false, hapticOnLand)
+      return true
+    }
+    let targetSlot = if dir < 0 { liveNext } else { livePrev }
+    if !targetSlot.present || targetSlot.itemId.isEmpty() {
+      let ok = await settleFallbackStep(delta, true, hapticOnLand)
+      if ok && !queuedConveyorDirs.isEmpty() {
+        let nextDir = queuedConveyorDirs.popFirst() ?? 0
+        if nextDir != 0 { let _ = await startCarouselTransition(nextDir, true, false) }
+      }
+      return true
+    }
+    commitPrev = livePrev; commitCurr = liveCurr; commitNext = liveNext
+    commitActive = true; commitHapticOnLand = hapticOnLand; commitStartItemId = liveCurr.itemId; opacitySeq += 1; stripOpacity = 1.0
+    return await finishLockedCommit(dir, targetSlot, true, brisk)
+  }
+  async fn triggerNextButton() {
+    if !player.canSkipNext() { return }
+    app.haptic("tick")
+    if commitActive { queuedConveyorDirs.push(-1); return }
+    let _ = await startCarouselTransition(-1, false, false)
+  }
+  async fn handlePan(g: Gesture) {
+    if !player.hasTrack() { return }
+    if g.state == .began || g.state == .changed {
+      if gestureAxis.isEmpty() {
+        gestureInvalidated = false
+        gestureAxis = if abs(g.translationY) > abs(g.translationX) { "v" } else { "h" }
+        let hadPartialOpacity = externalFading || stripOpacity < 0.99
+        stripSeq += 1; queuedConveyorDirs = []; fallbackStepActive = false; externalFading = false; externalShowingSnap = false
+        if hadPartialOpacity { opacitySeq += 1; opacityRecoverTick += 1 }
+        if gestureInvalidated { return }
+        if gestureAxis == "v" {
+          if commitActive { commitHapticOnLand = false; completeCommitRebase(if isTargetCurrent() { commitDir } else { 0 }) }
+          else { stripX = 0.0; syncCacheFromLive() }
+          dragHoldingCommit = false; dragBaseX = 0.0; pullGen = player.sheetPullGen
+        } else if commitActive {
+          dragHoldingCommit = true; dragBaseX = stripX
+        } else {
+          dragHoldingCommit = false; dragBaseX = 0.0; syncCacheFromLive()
+        }
+      }
+      if gestureInvalidated { return }
+      if gestureAxis == "v" {
+        if pullGen != player.sheetPullGen { return }
+        stripX = 0.0
+        let pull = max(0.0, -g.translationY)
+        if pull > 0.0 {
+          if !player.sheetPullActive { player.nowPlayingSubpage = "cover"; player.sheetPullActive = true }
+          player.sheetPullDelta = pull
+          if !crossed && pull >= 84.0 { app.haptic("tick"); crossed = true }
+        } else if player.sheetPullActive { player.sheetPullDelta = 0.0 }
+      } else if dragHoldingCommit && commitActive {
+        let minX = if commitNext.present { -slotStep } else { -28.0 }
+        let maxX = if commitPrev.present { slotStep } else { 28.0 }
+        stripX = if env.reduceMotion { 0.0 } else { max(minX, min(dragBaseX + g.translationX, maxX)) }
+      } else {
+        let dir = if g.translationX < 0 { -1 } else { 1 }
+        let valid = if dir < 0 { player.canSkipNext() } else { player.canSkipPrev() }
+        let neighborKnown = if dir < 0 { liveNext.present && !liveNext.itemId.isEmpty() } else { livePrev.present && !livePrev.itemId.isEmpty() }
+        stripX = miniDragOffset(g.translationX, slotStep, valid, neighborKnown, env.reduceMotion)
+      }
+      return
+    }
+    if g.state == .ended || g.state == .cancelled {
+      let axis = gestureAxis; let gen = pullGen; let heldCommit = dragHoldingCommit; let invalidated = gestureInvalidated; let hadCrossed = crossed
+      gestureAxis = ""; gestureInvalidated = false; dragHoldingCommit = false; dragBaseX = 0.0; pullGen = -1; crossed = false
+      if invalidated { return }
+      if axis == "v" {
+        if gen != player.sheetPullGen { return }
+        if g.state == .ended && player.sheetPullActive && (g.translationY <= -84.0 || (g.translationY <= -16.0 && g.velocityY <= -300.0)) {
+          if !hadCrossed { app.haptic("tick") }
+          emit openNowPlaying
+        } else if player.sheetPullActive {
+          animate(theme.motion(theme.sheetFling, env.reduceMotion)) { player.cancelSheetPull() }
+        }
+      } else if heldCommit && commitActive {
+        if g.state == .cancelled {
+          commitHapticOnLand = false
+          let targetDir = if commitNext.present && commitNext.itemId == p.currentItemId { -1 } else if commitPrev.present && commitPrev.itemId == p.currentItemId { 1 } else { 0 }
+          let targetSlot = if targetDir < 0 { commitNext } else if targetDir > 0 { commitPrev } else { commitCurr }
+          let _ = await finishLockedCommit(targetDir, targetSlot, false, false)
+        } else {
+          let chosenDir = miniHeldCommitDir(stripX, g.velocityX, slotStep, commitNext.present && !commitNext.itemId.isEmpty(), commitPrev.present && !commitPrev.itemId.isEmpty())
+          if chosenDir < 0 {
+            let needCmd = commitTargetItemId != commitNext.itemId || commitFailed
+            if needCmd { commitHapticOnLand = true }
+            let _ = await finishLockedCommit(-1, commitNext, needCmd, false)
+          } else if chosenDir > 0 {
+            let needCmd = commitTargetItemId != commitPrev.itemId || commitFailed
+            if needCmd { commitHapticOnLand = true }
+            let _ = await finishLockedCommit(1, commitPrev, needCmd, false)
+          } else {
+            let needRevert = !commitCurr.itemId.isEmpty() && (commitTargetItemId != commitCurr.itemId || p.currentItemId != commitCurr.itemId)
+            commitHapticOnLand = false
+            let _ = await finishLockedCommit(0, commitCurr, needRevert, false)
+          }
+        }
+      } else {
+        let dir = if g.translationX < 0 { -1 } else { 1 }
+        let valid = if dir < 0 { player.canSkipNext() } else { player.canSkipPrev() }
+        if miniSwipeCommitted(g.state == .ended, valid, dir, g.translationX, g.velocityX, threshold) {
+          let _ = await startCarouselTransition(dir, false, true)
+        } else {
+          stripSeq += 1
+          let _ = await glideStrip(0.0, 180, stripSeq)
+        }
+      }
+    }
+  }
+  Column {
+    ref: cardRef
+    // Outer MiniPlayer pill stays anchored on both axes; vertical pull raises
+    // NowPlayingOverlay over it, and horizontal swipe slides the coupled queue ring.
+    radius: 20; clip: true
+    shadow: Shadow(color: if env.dark { #00000028 } else { #00000010 }, radius: 10, x: 0, y: 3)
+    border: 0.5; borderColor: theme.hexColor(t.outlineVariant, .separator).opacity(if env.dark { 0.24 } else { 0.18 })
+    background: cardBg
+    opacity: if cardPressed && gestureAxis.isEmpty() { 0.92 } else { 1.0 }
+    role: .button; label: tr.playerNowPlaying()
+    on press { emit openNowPlaying }
+    panAxis: .both
+    on pan(g) { await handlePan(g) }
+    Row {
+      padding: 8; gap: 10; align: .center
+      MiniPlayerStripViewport(centerSlot, stripX, stripOpacity, slotW, slotStep, cardBg, shownPrev, shownCurr, shownNext, shownOnSurface, shownOnSurfaceVariant, t.error) {
+        on widthChanged(w) { trackW = w }
+      }
+      mygo_core.MyGoPlayButton {
+        width: 48; height: 48; playing: p.playing; loading: false; enabled: player.hasTrack(); reduceMotion: env.reduceMotion
+        containerColor: "#00000000"; contentColor: shownOnSurfaceHex
+        label: if p.playing { tr.playerPause() } else { tr.playerPlay() }
+        on press { player.togglePlayPause() }
+      }
+      IconControl("forward.fill", tr.playerNext()) {
+        fg: shownOnSurface; dim: !player.canSkipNext(); on activate { await triggerNextButton() }
+      }
+    }
+    MiniPlayerProgressBar(barAccent, theme.hexColor(t.outlineVariant, .separator).opacity(0.18))
+  }
+}

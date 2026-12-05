@@ -1,0 +1,129 @@
+import ../theme
+import ../components
+import ../stores
+import mygo_core
+
+component SettingChoice(title: string, checked: bool) {
+  use app: stores.AppStore
+  event choose
+  let choiceRef = Ref()
+  Row {
+    ref: choiceRef
+    grow: 1; basis: 0; height: 48; padding: [0, 6]; radius: 12; clip: true; align: .center; justify: .center
+    background: if checked { theme.hexColor(app.themeTokens.secondaryContainer, .secondaryBackground) } else { #00000000 }
+    opacity: if choiceRef.pressed { 0.76 } else { 1.0 }
+    role: .button; a11ySelected: checked; label: title; on press { app.haptic("tick"); emit choose }
+    Text(title) { lines: 1; font: Font(style: .subheadline, weight: if checked { .semibold } else { .regular }); color: theme.hexColor(if checked { app.themeTokens.onSecondaryContainer } else { app.themeTokens.onSurfaceVariant }, .label) }
+  }
+}
+component InfoRow(title: string, value: string) {
+  Row { gap: 12; align: .center; Text(title) { grow: 1 }; Text(value) { shrink: 1; textAlign: .end; color: .secondaryLabel } }
+}
+pub component AppSettingsBody {
+  let env = environment()
+  let side = theme.contentSideInset(env.width - env.safeLeft - env.safeRight)
+  use app: stores.AppStore
+  use player: stores.PlayerStore
+  state showDiag = false
+  let dirSavedToast = tr.settingsDownloadDirSaved()
+  let dirResetToast = tr.settingsDownloadDirReset()
+  let sourcesRef = Ref()
+  let downloadsRef = Ref()
+  let activeDl = app.activeDownloadCount()
+  async fn chooseDownloadDir() {
+    let r = await app.pickDownloadDir()
+    if r.ok { snackbar(dirSavedToast) }
+    else if r.code != "cancelled" { snackbar(stores.formatError(r.code, r.message)) }
+  }
+  fn resetDownloadDir() {
+    let _ = app.resetDownloadDir()
+    snackbar(dirResetToast)
+  }
+  Scroll { grow: 1; Column {
+    padding: [16, side]; gap: 8
+    Column { gap: 2
+      Row { ref: sourcesRef; style: theme.segmentedItem; radius: theme.segmentedCorners(0, 2); clip: true; background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
+        opacity: if sourcesRef.pressed { 0.76 } else { 1.0 }
+        role: .button; label: tr.settingsMusicSources(); on press { app.openSources() }
+        Symbol("square.grid.2x2"); Text(tr.settingsMusicSources()) { grow: 1 }
+        Row { radius: 999; padding: [4, 10]; background: theme.hexColor(app.themeTokens.surfaceContainerHigh, .secondaryBackground); Text("{app.plugins.count()}") { font: .footnote } }
+        Symbol("chevron.right")
+      }
+      Row { ref: downloadsRef; style: theme.segmentedItem; radius: theme.segmentedCorners(1, 2); clip: true; background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
+        opacity: if downloadsRef.pressed { 0.76 } else { 1.0 }
+        role: .button; label: tr.downloadsTitle(); on press { app.openDownloads() }
+        Symbol("square.and.arrow.down"); Text(tr.downloadsTitle()) { grow: 1 }
+        if !app.downloads.isEmpty() {
+          Row {
+            radius: 999; padding: [4, 10]
+            background: theme.hexColor(if activeDl > 0 { app.themeTokens.secondaryContainer } else { app.themeTokens.surfaceContainerHigh }, .secondaryBackground)
+            Text(if activeDl > 0 { "{activeDl}" } else { "{app.downloads.count()}" }) {
+              font: .footnote
+              color: theme.hexColor(if activeDl > 0 { app.themeTokens.onSecondaryContainer } else { app.themeTokens.onSurfaceVariant }, .label)
+            }
+          }
+        }
+        Symbol("chevron.right")
+      }
+    }
+    Text(tr.settingsAudioQuality()) { style: theme.pageSection; margin: [16, 0, 0, 0] }
+    Row { gap: 4; padding: 4; radius: 16; background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
+      SettingChoice(tr.playerQualityStandard(), app.preferredQuality == "standard") { on choose { player.applyQuality(app, "standard") } }
+      SettingChoice(tr.playerQualityHigh(), app.preferredQuality == "high") { on choose { player.applyQuality(app, "high") } }
+      SettingChoice(tr.playerQualityLossless(), app.preferredQuality == "lossless") { on choose { player.applyQuality(app, "lossless") } }
+    }
+    Text(tr.settingsDownloadDir()) { style: theme.pageSection; margin: [16, 0, 0, 0] }
+    Column { style: theme.card; background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
+      Row { gap: 10; align: .center
+        Symbol("folder") { width: 20; height: 20; color: theme.hexColor(app.themeTokens.primary, .accent) }
+        Text(app.downloadDirLabel) { grow: 1; minWidth: 0; font: Font(style: .subheadline, weight: .medium); lines: 2 }
+      }
+      Row { gap: 8; wrap: true
+        Button(tr.settingsDownloadChoose()) { icon: "folder"; variant: .tinted; minHeight: 44; on press { await chooseDownloadDir() } }
+        if app.downloadDirCustom {
+          Button(tr.settingsDownloadReset()) { icon: "arrow.clockwise"; variant: .plain; minHeight: 44; on press { resetDownloadDir() } }
+        }
+      }
+    }
+    Text(tr.settingsDownloadDirHint()) { padding: [0, 4]; font: .footnote; color: theme.hexColor(app.themeTokens.onSurfaceVariant, .secondaryLabel) }
+    Text(tr.settingsLyricsStyle()) { style: theme.pageSection; margin: [16, 0, 0, 0] }
+    Row { gap: 4; padding: 4; radius: 16; background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
+      SettingChoice(tr.settingsLyricsSpotify(), app.lyricsStyle != "apple") { on choose { app.setLyricsStyle("spotify") } }
+      SettingChoice(tr.settingsLyricsApple(), app.lyricsStyle == "apple") { on choose { app.setLyricsStyle("apple") } }
+    }
+    Text(tr.settingsAppearance()) { style: theme.pageSection; margin: [16, 0, 0, 0] }
+    Row { gap: 4; padding: 4; radius: 16; background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
+      SettingChoice(tr.settingsThemeSystem(), app.themeMode == "system") { on choose { app.setThemeMode("system") } }
+      SettingChoice(tr.settingsThemeLight(), app.themeMode == "light") { on choose { app.setThemeMode("light") } }
+      SettingChoice(tr.settingsThemeDark(), app.themeMode == "dark") { on choose { app.setThemeMode("dark") } }
+    }
+    components.AppIconPicker()
+    Text(tr.settingsAppLanguage()) { style: theme.pageSection; margin: [16, 0, 0, 0] }
+    Row { gap: 4; padding: 4; radius: 16; background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
+      SettingChoice(tr.settingsLangSystem(), app.appLanguage == "") { on choose { app.setAppLanguage("") } }
+      SettingChoice(tr.settingsLangZhCN(), app.appLanguage == "zh-CN") { on choose { app.setAppLanguage("zh-CN") } }
+      SettingChoice(tr.settingsLangEn(), app.appLanguage == "en") { on choose { app.setAppLanguage("en") } }
+    }
+    Text(tr.settingsDiagnostics()) { style: theme.pageSection; margin: [16, 0, 0, 0] }
+    Column { radius: 16; background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
+      ToggleLine(tr.settingsDiagnosticsToggle(), showDiag) { on change(v) { showDiag = v } }
+      if showDiag {
+        View { margin: [0, 16]; height: 1; background: theme.hexColor(app.themeTokens.outlineVariant, .separator).opacity(0.35) }
+        Column { padding: [12, 16, 16, 16]; gap: 10
+          if app.initialized || !app.initStatus.isEmpty() { InfoRow(tr.settingsEngine(), if app.initialized { tr.actionOk() } else { app.initStatus }) }
+          InfoRow(tr.settingsWebView(), if app.isolatedWebSignIn { tr.actionYes() } else { tr.actionNo() })
+          InfoRow(tr.sourcesInstalled(), "{app.plugins.count()}")
+          InfoRow(tr.settingsDownloadDir(), app.downloadDirLabel)
+          if !app.lastDeepLink.isEmpty() { InfoRow(tr.settingsLastLink(), app.lastDeepLink) }
+        }
+      }
+    }
+    Text(tr.settingsAbout()) { style: theme.pageSection; margin: [16, 0, 0, 0] }
+    Column { style: theme.card; background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
+      components.BrandWordmark(18.0)
+      View { height: 1; background: theme.hexColor(app.themeTokens.outlineVariant, .separator).opacity(0.35) }
+      InfoRow(tr.settingsVersion(), "v0.1.0")
+      InfoRow(tr.settingsLicense(), "AGPL-3.0")
+    }
+  } }
+}

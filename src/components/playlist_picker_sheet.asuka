@@ -1,0 +1,66 @@
+import ../theme
+import ../models
+import ../stores
+import std/json
+component PlaylistPickRow(name: string, index: int, count: int) {
+  event choose
+  use app: stores.AppStore
+  let rowRef = Ref()
+  Row { ref: rowRef; style: theme.segmentedItem; minHeight: 52; radius: theme.segmentedCorners(index, count); clip: true
+    background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
+    opacity: if rowRef.pressed { 0.76 } else { 1.0 }
+    role: .button; label: name; on press { emit choose }; Text(name)
+  }
+}
+
+pub component AddToPlaylistSheet(pluginId: string, track: models.Track) {
+  use app: stores.AppStore
+  event close
+  state loading = true
+  let addedMessage = tr.libraryAddedToPlaylist()
+  state lists: [models.Playlist] = []
+  let writable = lists.filter(p => p.mine && !p.fixed)
+  state name = ""
+  state error = ""
+  async fn load() throws {
+    let r = await app.callPlugin(pluginId, "playlists")
+    loading = false
+    if r.ok { lists = try json.decode<[models.Playlist]?>(r.data) ?? [] } else { error = stores.formatError(r.code, r.message) }
+  }
+  async fn add(id: string) {
+    let params: [string: json.Value] = ["id": id, "trackIds": [track.id]]
+    let r = await app.callPlugin(pluginId, "addToPlaylist", json.encode(params))
+    if r.ok { snackbar(addedMessage); emit close } else { error = stores.formatError(r.code, r.message) }
+  }
+  task(pluginId) { try await load() }
+  Scroll {
+    Column {
+      padding: 16; gap: 8
+      Row { align: .center
+        Text(tr.libraryAddToPlaylist()) { grow: 1; font: Font(style: .title3, weight: .semibold) }
+        IconControl("xmark", tr.actionClose()) { on activate { emit close } }
+      }
+      Text(tr.libraryChoosePlaylist())
+      if loading { Busy(36) }
+      Column { gap: 2
+        for (i, p) in writable.enumerated() key p.id {
+          PlaylistPickRow(p.name, i, writable.count()) { on choose { await add(p.id) } }
+        }
+      }
+      if app.pluginById(pluginId)?.can("createPlaylist") ?? false {
+        TextField { plain: true; padding: [8, 16]; minHeight: 48; radius: 999; background: theme.hexColor(app.themeTokens.surfaceContainerHigh, .secondaryBackground); bind text: name; placeholder: tr.libraryPlaylistName() }
+        Button(tr.libraryCreatePlaylist()) { icon: "plus"; variant: .filled; minHeight: 48
+          disabled: name.trim().isEmpty()
+          on press {
+            let r = await app.callPlugin(pluginId, "createPlaylist", json.encode(["name": name.trim()]))
+            if r.ok {
+              let made: models.Playlist = try json.decode(r.data)
+              await add(made.id)
+            } else { error = stores.formatError(r.code, r.message) }
+          }
+        }
+      }
+      if !error.isEmpty() { Text(error) { color: theme.hexColor(app.themeTokens.error, .label) } }
+    }
+  }
+}

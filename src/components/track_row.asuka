@@ -1,0 +1,108 @@
+import ../theme
+import ../models
+import ../stores
+import platform/device
+pub component TrackRow(pluginId: string, track: models.Track) {
+  prop sideInset = 16.0
+  prop remoteMode = false
+  prop active = false
+  prop showRemoveFromPlaylist = false
+  prop hideCover = false
+  prop hideAlbumSubtitle = ""
+  prop hideArtistSubtitle = ""
+  prop indexLabel = ""
+  event play
+  event addToPlaylist(track: models.Track)
+  event openAlbum(album: models.Album)
+  event openArtist(artist: models.Artist)
+  event removeFromPlaylist(track: models.Track)
+  use app: stores.AppStore
+  use player: stores.PlayerStore
+  let snap = app.pluginById(pluginId)
+  let queuedNextMsg = tr.trackQueuedNext()
+  let addedQueueMsg = tr.trackAddedToQueue()
+  let dlStartedMsg = tr.downloadStarted(title: track.name)
+  let dlActiveMsg = tr.downloadAlreadyActive(title: track.name)
+  async fn startDownload() {
+    let existing = app.downloadForTrack(pluginId, track.id)
+    if let ex = existing, ex.status == "queued" || ex.status == "downloading" {
+      snackbar(dlActiveMsg)
+      return
+    }
+    let r = await app.downloadTrack(stores.toQueueTrack(pluginId, track, remoteMode))
+    snackbar(if r.ok { dlStartedMsg } else { stores.formatError(r.code, r.message) })
+  }
+  fn actions() -> [Action] {
+    var items: [Action] = [
+      .button(title: tr.trackPlayNext(), icon: "play.fill", run: () => {
+        let r = await player.enqueueNext(pluginId, track, remoteMode)
+        snackbar(if r.ok { queuedNextMsg } else { stores.formatError(r.code, r.message) })
+      }),
+      .button(title: tr.trackAddToQueue(), icon: "plus", run: () => {
+        let r = await player.appendTracks(pluginId, [track], remoteMode)
+        snackbar(if r.ok { addedQueueMsg } else { stores.formatError(r.code, r.message) })
+      }),
+    ]
+    if snap?.can("stream") ?? false { items.push(.button(title: tr.trackDownload(), icon: "square.and.arrow.down", run: () => { await startDownload() })) }
+    if snap?.can("addToPlaylist") ?? false { items.push(.button(title: tr.trackAddToPlaylist(), icon: "list.bullet", run: () => { emit addToPlaylist(track) })) }
+    if let a = track.album, !a.id.isEmpty() && (snap?.can("album") ?? false) { items.push(.button(title: tr.trackViewAlbum(), icon: "play.rectangle", run: () => { emit openAlbum(a) })) }
+    if let a = track.artists.first(), !a.id.isEmpty() && (snap?.can("artist") ?? false) { items.push(.button(title: tr.trackViewArtist(), icon: "person", run: () => { emit openArtist(a) })) }
+    if showRemoveFromPlaylist { items.push(.button(title: tr.trackRemoveFromPlaylist(), icon: "trash", role: .destructive, run: () => { emit removeFromPlaylist(track) })) }
+    if !track.url.isEmpty() { items.push(.button(title: tr.trackShare(), icon: "square.and.arrow.up", run: () => { device.share(track.url) })) }
+    return items
+  }
+  let t = app.themeTokens
+  let menuRef = Ref()
+  let rowRef = Ref()
+  let rowPressed = rowRef.pressed
+  let menuPressed = menuRef.pressed
+  let isPressed = !track.unavailable && (rowPressed || menuPressed)
+  let album = track.albumName()
+  let artist = track.artistNames()
+  let subtitle = [if artist.equals(hideArtistSubtitle, ignoreCase: true) { "" } else { artist }, if album.equals(hideAlbumSubtitle, ignoreCase: true) || album.lower() == track.name.lower() { "" } else { album }].filter(s => !s.isEmpty()).joined(separator: " · ")
+  Row {
+    minHeight: if hideCover { 60 } else { 64 }; margin: [0, sideInset - 8.0]; padding: [6, 0, 6, 8]; gap: 12; align: .center; radius: 12; clip: true
+    background: if active { theme.hexColor(t.secondaryContainer, .secondaryBackground).opacity(0.45) } else { #00000000 }
+    opacity: if track.unavailable { 0.45 } else if isPressed { 0.72 } else { 1.0 }; disabled: track.unavailable
+    label: if track.unavailable { "{track.name}, {tr.trackUnavailable()}" } else { track.name }
+    Menu {
+      ref: menuRef
+      grow: 1; minWidth: 0; radius: 12; clip: true; longPress: !track.unavailable; disabled: track.unavailable; actions: if track.unavailable { [] } else { actions() }
+      Row {
+        ref: rowRef
+        align: .center; gap: 10; radius: 12; clip: true; disabled: track.unavailable; on press { if !track.unavailable { emit play } }
+        if hideCover {
+          Row { width: 32; align: .center; justify: .center
+            if active { Symbol(if player.playback.playing { "waveform" } else { "pause.fill" }) { width: 18; height: 18; color: theme.hexColor(t.primary, .accent) } }
+            else { Text(indexLabel) { font: theme.tabularTimeFont; textAlign: .center; color: theme.hexColor(t.onSurfaceVariant, .secondaryLabel) } }
+          }
+        } else {
+          if !indexLabel.isEmpty() { Text(indexLabel) { minWidth: 20; textAlign: .center; color: theme.hexColor(t.onSurfaceVariant, .secondaryLabel); font: theme.tabularTimeFont } }
+          View {
+            width: 48; height: 48
+            Artwork(pluginId, track.coverUrl()) { size: 48; cornerRadius: 8; seedKey: track.id; monogram: track.name.slice(0, 1) }
+            if active {
+              Row {
+                absolute: true; bottom: 0; right: 0; width: 20; height: 20; radius: 10; align: .center; justify: .center
+                background: theme.hexColor(t.primary, .accent)
+                Symbol(if player.playback.playing { "waveform" } else { "pause.fill" }) { width: 12; height: 12; color: theme.hexColor(t.onPrimary, .label) }
+              }
+            }
+          }
+        }
+        Column {
+          grow: 1; minWidth: 0; gap: 2
+          Text(track.name) { lines: 1; font: Font(style: .headline, weight: .medium); color: theme.hexColor(if active { t.primary } else { t.onSurface }, .label) }
+          if !subtitle.isEmpty() { Text(subtitle) { font: .footnote; lines: 1; color: theme.hexColor(t.onSurfaceVariant, .secondaryLabel) } }
+        }
+        if track.duration > 0 { Text(models.formatDuration(track.duration)) { minWidth: 44; textAlign: .end; shrink: 0; font: theme.tabularTimeFont; color: theme.hexColor(t.onSurfaceVariant, .secondaryLabel) } }
+      }
+    }
+    if track.unavailable {
+      Row {
+        width: 48; height: 48; margin: [0, -4, 0, 0]; shrink: 0; align: .center; justify: .center; a11yHidden: true
+        Symbol("exclamationmark.circle") { width: 18; height: 18; color: theme.hexColor(t.onSurfaceVariant, .secondaryLabel) }
+      }
+    } else { Button("") { margin: [0, -4, 0, 0]; style: theme.iconButton; variant: .plain; label: tr.sourceMore(); icon: "ellipsis"; menu: actions() } }
+  }
+}

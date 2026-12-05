@@ -1,0 +1,143 @@
+import mygo_core
+import ./src/models
+import ./src/stores
+import ./src/screens
+
+test "compact landscape CoverControls fits 314.6dp phone height unclipped with inline Quality and Like" {
+  let app = stores.AppStore()
+  app.plugins = [models.PluginSnapshot(id: "netease", exports: ["like", "stream", "comments", "addToPlaylist"])]
+  let player = stores.PlayerStore()
+  var p = stores.idlePlaybackState()
+  p.pluginId = "netease"; p.trackId = "t1"; p.title = "Luzhou Yue"; p.artist = "Vae"; p.durationMs = 255000; p.quality = "high"
+  player.playback = p
+
+  // Compact landscape Scroll (336.15 × 302.6dp maxHeight inside 314.6dp viewport):
+  // CoverControls fits unclipped AND Like clears the floating top-right Share button (52dp).
+  var compactH = 0.0
+  var scrollY = 0.0
+  let ui = mount(Row {
+    width: 336.15; height: 314.6; align: .center
+    Column {
+      grow: 1; maxHeight: 302.6
+      on layout(f) { scrollY = f.y }
+      Scroll {
+        grow: 1
+        Column {
+          on layout(f) { compactH = f.height }
+          screens.CoverControls(true, true, false, 0.0, 0.0, true, false, false)
+        }
+      }
+    }
+  }, provide: [app, player])
+  await ui.idle()
+  ui.expect("Luzhou Yue")
+  ui.expect("Vae")
+  ui.expect("High")
+  ui.expect("Like")
+  ui.expect("Queue")
+  let baseCompactH = compactH
+  expect(baseCompactH > 200.0 && baseCompactH <= 302.6)
+  // Top of 48dp Like target inside centered Scroll: scrollY + padTop(24) + source(>=16) + gap(4) + (56-48)/2.
+  expect(scrollY + models.compactControlsPadTop + 16.0 + models.compactControlsGap + 4.0 >= models.compactTopBarBottom)
+
+  // With a sign-in error banner overflowing Scroll to maxHeight (302.6dp), Like STILL clears Share (52dp).
+  p.errorCode = "signIn"; p.error = "Sign in required"
+  player.playback = p
+  var errScrollY = 0.0
+  let errUi = mount(Row {
+    width: 336.15; height: 314.6; align: .center
+    Column {
+      grow: 1; maxHeight: 302.6
+      on layout(f) { errScrollY = f.y }
+      Scroll {
+        grow: 1
+        screens.CoverControls(true, true, false, 0.0, 0.0, true, false, false)
+      }
+    }
+  }, provide: [app, player])
+  await errUi.idle()
+  expect(errScrollY + models.compactControlsPadTop + 16.0 + models.compactControlsGap + 4.0 >= models.compactTopBarBottom)
+  p.errorCode = ""; p.error = ""
+  player.playback = p
+
+  // Narrow split-screen column (230dp) falls back to stacked Quality + Like (+48dp taller).
+  var narrowH = 0.0
+  let narrowUi = mount(Column {
+    width: 230.0; height: 420
+    Column {
+      on layout(f) { narrowH = f.height }
+      screens.CoverControls(true, true, false, 0.0, 0.0, true, false, false)
+    }
+  }, provide: [app, player])
+  await narrowUi.idle()
+  expect(narrowH >= baseCompactH + 40.0)
+}
+
+test "cold-start playback retries lyrics and like status once plugin discovery and sign-in complete" {
+  let app = stores.AppStore()
+  let player = stores.PlayerStore()
+  var p = stores.idlePlaybackState()
+  p.pluginId = "netease"; p.trackId = "t1"; p.title = "Luzhou Yue"
+  player.playback = p
+  var calls: [string] = []
+
+  // Phase 1: Playback restored on cold start BEFORE discover() populates app.plugins.
+  // Must NOT stamp lyricsTrackKey / likedTrackKey or leave lyricsLoading stuck.
+  await player.loadTrackExtrasWith(app, (pid, method, params) => {
+    calls.push("{pid}:{method}")
+    return mygo_core.CallResult(ok: true, code: "", message: "", data: "")
+  })
+  expect(calls.isEmpty())
+  expect(player.lyricsTrackKey.isEmpty() && player.likedTrackKey.isEmpty() && !player.lyricsLoading)
+
+  // Phase 2: Plugin discovered while signed out: lyrics load first (never blocked by isLiked),
+  // and signed-out isLiked returns a valid {"t1":false} (likedKnown == true).
+  app.plugins = [models.PluginSnapshot(id: "netease", exports: ["lyrics", "isLiked", "like"])]
+  await player.loadTrackExtrasWith(app, (pid, method, params) => {
+    calls.push("{pid}:{method}")
+    if method == "isLiked" {
+      // Lyrics must already be settled before sequential isLiked starts.
+      expect(!player.lyricsLoading && player.lyricsTrackKey == "netease|t1")
+      return mygo_core.CallResult(ok: true, code: "", message: "", data: r#"{"t1":false}"#)
+    }
+    return mygo_core.CallResult(ok: true, code: "", message: "", data: "[]")
+  })
+  expect(calls == ["netease:lyrics", "netease:isLiked"])
+  expect(player.lyricsTrackKey == "netease|t1" && player.likedTrackKey == "netease|t1")
+  expect(!player.liked && player.likedKnown && player.lyrics.isEmpty() && !player.lyricsLoading)
+
+  // Phase 3: Sign-in succeeds -> signInSuccessTick bumps -> refreshes BOTH the previously known
+  // signed-out `false` like status AND empty lyrics without changing tracks.
+  app.signInSuccessTick += 1
+  await player.loadTrackExtrasWith(app, (pid, method, params) => {
+    calls.push("{pid}:{method}")
+    if method == "isLiked" { return mygo_core.CallResult(ok: true, code: "", message: "", data: r#"{"t1":true}"#) }
+    return mygo_core.CallResult(ok: true, code: "", message: "", data: r#"{"lrc":"[00:01.00]First line\n[00:05.00]Second line"}"#)
+  })
+  expect(calls == ["netease:lyrics", "netease:isLiked", "netease:lyrics", "netease:isLiked"])
+  expect(player.liked && player.likedKnown && player.lyrics.count() == 2 && !player.lyricsLoading)
+
+  // Phase 4: Re-running with same track + same tick after both are loaded performs zero extra calls.
+  await player.loadTrackExtrasWith(app, (pid, method, params) => {
+    calls.push("unexpected:{method}")
+    return mygo_core.CallResult(ok: true, code: "", message: "", data: "")
+  })
+  expect(calls.count() == 4)
+
+  // Phase 5: Independent loadLyricsWith completes without touching or waiting for isLiked.
+  p.trackId = "t3"; player.playback = p
+  await player.loadLyricsWith(app, (pid, method, params) => {
+    calls.push("lyricsOnly:{method}")
+    return mygo_core.CallResult(ok: true, code: "", message: "", data: r#"{"lrc":"[00:02.00]Fast lyrics"}"#)
+  })
+  expect(calls.last() == "lyricsOnly:lyrics" && player.lyrics.count() == 1 && !player.lyricsLoading)
+
+  // Phase 6: Switching to an undiscovered plugin clears previous track's lyrics & liked heart cleanly.
+  p.pluginId = "pending"; p.trackId = "t2"; player.playback = p
+  await player.loadTrackExtrasWith(app, (pid, method, params) => {
+    calls.push("unexpected:{method}")
+    return mygo_core.CallResult(ok: true, code: "", message: "", data: "")
+  })
+  expect(calls.count() == 5)
+  expect(player.lyrics.isEmpty() && player.lyricsTrackKey.isEmpty() && !player.liked && !player.likedKnown && player.likedTrackKey.isEmpty())
+}

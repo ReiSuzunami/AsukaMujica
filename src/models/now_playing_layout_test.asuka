@@ -1,0 +1,56 @@
+test "compact landscape keeps single-row meta unclipped and clear of top-right Share across phones" {
+  // Compact high-DPI landscape safe viewport (752.3 × 314.6 dp) and wider/shorter standard phones.
+  let widths = [680.0, 720.0, 752.3, 810.0, 880.0]
+  let heights = [300.0, 314.6, 340.0, 380.0]
+  for w in widths {
+    expect(isNowPlayingCompact(w, 314.6))
+    let ctrlW = compactControlsWidth(w)
+    expect(!shouldStackMetaActions(true, ctrlW, 1.0))
+    for h in heights {
+      let totalH = compactControlsHeight(1.0, false, false)
+      let scrollMaxH = max(h - 12.0, 200.0)
+      // Bottom action bar never clips inside the Scroll viewport.
+      expect(totalH <= scrollMaxH)
+      // Quality + Like 48dp hit targets stay below the floating top-right Share button (52dp),
+      // both in normal playback AND when an error banner overflows Scroll to its capped top.
+      let likeTop = compactLikeButtonTop(h, 1.0, false, false)
+      expect(likeTop >= compactTopBarBottom)
+      let errorLikeTop = compactLikeButtonTop(h, 1.0, false, true)
+      expect(errorLikeTop >= compactTopBarBottom)
+    }
+  }
+  // Narrow split-screen and accessibility fontScale >= 1.35 still safely stack meta actions.
+  expect(shouldStackMetaActions(true, compactControlsWidth(540.0), 1.0))
+  expect(shouldStackMetaActions(true, 336.0, 1.35))
+  // Portrait threshold remains 340dp unchanged.
+  expect(!shouldStackMetaActions(false, 354.3, 1.0))
+  expect(shouldStackMetaActions(false, 330.0, 1.0))
+}
+
+test "NowPlaying cover, morph, pull-sheet, and motion wait math stay exact" {
+  expect(portraitCoverFitScale(360.0, 300.0) == 1.0)
+  expect(abs(portraitCoverFitScale(216.0, 300.0) - (200.0 / 300.0)) < 0.001)
+  expect(portraitCoverFitScale(10.0, 300.0) == 0.0)
+
+  let txCover = morphTextTranslateX(200.0, 1.0, 0.0)
+  expect(abs(txCover) < 0.001)
+  let txLyrics = morphTextTranslateX(200.0, 0.82, 60.0)
+  let visualLeftLyrics = 200.0 * 0.5 + txLyrics - (200.0 * 0.82) * 0.5
+  expect(abs(visualLeftLyrics - 60.0) < 0.001)
+
+  expect(portraitControlsShift == 76.0)
+  expect(nowPlayingStageStatic(354.0, 792.0, 1.0, false))
+  expect(nowPlayingStageStatic(354.0, 792.0, 1.5, true))
+  expect(!nowPlayingStageStatic(354.0, 410.0, 1.0, false))
+  expect(!nowPlayingStageStatic(330.0, 440.0, 1.35, true))
+  expect(nowPlayingStageStatic(640.0, 360.0, 1.0, true))
+
+  expect(scaledMotionWaitMs(340, 0.0, false) == 0)
+  expect(scaledMotionWaitMs(340, 1.0, true) == 0)
+  expect(scaledMotionWaitMs(340, 0.5, false) == 202)
+  expect(scaledMotionWaitMs(340, 1.0, false) == 372)
+  expect(scaledMotionWaitMs(340, 2.0, false) == 712)
+
+  expect(pullSheetY(924.0, 0.0) == 924.0)
+  expect(pullSheetY(924.0, 2000.0) == 0.0)
+}

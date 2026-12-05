@@ -1,0 +1,146 @@
+/// Pure geometry and motion math for NowPlaying (portrait morph & compact landscape split).
+/// Kept free of view/store dependencies so layout invariants can be tested in milliseconds.
+
+/// Constant vertical shift (dp) applied to the Portrait controls wrapper in Lyrics mode.
+/// Because the optional error banner sits inside `metaWrapper` with fixed vertical spacing,
+/// this offset never changes when an error appears or clears mid-morph.
+pub let portraitControlsShift = 76.0
+
+/// Bottom edge (dp) of the floating landscape top bar (`paddingTop 4 + 48dp IconControl`).
+pub let compactTopBarBottom = 52.0
+
+/// Vertical spacing constants for landscape `CoverControls` so single-row metadata clears
+/// the floating top-right Share button (even when an error banner overflows Scroll) while
+/// keeping the bottom action row unclipped on default settings.
+pub let compactControlsPadTop = 24.0
+pub let compactControlsPadBottom = 2.0
+pub let compactControlsGap = 4.0
+
+/// Returns whether the safe viewport should use the side-by-side landscape split layout.
+pub fn isNowPlayingCompact(availW: float, availH: float) -> bool {
+  return availW >= 540.0 && (availH < 500.0 || availW > availH)
+}
+
+/// Horizontal outer padding (dp) for the compact landscape split Row.
+pub fn compactRowHorizontalPad(availW: float) -> float {
+  return if availW >= 700.0 { 32.0 } else { 24.0 }
+}
+
+/// Predicted width (dp) of the right-hand controls column in compact landscape before the
+/// first `on layout` pass, preventing an initial inline/stacked flash on open.
+pub fn compactControlsWidth(availW: float) -> float {
+  let pad = compactRowHorizontalPad(availW)
+  return min(400.0, max((availW - pad * 2.0 - 16.0) / 2.0, 180.0))
+}
+
+/// Computes the primary album cover size (dp) for compact landscape or portrait mode.
+/// Portrait sizing intentionally ignores transient `p.error` so an error banner appearing
+/// mid-morph never mutates `thumbScale = 48/coverSize` or triggers bitmap re-decoding.
+pub fn nowPlayingCoverSize(availW: float, availH: float, fontScale: float, compact: bool) -> float {
+  if compact {
+    return min(max(min(availH - 72.0, availW * 0.34), 120.0), 288.0)
+  }
+  let fontExtra = max(fontScale - 1.0, 0.0) * 52.0
+  return min(min(availW - 48.0, 380.0), max(140.0, availH - 390.0 - fontExtra))
+}
+
+/// Decides whether Quality + Like buttons move to a secondary row below Title/Artist.
+/// In compact landscape (`sidePad = 16dp`), widths >= 300dp keep cover thumb, metadata,
+/// Quality, and Like aligned on a single horizontal axis so the bottom actions lift up
+/// clear of the bottom viewport edge; narrow split-screens or large font scales still stack.
+pub fn shouldStackMetaActions(compact: bool, wrapperW: float, fontScale: float) -> bool {
+  let fScale = max(fontScale, 1.0)
+  if fScale >= 1.35 { return true }
+  let minWrapperW = if compact { 300.0 } else { 340.0 }
+  return wrapperW < minWrapperW
+}
+
+/// Estimated total height (dp) of `CoverControls` in compact landscape mode.
+pub fn compactControlsHeight(fontScale: float, stackActions: bool, hasError: bool) -> float {
+  let fScale = max(fontScale, 1.0)
+  let sourceH = 16.5 * fScale
+  let metaRowH = max(56.0, 56.0 * fScale)
+  let stackedH = if stackActions { 48.0 } else { 0.0 }
+  let errorH = if hasError { 64.0 } else { 0.0 }
+  let seekH = 48.0 + max(10.5 * fScale, 10.5)
+  let transportH = 64.0
+  let actionsH = 48.0
+  return compactControlsPadTop
+    + sourceH
+    + compactControlsGap
+    + metaRowH
+    + stackedH
+    + errorH
+    + compactControlsGap
+    + seekH
+    + compactControlsGap
+    + transportH
+    + compactControlsGap
+    + actionsH
+    + compactControlsPadBottom
+}
+
+/// Top Y coordinate (dp) of the 48dp Quality/Like touch targets inside the vertically centered
+/// compact controls Scroll, used to verify non-overlap with the floating top-right Share button.
+pub fn compactLikeButtonTop(availH: float, fontScale: float, stackActions: bool, hasError: bool) -> float {
+  let totalH = compactControlsHeight(fontScale, stackActions, hasError)
+  let scrollMaxH = max(availH - 12.0, 200.0)
+  let scrollH = min(totalH, scrollMaxH)
+  let scrollTop = (availH - scrollH) / 2.0
+  let fScale = max(fontScale, 1.0)
+  let metaRowH = max(56.0, 56.0 * fScale)
+  let metaRowTop = scrollTop + compactControlsPadTop + 16.5 * fScale + compactControlsGap
+  if stackActions { return metaRowTop + metaRowH }
+  return metaRowTop + (metaRowH - 48.0) / 2.0
+}
+
+/// Clamps Cover Artwork GPU scale so the persistent `coverSize × coverSize` cover
+/// always fits cleanly inside the measured upper portrait stage without calling `setSizeDp`.
+pub fn portraitCoverFitScale(stageH: float, coverSize: float) -> float {
+  let safeCover = max(coverSize, 1.0)
+  return max(0.0, min(1.0, (stageH - 16.0) / safeCover))
+}
+
+/// Computes horizontal translation `tx` (dp) for a center-pivoted Title+Artist container
+/// of fixed layout width `boxW` scaled uniformly by `scale` so its visual left edge lands
+/// exactly at `targetLeft` (`0` in cover mode, `60dp` beside the 48dp thumb in lyrics mode).
+pub fn morphTextTranslateX(boxW: float, scale: float, targetLeft: float) -> float {
+  return targetLeft - boxW * (1.0 - scale) * 0.5
+}
+
+/// Returns whether the NowPlaying stage has enough usable room for the zero-relayout GPU
+/// morph (compact landscape or portrait with >= 80dp of usable cover stage above controls).
+/// Shared by `NowPlayingOverlay` and system Back in `app.asuka` so tap, swipe, and Back
+/// always apply the exact same motion policy.
+pub fn nowPlayingStageStatic(availW: float, availH: float, fontScale: float, hasError: bool) -> bool {
+  if isNowPlayingCompact(availW, availH) { return true }
+  let fScale = max(fontScale, 1.0)
+  let stackMeta = shouldStackMetaActions(false, availW, fScale)
+  let fontExtra = max(fScale - 1.0, 0.0) * 52.0
+  let errorExtra = if hasError { 64.0 } else { 0.0 }
+  // Top header (68dp) + static CoverControls (~316dp) = 384dp before stacked actions/error.
+  let controlsBudget = 384.0 + (if stackMeta { 48.0 } else { 0.0 }) + fontExtra + errorExtra
+  return (availH - controlsBudget) >= 80.0
+}
+
+/// Computes the post-VPA settlement delay (ms) matching Android's live `animator_duration_scale`
+/// (returning 0ms under `reduceMotion` or 0x system animations so cleanup never cuts off a
+/// slow 2x fade early or lingers past a 0.5x/0x transition).
+pub fn scaledMotionWaitMs(baseMs: int, durationScale: float, reduceMotion: bool) -> int {
+  if reduceMotion || durationScale <= 0.0 || baseMs <= 0 { return 0 }
+  let clamped = min(durationScale, 10.0)
+  return int(float(baseMs) * clamped + 0.5) + 32
+}
+
+/// Maps upward thumb pull distance (dp) on the stationary MiniPlayer to the
+/// vertical offset (dp) of the rising NowPlaying detail card.
+/// Starts at `height` (zero pop), smoothly catches up across the bottom bar
+/// and MiniPlayer over the initial lead band, then tracks the thumb 1:1.
+pub fn pullSheetY(height: float, pullDelta: float) -> float {
+  let h = max(height, 1.0)
+  let d = max(pullDelta, 0.0)
+  let lead = min(120.0, h * 0.20)
+  let k = min(1.0, d / max(lead, 1.0))
+  let catchUp = lead * (1.0 - (1.0 - k) * (1.0 - k))
+  return max(0.0, h - (d + catchUp))
+}

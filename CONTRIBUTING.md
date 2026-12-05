@@ -1,0 +1,63 @@
+# Contributing to Asuka Mujica
+
+Thank you for contributing to **Asuka Mujica** (**AGPL-3.0**).
+
+## Prerequisites
+
+- **Asuka CLI** `0.3.3` ([egoist/asuka releases](https://github.com/egoist/asuka/releases/tag/v0.3.3))
+- **Go** `1.27.2+`
+- **JDK** `17`
+- **Android SDK** (API 36) + **Android NDK** `29.x` + CMake `3.22.1+`
+
+## Local Build & Verification
+
+### 1. Cross-compile Go Plugin Bridge (3 ABIs, 16 KB ELF alignment)
+
+```bash
+export ANDROID_HOME="$HOME/Library/Android/sdk" # Linux: ~/Android/Sdk
+bash go/mygo-bridge/scripts/build-android.sh
+```
+
+Outputs `packages/mygo-core/android/src/main/jniLibs/{arm64-v8a,armeabi-v7a,x86_64}/libmygoplugin.so` and enforces `0x4000` (16 KB) ELF `LOAD` alignment.
+
+### 2. Run Test Matrix
+
+```bash
+git diff --check
+asuka check --json
+asuka i18n check
+asuka platform generate --check ./packages/mygo-core
+asuka test --no-cache ./src/models
+asuka test --no-cache -t android
+(cd go/mygo-bridge && go test ./...)
+```
+
+For Android Kotlin changes, also run Gradle Debug & Release JVM unit tests (`:native-mygo-core:testDebugUnitTest :native-mygo-core:testReleaseUnitTest`) with zero Kotlin warnings.
+
+### 3. Release Signing & GitHub Actions Releases
+
+Never commit `.jks` / `.keystore` files or passwords to Git.
+
+- **Local signed APK**: configure a temporary `keystore` and `keyAlias` under `[android]` in `asuka.toml` (restore afterward), set `ASUKA_KEYSTORE_PASSWORD` and `ASUKA_KEY_PASSWORD`, then run `asuka build -t android --apk`.
+- **Automated GitHub Releases** ([`.github/workflows/release.yml`](.github/workflows/release.yml)): push a `v*` tag (e.g. `git tag v0.1.0 && git push origin v0.1.0`) with these repository Actions Secrets configured:
+  - `ANDROID_KEYSTORE_BASE64` — base64-encoded release `.jks`
+  - `ANDROID_KEYSTORE_PASSWORD` — keystore password
+  - `ANDROID_KEY_ALIAS` — key alias (e.g. `release`)
+  - `ANDROID_KEY_PASSWORD` — key password
+
+## Architectural Invariants
+
+All contributions must preserve the invariants in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md):
+
+1. **License & Attribution**: Keep **AGPL-3.0** and preserve upstream copyright headers when syncing packages from `egoist/mygo-music` under `go/mygo-bridge/`.
+2. **Single Android Platform Package**: Keep all Android native code in `packages/mygo-core` behind typed `platform interface`s. Do not import Asuka's built-in `platform/audio`, `platform/nowplaying`, or `platform/js`.
+3. **Background Playback Ownership**: `MediaSessionService` (Media3) owns the playback queue, live `stream()` resolution, `HeadersFor` + redirect credential stripping, `played()` reporting, and `PlaybackRemote` polling independently of `AsukaActivity`.
+4. **Origin Isolation & Session-Scoped Caching**:
+   - Persist plugin origin locks in `plugin-data/<id>/.origin-lock.json`; ignore embedded `.origin.json` on local imports.
+   - Cache keys must scope by `sessionGen` — never plaintext cookies or `127.0.0.1:<port>` URLs.
+   - Artwork cache lookups must validate disk files via `ThemePalette.validArtwork` first.
+   - Cross-site redirects strip credential headers; `https -> http` downgrades strip credentials and `Referer`.
+   - Preserve `@raw/asuka_isrg_root_x1` and `@raw/asuka_isrg_root_x2` in `mygo_network_security.xml`.
+   - `host.webSignIn` must check `WebViewFeature.MULTI_PROFILE` and never wipe the default `CookieManager`.
+5. **16 KB Page Alignment**: All packaged `.so` binaries across all 3 ABIs must pass `0x4000` ELF alignment and `zipalign -c -P 16 4`.
+6. **Modularity**: Keep authored source and test files (`.asuka`, `.kt`, `.go`) at or under **500 lines** (excluding generated `*.asuka.kt` glue and verbatim upstream-synced files).

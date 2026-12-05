@@ -1,0 +1,21 @@
+# Build outputs
+.asuka/
+build/
+dist/
+*.apk
+*.aab
+*.jks
+*.keystore
+local.properties
+
+# Native & Go artifacts
+go/mygo-bridge/out/
+packages/mygo-core/android/build/
+packages/mygo-core/android/.gradle/
+packages/mygo-core/android/.cxx/
+packages/mygo-core/android/src/main/jniLibs/
+
+# OS / IDE
+.DS_Store
+.idea/
+*.iml

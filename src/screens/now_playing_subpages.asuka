@@ -1,0 +1,349 @@
+import ../theme
+import ../models
+import ../stores
+import ../components
+import mygo_core
+import platform/clock
+import std/json
+import std/time
+
+fn formatCommentTime(ms: int) -> string {
+  if ms <= 0 { return "" }
+  return time.unixMilli(ms, zone: clock.zone()).format("yyyy-MM-dd HH:mm")
+}
+
+/// Appends new comments while avoiding duplicate IDs across shifting offsets.
+fn mergeComments(existing: [models.Comment], incoming: [models.Comment]) -> [models.Comment] {
+  var merged = existing
+  for cm in incoming {
+    if !cm.id.isEmpty() && merged.any(e => e.id == cm.id) { continue }
+    merged.push(cm)
+  }
+  return merged
+}
+
+component CompactTransport {
+  use app: stores.AppStore
+  use player: stores.PlayerStore
+  let p = player.playback
+  let pal = player.albumPalette
+  let barRef = Ref()
+  Row {
+    minHeight: 60; padding: 8; margin: [8, 16, 12, 16]; gap: 8; align: .center; radius: 20; clip: true
+    background: theme.hexColor(pal.surfaceContainer, .secondaryBackground).opacity(0.75)
+    Row {
+      ref: barRef
+      grow: 1; minWidth: 0; gap: 8; align: .center; radius: 12; clip: true; role: .button; label: tr.playerNowPlaying()
+      opacity: if barRef.pressed { 0.74 } else { 1.0 }
+      on press { animate(theme.motion(theme.effectsFast, environment().reduceMotion)) { player.nowPlayingSubpage = "cover" } }
+      components.Artwork(p.pluginId, player.currentArtworkUrl()) { resolvedPath: player.effectiveArtworkPath(); seedKey: player.trackKey(); monogram: p.title.slice(0, 1); size: 44; cornerRadius: 12 }
+      Column {
+        grow: 1; minWidth: 0
+        Text(p.title) { font: Font(style: .subheadline, weight: .semibold); lines: 1; color: theme.hexColor(pal.onSurface, .label) }
+        Text(p.artist) { font: .footnote; lines: 1; color: theme.hexColor(pal.onSurfaceVariant, .secondaryLabel) }
+      }
+    }
+    mygo_core.MyGoPlayButton {
+      width: 48; height: 48; playing: p.playing; loading: false; enabled: player.hasTrack(); reduceMotion: environment().reduceMotion
+      containerColor: "#00000000"; contentColor: pal.onSurface
+      label: if p.playing { tr.playerPause() } else { tr.playerPlay() }
+      on press { player.togglePlayPause() }
+    }
+    components.IconControl("forward.fill", tr.playerNext()) {
+      fg: theme.hexColor(pal.onSurface, .label); dim: !player.canSkipNext()
+      on activate { if player.canSkipNext() { app.haptic("tick"); report(await player.skipNext()) } }
+    }
+  }
+}
+
+component QueueRow(item: mygo_core.QueueTrack, index: int, active: bool) {
+  event play
+  event remove
+  use player: stores.PlayerStore
+  let p = player.playback
+  let pal = player.albumPalette
+  let rowRef = Ref()
+  Row {
+    ref: rowRef
+    minHeight: 60; margin: [0, 16]; padding: [8, 8]; radius: 12; clip: true; gap: 12; align: .center
+    background: if active { theme.hexColor(pal.primaryContainer, .accent).opacity(0.32) } else { #00000000 }
+    opacity: if rowRef.pressed { 0.72 } else { 1.0 }
+    on press { emit play }
+    View {
+      width: 48; height: 48
+      components.Artwork(item.pluginId, item.artworkUrl) { seedKey: item.trackId; monogram: item.title.slice(0, 1); size: 48; cornerRadius: 8 }
+      if active {
+        Row {
+          absolute: true; right: 0; bottom: 0; width: 20; height: 20; radius: 10; align: .center; justify: .center
+          background: theme.hexColor(pal.primary, .accent)
+          Symbol(if p.playing { "waveform" } else { "pause.fill" }) { width: 12; height: 12; color: theme.hexColor(pal.onPrimary, .label) }
+        }
+      }
+    }
+    Column {
+      grow: 1; minWidth: 0
+      Text(item.title) { lines: 1; font: Font(style: .headline, weight: .medium); color: theme.hexColor(pal.onSurface, .label) }
+      Text(item.artist) { lines: 1; font: .footnote; color: theme.hexColor(pal.onSurfaceVariant, .secondaryLabel) }
+    }
+    Button("") { style: theme.iconButton; variant: .plain; color: theme.hexColor(pal.onSurfaceVariant, .secondaryLabel); label: tr.sourceMore(); icon: "ellipsis"; menu: [.button(title: tr.trackRemoveFromQueue(), icon: "trash", role: .destructive, run: () => { emit remove })] }
+  }
+}
+
+component QueuePage {
+  event removeItem(item: mygo_core.QueueTrack, index: int)
+  use player: stores.PlayerStore
+  let p = player.playback
+  let pal = player.albumPalette
+  let listRef = Ref()
+  let removeLabel = tr.actionRemove()
+  task(player.nowPlayingSubpage) {
+    if player.nowPlayingSubpage == "queue" && p.queueIndex >= 0 { listRef.scrollToItem(p.queueIndex, animated: false) }
+  }
+  if player.queue.isEmpty() { Column { grow: 1; padding: 24; align: .center; justify: .center; Text(tr.emptyQueue()) { color: theme.hexColor(pal.onSurface, .label) } } }
+  else { List {
+    appearance: .bare
+    ref: listRef; grow: 1
+    for (i, item) in player.queue.enumerated() key item.itemId {
+      Column {
+        swipeActions: [.button(title: removeLabel, role: .destructive, run: () => { emit removeItem(item, i) })]
+        if p.queueIndex >= 0 && (i == p.queueIndex || (!p.shuffle && i == p.queueIndex + 1)) {
+          Row { padding: [24, 24, 8, 24]; Text(if i == p.queueIndex { tr.queueNowPlaying() } else { tr.queueUpNext() }) { style: theme.pageSection; color: theme.hexColor(pal.onSurface, .label) } }
+        }
+        QueueRow(item, i, item.itemId == p.currentItemId) {
+          on play { report(await player.playItem(item.itemId)) }
+          on remove { emit removeItem(item, i) }
+        }
+      }
+    }
+  } }
+}
+
+component CommentRow(pluginId: string, comment: models.Comment, canLike: bool, fg: Color, secondary: Color, primary: Color, cardBg: Color) {
+  event toggleLike
+  let env = environment()
+  let likeBtn = Ref()
+  let stamp = formatCommentTime(comment.time)
+  let heartColor = theme.likeHeartColor(env.dark)
+  Row {
+    margin: [4, 16]; padding: [12, 14]; gap: 12; align: .start; radius: 16; background: cardBg
+    components.Artwork(pluginId, comment.avatarUrl) { size: 36; cornerRadius: 18; seedKey: comment.author; monogram: comment.author.slice(0, 1) }
+    Column {
+      grow: 1; minWidth: 0; gap: 6
+      Row {
+        align: .center; gap: 8
+        Column {
+          grow: 1; minWidth: 0; gap: 2
+          Text(comment.author) { lines: 1; font: Font(style: .subheadline, weight: .semibold); color: fg }
+          if !stamp.isEmpty() { Text(stamp) { lines: 1; font: .footnote; color: secondary } }
+        }
+        if canLike {
+          Row {
+            ref: likeBtn
+            minHeight: 36; padding: [4, 8]; gap: 4; radius: 999; shrink: 0; align: .center; justify: .center
+            role: .button; label: if comment.liked { tr.commentUnlike() } else { tr.commentLike() }; a11ySelected: comment.liked
+            opacity: if likeBtn.pressed { 0.72 } else { 1.0 }
+            transform: Transform(scale: if likeBtn.pressed && !env.reduceMotion { 0.94 } else { 1.0 })
+            on press { emit toggleLike }
+            Symbol(if comment.liked { "heart.fill" } else { "heart" }) { width: 15; height: 15; color: if comment.liked { heartColor } else { secondary } }
+            if comment.likes > 0 { Text("{comment.likes}") { font: theme.tabularTimeFont; color: if comment.liked { heartColor } else { secondary } } }
+          }
+        } else if comment.likes > 0 {
+          Row {
+            padding: [4, 6]; gap: 4; shrink: 0; align: .center
+            Symbol("heart") { width: 14; height: 14; color: secondary }
+            Text("{comment.likes}") { font: theme.tabularTimeFont; color: secondary }
+          }
+        }
+      }
+      Text(comment.text) { font: .body; color: fg }
+    }
+  }
+}
+
+pub component CommentsBody(
+  fetchComments: async fn(string, string, int) -> mygo_core.CallResult,
+  likeComment: async fn(string, string, string, bool) -> mygo_core.CallResult,
+  postComment: async fn(string, string, string) -> mygo_core.CallResult,
+) {
+  event totalChanged(total: int)
+  use app: stores.AppStore
+  use player: stores.PlayerStore
+  let env = environment()
+  let p = player.playback
+  let pal = player.albumPalette
+  let fg = theme.hexColor(pal.onSurface, .label)
+  let secondary = theme.hexColor(pal.onSurfaceVariant, .secondaryLabel)
+  let primary = theme.hexColor(pal.primary, .accent)
+  let cardBg = theme.hexColor(pal.surfaceContainer, .secondaryBackground).opacity(0.72)
+  let snap = app.pluginById(p.pluginId)
+  let canLike = snap?.can("likeComment") ?? false
+  let canPost = snap?.can("postComment") ?? false
+  let key = player.trackKey()
+  let draftRef = Ref()
+  let postedToast = tr.commentPosted()
+  state loadedKey = ""
+  state items: [models.Comment] = []
+  state nextOffset = 0
+  state total = 0
+  state more = false
+  state loading = false
+  state loaded = false
+  state errCode = ""
+  state errMessage = ""
+  state draft = ""
+  state posting = false
+  state likingIds: [string] = []
+  fn resetForTrack(nextKey: string) {
+    loadedKey = nextKey
+    items = []
+    nextOffset = 0
+    total = 0
+    more = false
+    loading = false
+    loaded = false
+    errCode = ""
+    errMessage = ""
+    draft = ""
+    posting = false
+    likingIds = []
+  }
+  async fn fetchPage(offset: int) {
+    if p.pluginId.isEmpty() || p.trackId.isEmpty() { return }
+    let reqKey = key
+    loading = true
+    if offset == 0 { errCode = ""; errMessage = "" }
+    let r = await fetchComments(p.pluginId, p.trackId, offset)
+    if reqKey != player.trackKey() { return }
+    loading = false
+    loaded = true
+    if !r.ok {
+      if offset == 0 && items.isEmpty() { errCode = r.code; errMessage = r.message } else { report(r) }
+      return
+    }
+    let page = (try? json.decode<models.CommentPage>(r.data)) ?? models.CommentPage()
+    items = if offset == 0 { page.comments } else { mergeComments(items, page.comments) }
+    nextOffset = offset + page.comments.count()
+    total = max(page.total, items.count())
+    more = page.more && !page.comments.isEmpty()
+    emit totalChanged(total)
+  }
+  async fn toggleLike(cm: models.Comment) {
+    if cm.id.isEmpty() || likingIds.contains(cm.id) { return }
+    let reqKey = key
+    let next = !cm.liked
+    let delta = if next { 1 } else { -1 }
+    likingIds.push(cm.id)
+    app.haptic("tick")
+    items = items.map(it => if it.id == cm.id { models.Comment(id: it.id, author: it.author, avatarUrl: it.avatarUrl, text: it.text, time: it.time, likes: max(0, it.likes + delta), liked: next) } else { it })
+    let r = await likeComment(p.pluginId, p.trackId, cm.id, next)
+    if reqKey != player.trackKey() { return }
+    likingIds = likingIds.filter(id => id != cm.id)
+    if !r.ok {
+      items = items.map(it => if it.id == cm.id { cm } else { it })
+      report(r)
+    }
+  }
+  async fn submitComment() {
+    let text = draft.trim()
+    if text.isEmpty() || posting || p.pluginId.isEmpty() || p.trackId.isEmpty() { return }
+    let reqKey = key
+    posting = true
+    draftRef.blur()
+    let r = await postComment(p.pluginId, p.trackId, text)
+    if reqKey != player.trackKey() {
+      if r.ok { snackbar(postedToast) } else { report(r) }
+      return
+    }
+    posting = false
+    if !r.ok { report(r); return }
+    draft = ""
+    if let made = try? json.decode<models.Comment>(r.data), !made.text.isEmpty() {
+      items = mergeComments([made], items)
+      total = max(total + 1, items.count())
+      emit totalChanged(total)
+    } else {
+      await fetchPage(0)
+    }
+    snackbar(postedToast)
+  }
+  task("{key}|{player.nowPlayingSubpage}") {
+    if loadedKey != key { resetForTrack(key) }
+    if player.nowPlayingSubpage == "comments" && !key.isEmpty() && !loaded && !loading {
+      await fetchPage(0)
+    }
+  }
+  Column {
+    grow: 1
+    if (loading || !loaded) && items.isEmpty() && errCode.isEmpty() && !key.isEmpty() {
+      Column {
+        grow: 1; align: .center; justify: .center
+        mygo_core.MyGoLoadingIndicator { width: 48; height: 48; label: tr.playerLoading(); reduceMotion: env.reduceMotion; indicatorColor: pal.primary; containerColor: pal.surfaceContainer }
+      }
+    } else if !errCode.isEmpty() && items.isEmpty() {
+      Column {
+        grow: 1; padding: 24; align: .center; justify: .center; gap: 12
+        Text(stores.formatError(errCode, errMessage)) { color: fg; textAlign: .center }
+        Button(tr.actionRetry()) { variant: .tinted; icon: "arrow.clockwise"; minHeight: 48; on press { await fetchPage(0) } }
+      }
+    } else if items.isEmpty() {
+      Column {
+        grow: 1; padding: 24; align: .center; justify: .center
+        Text(tr.emptyComments()) { color: secondary }
+      }
+    } else {
+      Scroll {
+        grow: 1
+        Column {
+          padding: [8, 0]
+          for (i, cm) in items.enumerated() key "c-{i}-{cm.id}" {
+            CommentRow(p.pluginId, cm, canLike, fg, secondary, primary, cardBg) {
+              on toggleLike { await toggleLike(cm) }
+            }
+          }
+          if more {
+            Row {
+              padding: [12, 16]; justify: .center
+              Button(tr.sourceLoadMore()) { variant: .tinted; icon: "chevron.down"; minHeight: 48; disabled: loading; on press { await fetchPage(nextOffset) } }
+            }
+          }
+        }
+      }
+    }
+    if canPost {
+      Row {
+        margin: [8, 16, 4, 16]; padding: [4, 4, 4, 16]; gap: 8; align: .center; radius: 999
+        background: cardBg
+        TextField {
+          ref: draftRef; plain: true; grow: 1; minHeight: 44; returnKey: .send
+          bind text: draft; placeholder: tr.commentPlaceholder(); color: fg
+          on submit { await submitComment() }
+        }
+        components.CircleAction("paperplane.fill", tr.commentSend()) {
+          emphasized: true; busy: posting || draft.trim().isEmpty(); flushEnd: false
+          on activate { await submitComment() }
+        }
+      }
+    }
+  }
+}
+
+component CommentsPage {
+  event totalChanged(total: int)
+  use app: stores.AppStore
+  CommentsBody(
+    (pid, tid, offset) => {
+      let params: [string: json.Value] = ["trackId": tid, "offset": offset]
+      return await app.callPlugin(pid, "comments", json.encode(params))
+    },
+    (pid, tid, cid, on) => {
+      let params: [string: json.Value] = ["trackId": tid, "commentId": cid, "on": on]
+      return await app.callPlugin(pid, "likeComment", json.encode(params))
+    },
+    (pid, tid, text) => {
+      let params: [string: json.Value] = ["trackId": tid, "text": text]
+      return await app.callPlugin(pid, "postComment", json.encode(params))
+    },
+  ) {
+    on totalChanged(n) { emit totalChanged(n) }
+  }
+}

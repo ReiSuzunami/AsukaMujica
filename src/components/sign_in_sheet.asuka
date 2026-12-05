@@ -1,0 +1,76 @@
+import ../theme
+import ../stores
+import platform/device
+import std/qrcode
+pub component SignInSheet {
+  use app: stores.AppStore
+  let copiedMessage = tr.signInCopied()
+  state documentExport = false
+  state retryTick = 0
+  task { if let info = try? await device.info(), info.system == "Android" { documentExport = (info.systemVersion.split(".").first()?.toInt() ?? 10) < 10 } }
+  let pid = app.signInSheetPluginId
+  let st = app.signInState(pid)
+  task("{pid}|{st.status}") {
+    if st.status == "cancelled" { app.dismissSignInSheet() }
+    if st.status == "succeeded" {
+      await sleep(650ms)
+      if app.signInSheetPluginId == pid && app.signInState(pid).status == "succeeded" { app.dismissSignInSheet() }
+    }
+  }
+  task(retryTick) { if retryTick > 0 && !pid.isEmpty() { let _ = await app.startSignIn(pid) } }
+  let name = app.pluginById(pid)?.displayName() ?? pid
+  Scroll {
+    Column {
+      padding: 16; gap: 12
+      Row {
+        align: .center
+        Text(tr.signInTitle(name: name)) { font: Font(style: .title3, weight: .semibold); grow: 1 }
+        Button("") { style: theme.iconButton; label: tr.signInClose(); icon: "xmark"; on press { app.dismissSignInSheet() } }
+      }
+      if !app.isolatedWebSignIn && st.qr.isEmpty() && (st.status == "failed" || st.status == "idle") {
+        Column {
+          padding: 12; radius: 12; background: .secondaryBackground
+          Text(tr.signInNoMultiProfileTitle()) { font: .headline }; Text(tr.signInNoMultiProfileBody())
+        }
+      }
+      if st.hasWebWindow {
+        Text(tr.signInWebOpenHint())
+        Button(tr.signInResumeWeb()) { icon: "safari";
+          variant: .tinted
+          on press { let _ = app.resumeWebSignIn(pid) }
+        }
+      }
+      if !st.qr.isEmpty() {
+        Column {
+          align: .center; padding: 16; radius: 20; background: #ffffff
+          qrcode.View(st.qr) { width: 220; height: 220; label: tr.signInQrLabel() }
+        }
+        Text(tr.signInQrPrivacyHint())
+        Button(if documentExport { tr.signInQrSaveDocument() } else { tr.signInQrSaveGallery() }) { icon: "square.and.arrow.down";
+          variant: .filled; minHeight: 48
+          on press {
+            let res = await app.exportQrPng(st.qr)
+            if res.ok { snackbar(if res.data == "document" { tr.signInQrSavedDocument() } else { tr.signInQrSavedGallery() }) } else if res.code != "cancelled" { snackbar(stores.formatError(res.code, res.message)) }
+          }
+        }
+        Row { gap: 8
+          Button(tr.signInCopyLink()) { grow: 1; basis: 0; minHeight: 48; icon: "doc.on.doc"; variant: .tinted; on press { device.copy(st.qr); snackbar(copiedMessage) } }
+          Button(tr.signInShareLink()) { grow: 1; basis: 0; minHeight: 48; icon: "square.and.arrow.up"; variant: .tinted; on press { device.share(st.qr) } }
+        }
+      }
+      if !st.text.isEmpty() { Text(st.text) }
+      if st.status == "running" || st.status == "prompting" {
+        Busy(40)
+        Text(tr.signInRunning())
+        Button(tr.signInCancel()) { on press { await app.cancelSignIn(pid) } }
+      }
+      if st.status == "succeeded" { Symbol("checkmark"); Text(tr.signInSucceeded()); if let acc = app.accountFor(pid) { Text(acc.name) } }
+      if st.status == "failed" {
+        Text(tr.signInFailed())
+        Text(stores.formatError(st.errorCode, st.errorMessage))
+        Button(tr.signInRetry()) { icon: "arrow.clockwise"; on press { retryTick += 1 } }
+      }
+      if st.status == "succeeded" { Button(tr.signInDone()) { icon: "checkmark"; on press { app.dismissSignInSheet() } } }
+    }
+  }
+}

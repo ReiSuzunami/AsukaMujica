@@ -1,0 +1,157 @@
+import ../stores
+import ../models
+import ../theme
+import mygo_core
+
+pub component Busy(size: float) {
+  use app: stores.AppStore
+  let env = environment()
+  Row { justify: .center
+    mygo_core.MyGoLoadingIndicator {
+      width: size; height: size; sizeDp: size; label: tr.playerLoading()
+      indicatorColor: app.themeTokens.primary; containerColor: app.themeTokens.surfaceContainer
+      reduceMotion: env.reduceMotion
+    }
+  }
+}
+pub component Pill(title: string, selected: bool = false, icon: string = "", mygoIcon: string = "") {
+  prop minPillWidth: float = 0.0
+  prop iconColor: Color? = none
+  use app: stores.AppStore
+  event activate
+  let t = app.themeTokens
+  let bg = theme.hexColor(if selected { t.secondaryContainer } else { t.surfaceContainerHigh }, .secondaryBackground)
+  let fg = theme.hexColor(if selected { t.onSecondaryContainer } else { t.onSurfaceVariant }, .label)
+  state tint = bg
+  state ink = fg
+  task(bg) { animate(theme.motion(theme.effectsFast, environment().reduceMotion)) { tint = bg } }
+  task(fg) { animate(theme.motion(theme.effectsFast, environment().reduceMotion)) { ink = fg } }
+  let env = environment()
+  let btn = Ref()
+  Row {
+    ref: btn
+    role: .button; label: title; a11ySelected: selected; on press { emit activate }
+    minHeight: 48; padding: [4, 0]; align: .center; justify: .center
+    Row {
+      minWidth: minPillWidth; radius: 999; clip: true; padding: [6, 14]; minHeight: 36; gap: 6; align: .center; justify: .center; background: tint
+      opacity: if btn.pressed { 0.86 } else { 1.0 }
+      transform: Transform(scale: if btn.pressed && !env.reduceMotion { 0.96 } else { 1.0 })
+      if !mygoIcon.isEmpty() { mygo_core.MyGoIcon { name: mygoIcon; sizeDp: 16; width: 16; height: 16; color: if selected { t.onSecondaryContainer } else { t.onSurfaceVariant }; label: "" } }
+      else if !icon.isEmpty() { Symbol(icon) { width: 16; height: 16; color: iconColor ?? ink } }
+      Text(title) { font: Font(style: .subheadline, weight: .medium); color: ink; lines: 1 }
+    }
+  }
+}
+component SourceSwitchRow(p: models.PluginSnapshot, active: bool) {
+  event select
+  event openSettings
+  use app: stores.AppStore
+  let t = app.themeTokens
+  let rowRef = Ref()
+  let ver = if p.meta().version.isEmpty() { "" } else { "v{p.meta().version.trimPrefix("v")}" }
+  let accountName = app.accountFor(p.id)?.name ?? ""
+  let metaLine = [ver, accountName].filter(s => !s.isEmpty()).joined(separator: " · ")
+  Row {
+    radius: 14; clip: true; padding: [4, 4, 4, 10]; align: .center
+    background: if active { theme.hexColor(t.secondaryContainer, .secondaryBackground).opacity(0.45) } else { #00000000 }
+    Row { ref: rowRef; grow: 1; minWidth: 0; minHeight: 48; gap: 10; align: .center; radius: 10; clip: true; role: .button; label: p.displayName(); a11ySelected: active
+      opacity: if rowRef.pressed { 0.76 } else { 1.0 }
+      on press { emit select }
+      Artwork(p.id, "") { size: 36; cornerRadius: 10; seedKey: p.id; monogram: p.displayName().slice(0, 1) }
+      Column { grow: 1; minWidth: 0; gap: 2
+        Text(p.displayName()) { font: Font(size: 15, weight: .semibold); color: theme.hexColor(t.onSurface, .label); lines: 1 }
+        if !metaLine.isEmpty() {
+          Text(metaLine) { font: .footnote; color: theme.hexColor(t.onSurfaceVariant, .secondaryLabel); lines: 1 }
+        }
+      }
+      SelectionIndicator(active)
+    }
+    IconControl("slider.horizontal.3", tr.sourceSettings()) { on activate { emit openSettings } }
+  }
+}
+
+pub component SourceCapsule {
+  prop sideInset = 16.0
+  prop trailingInset = 16.0
+  prop compact = false
+  prop maxPillWidth = 220.0
+  use app: stores.AppStore
+  event settings(id: string)
+  event manageSources
+  state choosing = false
+  let env = environment()
+  let capsuleBtn = Ref()
+  let capsulePressed = capsuleBtn.pressed
+  let t = app.themeTokens
+  let menuW = min(324.0, max(240.0, env.width - env.safeLeft - env.safeRight - 32.0))
+  let menuMaxH = min(420.0, max(200.0, env.height - env.safeTop - env.safeBottom - 120.0))
+  fn setChoosing(open: bool) {
+    animate(theme.motion(if open { theme.effectsDefault } else { theme.effectsFast }, env.reduceMotion)) {
+      choosing = open
+    }
+  }
+  task(app.activeTabIndex) { if choosing { choosing = false } }
+  if let active = app.activePlugin() {
+    Row {
+      align: .center; justify: if compact { .center } else { .start }; minHeight: 48; minWidth: 0
+      padding: if compact { [0, 0] } else { [0, trailingInset, 0, sideInset] }
+      Row {
+        ref: capsuleBtn; role: .button; label: active.displayName(); minHeight: 48; minWidth: 0
+        align: .center; justify: .center; on press { setChoosing(!choosing) }
+        Row {
+          height: if compact { 34 } else { 36 }; minWidth: 0; maxWidth: maxPillWidth
+          padding: [0, 12]; radius: if compact { 999 } else { 12 }; clip: true; align: .center
+          gap: if compact { 5 } else { 6 }
+          background: theme.hexColor(if compact { t.surfaceContainerHigh } else { t.surfaceContainer }, .secondaryBackground)
+          border: if compact { 0.5 } else { 0.0 }; borderColor: theme.hexColor(t.outlineVariant, .separator).opacity(0.35)
+          opacity: if capsulePressed { 0.84 } else { 1.0 }
+          transform: Transform(scale: if capsulePressed && !env.reduceMotion { 0.96 } else { 1.0 })
+          Symbol("waveform") { width: if compact { 14 } else { 15 }; height: if compact { 14 } else { 15 }; shrink: 0; color: theme.hexColor(t.primary, .accent) }
+          Text(active.displayName()) {
+            shrink: 1; minWidth: 0; lines: 1
+            font: if compact { Font(size: 13, weight: .semibold) } else { Font(style: .subheadline, weight: .semibold) }
+            color: theme.hexColor(t.onSurface, .label)
+          }
+          Symbol(if choosing { "chevron.up" } else { "chevron.down" }) { width: if compact { 12 } else { 14 }; height: if compact { 12 } else { 14 }; shrink: 0; color: theme.hexColor(t.onSurfaceVariant, .secondaryLabel) }
+        }
+      }
+    }
+    Overlay {
+      open: choosing; anchor: capsuleBtn; side: .bottom; offset: 4; edgeGap: 16; modal: true
+      dismissOn: [.outsidePress, .escape, .back, .anchorHidden]
+      on change(o) { if !o { setChoosing(false) } }
+      backdrop {
+        View {
+          transition: Transition(fade: true)
+          absolute: true; left: 0; right: 0; top: 0; bottom: 0
+          background: if env.dark { #00000058 } else { #00000024 }
+          on press { setChoosing(false) }
+        }
+      }
+      Column {
+        width: menuW; maxHeight: menuMaxH; padding: 12; gap: 8; radius: 20; clip: true
+        background: theme.hexColor(t.surfaceContainerHigh, .secondaryBackground)
+        border: 0.75; borderColor: theme.hexColor(t.outlineVariant, .separator).opacity(0.42)
+        shadow: Shadow(color: if env.dark { #00000066 } else { #00000024 }, radius: 18, x: 0, y: 8)
+        transition: if env.reduceMotion { Transition(fade: true) } else { Transition(fade: true, y: -8, scale: 0.96) }
+        Text(tr.sourceSwitcherTitle()) {
+          padding: [2, 6, 0, 6]; font: Font(style: .footnote, weight: .semibold)
+          color: theme.hexColor(t.onSurfaceVariant, .secondaryLabel)
+        }
+        Scroll {
+          shrink: 1
+          Column { gap: 4
+            for p in app.plugins key p.id {
+              SourceSwitchRow(p, active.id == p.id) {
+                on select { setChoosing(false); app.haptic("tick"); await app.selectPlugin(p.id) }
+                on openSettings { setChoosing(false); emit settings(p.id) }
+              }
+            }
+          }
+        }
+        View { height: 1; background: theme.hexColor(t.outlineVariant, .separator).opacity(0.35) }
+        Button(tr.sourcesManage()) { icon: "square.grid.2x2"; variant: .tinted; minHeight: 44; on press { setChoosing(false); emit manageSources } }
+      }
+    }
+  }
+}

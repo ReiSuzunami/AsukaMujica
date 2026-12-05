@@ -1,0 +1,85 @@
+{
+  "maxChars": 500,
+  "vectors": [
+    {
+      "name": "empty",
+      "input": "",
+      "expected": ""
+    },
+    {
+      "name": "cookie_and_set_cookie_headers",
+      "input": "HTTP 401\nSet-Cookie: MUSIC_U=deadbeef12345678; HttpOnly\nCookie: __csrf=9999888877776666",
+      "expected": "HTTP 401 Set-Cookie: [redacted] Cookie: [redacted]"
+    },
+    {
+      "name": "authorization_and_bearer",
+      "input": "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload\nfallback Bearer tok_abcd1234",
+      "expected": "Authorization: [redacted] fallback Bearer [redacted]"
+    },
+    {
+      "name": "music_u_pair_masked",
+      "input": "login failed with MUSIC_U=0123456789abcdef0123 in response",
+      "expected": "login failed with MUSIC_U=[redacted] in response"
+    },
+    {
+      "name": "url_preserves_path_and_masks_query_values_and_userinfo",
+      "input": "GET https://alice:hunter2@music.163.com/weapi/song/enhance?id=12345&csrf_token=secret123#frag failed",
+      "expected": "GET https://music.163.com/weapi/song/enhance?id=[redacted]&csrf_token=[redacted] failed"
+    },
+    {
+      "name": "custom_scheme_oauth_url_masked",
+      "input": "redirect mygo-music://callback?code=oauth_code_123&state=xyz987#done",
+      "expected": "redirect mygo-music://callback?code=[redacted]&state=[redacted]"
+    },
+    {
+      "name": "url_opaque_signed_path_segment_masked",
+      "input": "GET https://cdn.example.com/sig/a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0/audio.m4a",
+      "expected": "GET https://cdn.example.com/sig/[redacted]/audio.m4a"
+    },
+    {
+      "name": "benign_json_author_design_signal_preserved",
+      "input": "payload {\"author\":\"Aimer\",\"design\":\"md3\",\"signal\":\"ready\",\"code\":200}",
+      "expected": "payload {\"author\":\"Aimer\",\"design\":\"md3\",\"signal\":\"ready\",\"code\":200}"
+    },
+    {
+      "name": "json_long_secret_value_masked_while_preserving_other_fields",
+      "input": "{\"author\":\"Aimer\",\"access_token\":\"tok_0123456789abcdef\"}",
+      "expected": "{\"author\":\"Aimer\",\"access_token\":\"[redacted]\"}"
+    },
+    {
+      "name": "short_token_prose_preserved",
+      "input": "token expired; token: expired; error code: 500; state=idle",
+      "expected": "token expired; token: expired; error code: 500; state=idle"
+    },
+    {
+      "name": "long_opaque_blob_40_chars_masked",
+      "input": "failed blob=0123456789abcdef0123456789abcdef01234567 ok",
+      "expected": "failed blob=[redacted] ok"
+    },
+    {
+      "name": "control_chars_collapsed",
+      "input": "  line1\r\n\tline2\u0007  ",
+      "expected": "line1 line2"
+    },
+    {
+      "name": "credential_custom_header_short_value",
+      "input": "HTTP 403\nX-Api-Key: short123\nX-Session-Id: abc",
+      "expected": "HTTP 403 X-Api-Key: [redacted] X-Session-Id: [redacted]"
+    },
+    {
+      "name": "base64_blob_with_slash_outside_url",
+      "input": "sig=ABCD/EFGH+IJKL/MNOP+QRST/UVWX+YZ01/23456789== end",
+      "expected": "sig=[redacted] end"
+    },
+    {
+      "name": "sensitive_field_with_url_value_masked_whole",
+      "input": "{\"access_token\":\"https://auth.example.com/secret/path?x=1\",\"author\":\"Aimer\"}",
+      "expected": "{\"access_token\":\"[redacted]\",\"author\":\"Aimer\"}"
+    },
+    {
+      "name": "vendor_credential_header_masked",
+      "input": "HTTP 401\nOcp-Apim-Subscription-Key: 0123456789abcdef0123456789abcdef",
+      "expected": "HTTP 401 Ocp-Apim-Subscription-Key: [redacted]"
+    }
+  ]
+}

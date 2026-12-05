@@ -1,0 +1,264 @@
+import ../theme
+import ../stores
+import mygo_core
+
+struct TrackSlot {
+  present: bool = false
+  itemId: string = ""
+  pluginId: string = ""
+  trackId: string = ""
+  trackKey: string = ""
+  artworkUrl: string = ""
+  artworkPath: string = ""
+  title: string = ""
+  subtitle: string = ""
+  hasError: bool = false
+}
+
+struct StepRequest {
+  delta: int = 0
+  itemId: string = ""
+  commitId: int = 0
+  fallbackSeq: int = 0
+}
+
+/// Maps a persistent ring-buffer view index (0..2) to its visual slot position
+/// (-1 = previous/left, 0 = active/center, +1 = next/right) relative to `centerSlot`.
+/// Rotating `centerSlot` on rebase preserves the incoming native MyGoArtworkFrame view
+/// in place with zero bitmap clear or reload.
+pub fn ringSlotOffset(slotIdx: int, centerSlot: int) -> int = ((slotIdx - centerSlot + 4) % 3) - 1
+
+/// Rotates `centerSlot` one step when the strip commits in `dir` (-1 = Next, +1 = Prev).
+pub fn rotatedCenterSlot(centerSlot: int, dir: int) -> int {
+  if dir < 0 { return (centerSlot + 1) % 3 }
+  if dir > 0 { return (centerSlot + 2) % 3 }
+  return centerSlot
+}
+
+/// Computes soft edge-fade opacity [0, 1] symmetrically from the nearest settled slot
+/// (`0` or `±slotStep`) so edges feather smoothly during travel and dissolve cleanly to
+/// 0 right as the incoming track lands in center — zero abrupt unmask jump on rebase.
+pub fn miniEdgeFade(stripX: float, slotStep: float) -> float {
+  let d = abs(stripX)
+  let distFromSlot = min(d, abs(slotStep - d))
+  return max(0.0, min(1.0, distFromSlot / 18.0))
+}
+
+fn hexByte(cleanHex: string, offset: int) -> int = int.parse(cleanHex.slice(offset, offset + 2), radix: 16) ?? 0
+
+fn byteHex(v: int) -> string = max(0, min(255, v)).toString(radix: 16).padStart(2, with: "0")
+
+/// Linearly interpolates two 6-digit `#RRGGBB` colors at `u ∈ [0, 1]` so the MiniPlayer
+/// pill background, edge-fade scrims, progress accent, and ink stay bit-identical on every
+/// frame (including mid-morph interruption by a second swipe).
+pub fn lerpHexColor(fromHex: string, toHex: string, u: float) -> string {
+  if fromHex == toHex { return toHex }
+  let t = max(0.0, min(1.0, u))
+  let a = fromHex.trimPrefix("#")
+  let b = toHex.trimPrefix("#")
+  if a.count() != 6 || b.count() != 6 { return if t < 0.5 { fromHex } else { toHex } }
+  let r = int(float(hexByte(a, 0)) + float(hexByte(b, 0) - hexByte(a, 0)) * t + 0.5)
+  let g = int(float(hexByte(a, 2)) + float(hexByte(b, 2) - hexByte(a, 2)) * t + 0.5)
+  let bl = int(float(hexByte(a, 4)) + float(hexByte(b, 4) - hexByte(a, 4)) * t + 0.5)
+  return "#{byteHex(r)}{byteHex(g)}{byteHex(bl)}"
+}
+
+/// Cubic ease-out curve for frame-synced track glides.
+pub fn easeOutCubic(u: float) -> float {
+  let t = max(0.0, min(1.0, u))
+  let inv = 1.0 - t
+  return 1.0 - inv * inv * inv
+}
+
+/// Quadratic ease-in-out curve for frame-synced palette morphs.
+pub fn easeInOutQuad(u: float) -> float {
+  let t = max(0.0, min(1.0, u))
+  return if t < 0.5 { 2.0 * t * t } else { 1.0 - (-2.0 * t + 2.0) * (-2.0 * t + 2.0) / 2.0 }
+}
+
+/// Proportional recovery duration (ms) when a drag interrupts an in-flight external fade.
+pub fn opacityRecoveryMs(currentOpacity: float) -> int {
+  let gap = max(0.0, min(1.0, 1.0 - currentOpacity))
+  if gap < 0.01 { return 0 }
+  return max(60, int(gap * 140.0 + 0.5))
+}
+
+/// Blends the app's Monet surfaceContainerHigh with a subtle whisper of the album's
+/// surface tint (14% light / 18% dark) so the MiniPlayer integrates naturally into the
+/// shell palette instead of flashing a saturated foreign color block.
+pub fn miniPlayerBgHex(baseSurfaceHex: string, albumSurfaceHex: string, hasColor: bool, dark: bool) -> string {
+  if !hasColor { return baseSurfaceHex }
+  return lerpHexColor(baseSurfaceHex, albumSurfaceHex, if dark { 0.18 } else { 0.14 })
+}
+
+/// Blends the app accent with the album's primary accent for the thin progress bar.
+pub fn miniPlayerAccentHex(basePrimaryHex: string, albumPrimaryHex: string, hasColor: bool) -> string {
+  if !hasColor { return basePrimaryHex }
+  return lerpHexColor(basePrimaryHex, albumPrimaryHex, 0.72)
+}
+
+fn slotFromQueueTrack(app: stores.AppStore, q: mygo_core.QueueTrack?) -> TrackSlot {
+  let item = q else { return TrackSlot() }
+  let artPath = if item.pluginId == stores.offlinePluginId() {
+    app.downloads.find(d => d.id == item.trackId)?.artworkPath ?? ""
+  } else { "" }
+  return TrackSlot(
+    present: true,
+    itemId: item.itemId,
+    pluginId: item.pluginId,
+    trackId: item.trackId,
+    trackKey: "{item.pluginId}|{item.trackId}",
+    artworkUrl: item.artworkUrl,
+    artworkPath: artPath,
+    title: item.title,
+    subtitle: item.artist,
+    hasError: false,
+  )
+}
+
+fn miniDragOffset(translationX: float, slotStep: float, valid: bool, neighborKnown: bool, reduceMotion: bool) -> float {
+  if reduceMotion { return 0.0 }
+  if valid && neighborKnown { return max(-slotStep, min(translationX, slotStep)) }
+  if valid {
+    // Shuffle or stale UI queue: bounded tactile nudge without exposing an empty void.
+    return max(-32.0, min(translationX * 0.35, 32.0))
+  }
+  return max(-24.0, min(translationX * 0.22, 24.0))
+}
+
+fn miniSwipeCommitted(ended: bool, valid: bool, dir: int, translationX: float, velocityX: float, threshold: float) -> bool {
+  let fastFlick = abs(translationX) >= 14.0 && (if dir < 0 { velocityX <= -200.0 } else { velocityX >= 200.0 })
+  return ended && valid && (abs(translationX) >= threshold || fastFlick)
+}
+
+fn miniHeldCommitDir(
+  stripX: float,
+  velocityX: float,
+  slotStep: float,
+  nextReady: bool,
+  prevReady: bool,
+) -> int {
+  let projected = stripX + velocityX * 0.12
+  if nextReady && (projected <= -slotStep * 0.45 || (stripX < -16.0 && velocityX <= -200.0)) { return -1 }
+  if prevReady && (projected >= slotStep * 0.45 || (stripX > 16.0 && velocityX >= 200.0)) { return 1 }
+  return 0
+}
+
+component TrackStripRow(slot: TrackSlot, onSurface: Color, onSurfaceVariant: string, errorHex: string) {
+  // Keep online artwork resolution identical between neighbor and center slots
+  // (resolvedPath = "" whenever artworkUrl is present) so rotating a ring slot into
+  // center preserves MyGoArtworkFrame's exact path and decoded bitmap, while still
+  // falling back to slot.artworkPath if the size-specific URL fetch fails.
+  let effectivePath = if slot.artworkUrl.isEmpty() { slot.artworkPath } else { "" }
+  Row {
+    gap: 10; align: .center; height: 44
+    if slot.present {
+      Artwork(slot.pluginId, slot.artworkUrl) {
+        resolvedPath: effectivePath
+        fallbackPath: slot.artworkPath
+        seedKey: slot.trackKey
+        monogram: slot.title.slice(0, 1)
+        size: 44; cornerRadius: 12
+      }
+      Column {
+        grow: 1; minWidth: 0
+        Text(slot.title) { font: Font(style: .subheadline, weight: .semibold); lines: 1; color: onSurface }
+        Text(slot.subtitle) {
+          font: .footnote; lines: 1
+          color: theme.hexColor(if slot.hasError { errorHex } else { onSurfaceVariant }, .secondaryLabel)
+        }
+      }
+    }
+  }
+}
+
+component MiniPlayerStripViewport(
+  centerSlot: int,
+  stripX: float,
+  stripOpacity: float,
+  slotW: float,
+  slotStep: float,
+  cardBg: Color,
+  shownPrev: TrackSlot,
+  shownCurr: TrackSlot,
+  shownNext: TrackSlot,
+  shownOnSurface: Color,
+  shownOnSurfaceVariant: string,
+  errorHex: string,
+) {
+  event widthChanged(width: float)
+  let edgeFade = miniEdgeFade(stripX, slotStep)
+  let leftEdgeFade = Gradient(
+    stops: [
+      Stop(color: cardBg, at: 0),
+      Stop(color: cardBg.opacity(0.72), at: 0.42),
+      Stop(color: cardBg.opacity(0.0), at: 1),
+    ],
+    startX: 0, startY: 0, endX: 1, endY: 0,
+  )
+  let rightEdgeFade = Gradient(
+    stops: [
+      Stop(color: cardBg.opacity(0.0), at: 0),
+      Stop(color: cardBg.opacity(0.72), at: 0.58),
+      Stop(color: cardBg, at: 1),
+    ],
+    startX: 0, startY: 0, endX: 1, endY: 0,
+  )
+  View {
+    grow: 1; minWidth: 0; height: 44; clip: true
+    on layout(frame) { emit widthChanged(frame.width) }
+    // Persistent 3-slot ring buffer (keys 0, 1, 2): rotating `centerSlot` on rebase keeps
+    // the incoming native MyGoArtworkFrame mounted at x = 0 with its decoded bitmap intact.
+    for ringIdx in [0, 1, 2] key ringIdx {
+      View {
+        absolute: true; left: 0; right: 0; top: 0; bottom: 0
+        hidden: ringSlotOffset(ringIdx, centerSlot) != 0 && slotW <= 0.0
+        a11yHidden: ringSlotOffset(ringIdx, centerSlot) != 0
+        opacity: if ringSlotOffset(ringIdx, centerSlot) == 0 { stripOpacity } else { 1.0 }
+        transform: Transform(x: stripX + float(ringSlotOffset(ringIdx, centerSlot)) * slotStep)
+        TrackStripRow(
+          if ringSlotOffset(ringIdx, centerSlot) < 0 { shownPrev } else if ringSlotOffset(ringIdx, centerSlot) > 0 { shownNext } else { shownCurr },
+          shownOnSurface,
+          shownOnSurfaceVariant,
+          errorHex,
+        )
+      }
+    }
+    // Soft left/right edge fading masks active while sliding so departing and arriving
+    // tracks feather smoothly into cardBg instead of clipping against a hard vertical edge.
+    View {
+      absolute: true; left: 0; top: 0; bottom: 0; width: 28; a11yHidden: true
+      hidden: edgeFade <= 0.01; opacity: edgeFade; gradient: leftEdgeFade
+    }
+    View {
+      absolute: true; right: 0; top: 0; bottom: 0; width: 28; a11yHidden: true
+      hidden: edgeFade <= 0.01; opacity: edgeFade; gradient: rightEdgeFade
+    }
+  }
+}
+
+/// Isolated progress bar leaf reading `player.positionMs` directly and shifting a
+/// full-width clipped fill via GPU `Transform(x:)` (zero flex re-layout on position ticks).
+component MiniPlayerProgressBar(barAccent: Color, trackBg: Color) {
+  use player: stores.PlayerStore
+  state barW = 0.0
+  let progress = max(0.0, min(1.0, float(player.positionMs) / float(max(player.playback.durationMs, 1))))
+  View {
+    absolute: true; bottom: 0; left: 20; right: 20; radius: 2; clip: true; height: 2.5; background: trackBg
+    on layout(frame) { if abs(frame.width - barW) > 0.5 { barW = frame.width } }
+    View {
+      absolute: true; left: 0; right: 0; top: 0; bottom: 0; radius: 2
+      background: barAccent
+      opacity: if barW > 0.0 && progress > 0.0 { 1.0 } else { 0.0 }
+      transform: Transform(x: -(1.0 - progress) * barW)
+    }
+  }
+}
+
+// The host reports zero bottom inset when the bottom tab bar consumes it.
+pub component MiniPlayerClearance {
+  use player: stores.PlayerStore
+  let env = environment()
+  let miniVisible = player.hasTrack() && !player.nowPlayingOpen
+  View { height: if miniVisible { 92 } else { 20 }; margin: [0, 0, env.safeBottom, 0] }
+}

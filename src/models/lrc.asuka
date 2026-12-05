@@ -1,0 +1,220 @@
+import std/json
+
+/// Normalized displayable lyric line sorted by startMs.
+pub struct TimedLine {
+  id: string
+  startMs: int
+  text: string
+  translation: string = ""
+}
+
+/// Formats milliseconds as "m:ss" or "h:mm:ss".
+pub fn formatDuration(ms: int) -> string {
+  let clamped = max(ms, 0)
+  let totalSec = clamped / 1000
+  let hours = totalSec / 3600
+  let mins = (totalSec % 3600) / 60
+  let secs = totalSec % 60
+  if hours > 0 {
+    return "{hours}:{mins.padded(2)}:{secs.padded(2)}"
+  }
+  return "{mins}:{secs.padded(2)}"
+}
+
+/// Parses an LRC timestamp interior ("mm:ss.xx", "mm:ss.xxx", "mm:ss:xx", or "mm:ss")
+/// into milliseconds, returning none if invalid.
+fn parseTimestampMs(raw: string) -> int? {
+  let trimmed = raw.trim()
+  let colon = trimmed.find(":")
+  if colon.isNone() { return none }
+  let c = colon!
+  let minStr = trimmed.byteSlice(0, c).trim()
+  let rest = trimmed.byteSlice(c + 1).trim()
+  let mins = minStr.toInt()
+  if mins.isNone() || mins! < 0 { return none }
+
+  var secStr = rest
+  var fracStr = ""
+  if let dot = rest.find(".") {
+    secStr = rest.byteSlice(0, dot)
+    fracStr = rest.byteSlice(dot + 1)
+  } else if let secondColon = rest.find(":") {
+    secStr = rest.byteSlice(0, secondColon)
+    fracStr = rest.byteSlice(secondColon + 1)
+  }
+
+  let secs = secStr.trim().toInt()
+  if secs.isNone() || secs! < 0 || secs! >= 60 { return none }
+
+  var fracMs = 0
+  let f = fracStr.trim()
+  if !f.isEmpty() {
+    let digits = if f.count() > 3 { f.slice(0, 3) } else { f }
+    let parsed = digits.toInt()
+    if parsed.isNone() || parsed! < 0 { return none }
+    if digits.count() == 1 {
+      fracMs = parsed! * 100
+    } else if digits.count() == 2 {
+      fracMs = parsed! * 10
+    } else {
+      fracMs = parsed!
+    }
+  }
+  return mins! * 60000 + secs! * 1000 + fracMs
+}
+
+/// Parses NetEase-style JSON credit lines embedded in raw LRC, e.g.
+/// `{"t":0,"c":[{"tx":"作词: "},{"tx":"織田あすか"}]}` -> `(0, "作词: 織田あすか")`.
+fn parseJsonCreditLine(line: string) -> (int, string)? {
+  if !line.hasPrefix("\{") || !line.hasSuffix("\}") { return none }
+  let root = try json.parse(line) catch { return none }
+  let t = root.get("t")?.asInt() ?? 0
+  let chunks = root.get("c")?.asArray()
+  if chunks.isNone() { return none }
+  var parts: [string] = []
+  for item in chunks! {
+    if let tx = item.get("tx")?.asString(), !tx.isEmpty() {
+      parts.push(tx)
+    }
+  }
+  let joined = parts.joined(separator: "").trim()
+  if joined.isEmpty() { return none }
+  return (max(t, 0), joined)
+}
+
+/// Parses raw LRC text into raw (startMs, text) pairs, honoring [offset:ms],
+/// multiple [mm:ss.xx] tags on a single line, and NetEase JSON credit lines.
+fn parseRawLrc(raw: string) -> [(int, string)] {
+  if raw.trim().isEmpty() { return [] }
+  var offsetMs = 0
+  var entries: [(int, string)] = []
+
+  for rawLine in raw.lines() {
+    let line = rawLine.trim()
+    if line.isEmpty() { continue }
+    if line.hasPrefix("\{") && line.hasSuffix("\}") {
+      if let credit = parseJsonCreditLine(line) {
+        entries.push(credit)
+      }
+      continue
+    }
+    var rest = line
+    var times: [int] = []
+    var isOffset = false
+
+    while rest.hasPrefix("[") {
+      let close = rest.find("]")
+      if close.isNone() { break }
+      let closeIdx = close!
+      let tag = rest.byteSlice(1, closeIdx)
+      let after = rest.byteSlice(closeIdx + 1)
+      if tag.lower().hasPrefix("offset:") {
+        let val = tag.byteSlice(7).trim().toInt()
+        if let v = val { offsetMs = v }
+        isOffset = true
+        rest = after
+        continue
+      }
+      if let ts = parseTimestampMs(tag) {
+        times.push(ts)
+        rest = after
+        continue
+      }
+      // Non-timestamp metadata tag like [ar:...] or [ti:...]
+      if times.isEmpty() && tag.contains(":") {
+        rest = after
+        continue
+      }
+      break
+    }
+
+    if isOffset && times.isEmpty() { continue }
+    let text = rest.trim()
+    if times.isEmpty() {
+      // Plain unsynced lyric line when no timestamp tags exist on this line
+      if !text.isEmpty() && !line.hasPrefix("[") {
+        entries.push((0, text))
+      }
+      continue
+    }
+    if text.isEmpty() { continue }
+    for ts in times {
+      let adjusted = max(ts + offsetMs, 0)
+      entries.push((adjusted, text))
+    }
+  }
+
+  return entries.sorted(key: e => e.0)
+}
+
+/// Parses primary LRC and optional translation LRC into chronologically sorted
+/// TimedLines, matching translation lines within a 250 ms tolerance.
+pub fn parseLrc(lrc: string, translation: string = "") -> [TimedLine] {
+  let primary = parseRawLrc(lrc)
+  if primary.isEmpty() { return [] }
+  let trans = parseRawLrc(translation)
+
+  var out: [TimedLine] = []
+  for (i, item) in primary.enumerated() {
+    let ts = item.0
+    let text = item.1
+    var bestTrans = ""
+    if !trans.isEmpty() {
+      var bestDiff = 251
+      for tItem in trans {
+        let diff = abs(tItem.0 - ts)
+        if diff < bestDiff {
+          bestDiff = diff
+          bestTrans = tItem.1
+        }
+      }
+    }
+    out.push(TimedLine(
+      id: "{i}-{ts}",
+      startMs: ts,
+      text: text,
+      translation: bestTrans,
+    ))
+  }
+  return out
+}
+
+/// Resolves Lyrics payload into displayable TimedLines: prefers structured
+/// lyrics.lines when present, falling back to LRC parsing.
+pub fn resolveLyricLines(lyrics: Lyrics) -> [TimedLine] {
+  if !lyrics.lines.isEmpty() {
+    var out: [TimedLine] = []
+    let sorted = lyrics.lines.sorted(key: l => l.start)
+    for (i, line) in sorted.enumerated() {
+      let joined = if !line.text.trim().isEmpty() {
+        line.text.trim()
+      } else {
+        line.words.map(w => w.text).joined(separator: "").trim()
+      }
+      if joined.isEmpty() { continue }
+      out.push(TimedLine(
+        id: "{i}-{line.start}",
+        startMs: max(line.start, 0),
+        text: joined,
+        translation: line.translation.trim(),
+      ))
+    }
+    if !out.isEmpty() { return out }
+  }
+  return parseLrc(lyrics.lrc, translation: lyrics.translation)
+}
+
+/// Returns the index of the active lyric line for positionMs, or -1 if before
+/// the first timed line (or if lines are empty).
+pub fn activeLyricIndex(lines: [TimedLine], positionMs: int) -> int {
+  if lines.isEmpty() { return -1 }
+  var active = -1
+  for (i, line) in lines.enumerated() {
+    if line.startMs <= positionMs {
+      active = i
+    } else {
+      break
+    }
+  }
+  return active
+}

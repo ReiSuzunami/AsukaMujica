@@ -1,0 +1,103 @@
+import mygo_core
+import ../stores
+import ../theme
+
+component ControlGlyph(symbol: string, tint: Color, fgHex: string, dim: bool, glyphSize: float, glyphScale: float = 1.0, offsetX: float = 0.0, offsetY: float = 0.0) {
+  View { opacity: if dim { 0.38 } else { 1.0 }; transform: Transform(x: offsetX, y: offsetY, scale: glyphScale)
+    if ["lyrics", "shuffle", "repeat", "repeat.1", "repeat_one", "queue_add", "album", "music_note"].contains(symbol) {
+      mygo_core.MyGoIcon { name: symbol; sizeDp: glyphSize; width: glyphSize; height: glyphSize; color: fgHex; label: "" }
+    } else { Symbol(symbol) { color: tint; width: glyphSize; height: glyphSize } }
+  }
+}
+
+pub component IconControl(symbol: string, title: string) {
+  prop glyphSize: float = 24
+  prop glyphScale: float = 1.0
+  prop glyphOffsetX: float = 0.0
+  prop glyphOffsetY: float = 0.0
+  prop size: float = 48
+  prop innerBgSize: float = 0.0
+  prop fgHex = ""
+  prop fg: Color = .label
+  prop bg: Color = #00000000
+  prop dim = false
+  prop menuActions: [Action] = []
+  event activate
+  state tint = fg
+  state surface = bg
+  task(fg) { animate(theme.motion(theme.effectsFast, environment().reduceMotion)) { tint = fg } }
+  task(bg) { animate(theme.motion(theme.effectsFast, environment().reduceMotion)) { surface = bg } }
+  let useInnerBg = innerBgSize > 0.0
+  if !menuActions.isEmpty() {
+    Menu { radius: size / 2; clip: true; actions: menuActions; width: size; height: size; align: .center; justify: .center; role: .button; label: title
+      if useInnerBg {
+        Row { width: innerBgSize; height: innerBgSize; radius: innerBgSize / 2; background: surface; align: .center; justify: .center
+          ControlGlyph(symbol, tint, fgHex, dim, glyphSize, glyphScale, glyphOffsetX, glyphOffsetY)
+        }
+      } else {
+        ControlGlyph(symbol, tint, fgHex, dim, glyphSize, glyphScale, glyphOffsetX, glyphOffsetY)
+      }
+    }
+  } else { Row {
+    role: .button; label: title; width: size; height: size; shrink: 0
+    radius: size / 2; clip: true; background: if useInnerBg { #00000000 } else { surface }; align: .center; justify: .center
+    on press { emit activate }
+    if useInnerBg {
+      Row { width: innerBgSize; height: innerBgSize; radius: innerBgSize / 2; background: surface; align: .center; justify: .center
+        ControlGlyph(symbol, tint, fgHex, dim, glyphSize, glyphScale, glyphOffsetX, glyphOffsetY)
+      }
+    } else {
+      ControlGlyph(symbol, tint, fgHex, dim, glyphSize, glyphScale, glyphOffsetX, glyphOffsetY)
+    }
+  } }
+}
+
+pub component SelectionIndicator(selected: bool) {
+  use app: stores.AppStore
+  let t = app.themeTokens
+  Row {
+    width: 28; height: 28; radius: 14; shrink: 0; align: .center; justify: .center; a11yHidden: true
+    background: if selected { theme.hexColor(t.secondaryContainer, .secondaryBackground) } else { #00000000 }
+    border: if selected { 0.0 } else { 1.5 }
+    borderColor: theme.hexColor(t.outlineVariant, .separator)
+    if selected { Symbol("checkmark") { width: 16; height: 16; color: theme.hexColor(t.onSecondaryContainer, .label) } }
+  }
+}
+
+pub component CircleAction(symbol: string, title: string) {
+  prop emphasized = false
+  prop interactive = true
+  prop busy = false
+  prop flushEnd = true
+  event activate
+  use app: stores.AppStore
+  let t = app.themeTokens
+  let env = environment()
+  let btn = Ref()
+  let bg = theme.hexColor(if emphasized { t.secondaryContainer } else { t.surfaceContainerHigh }, .secondaryBackground)
+  let fg = theme.hexColor(if emphasized { t.onSecondaryContainer } else { t.onSurfaceVariant }, .label)
+  let endMargin = if flushEnd { -4.0 } else { 0.0 }
+  if interactive {
+    Row {
+      ref: btn
+      width: 48; height: 48; margin: [0, endMargin, 0, 0]; shrink: 0; align: .center; justify: .center
+      role: .button; label: title; disabled: busy
+      opacity: if busy { 0.45 } else { 1.0 }
+      transform: Transform(scale: if btn.pressed && !busy && !env.reduceMotion { 0.94 } else { 1.0 })
+      on press { emit activate }
+      Row {
+        width: 40; height: 40; radius: 20; align: .center; justify: .center; background: bg
+        Symbol(symbol) { width: 18; height: 18; color: fg }
+      }
+    }
+  } else {
+    Row {
+      width: 48; height: 48; margin: [0, endMargin, 0, 0]; shrink: 0; align: .center; justify: .center
+      label: title
+      Row {
+        width: 40; height: 40; radius: 20; align: .center; justify: .center; background: bg
+        Symbol(symbol) { width: 18; height: 18; color: fg }
+      }
+    }
+  }
+}

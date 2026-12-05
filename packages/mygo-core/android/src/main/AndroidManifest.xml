@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <application>
+        <!-- Owns the queue, stream() resolution, played() reports and
+             PlaybackRemote polling, independently of AsukaActivity. -->
+        <service
+            android:name="mygo_core.player.MyGoMediaSessionService"
+            android:exported="true"
+            android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaSessionService" />
+            </intent-filter>
+        </service>
+
+        <!-- Keeps QR / web sign-in polling alive while the user switches apps
+             to scan a saved QR code or read an SMS verification code (Android 14+
+             shortService; starts only while a sign-in session is active). -->
+        <service
+            android:name="mygo_core.auth.SignInKeepAliveService"
+            android:exported="false"
+            android:foregroundServiceType="shortService" />
+
+        <!-- Media buttons (headset, Bluetooth, the system's resume card) with no
+             process alive: starts the service, which resumes the persisted queue
+             (MediaSession.Callback.onPlaybackResumption). -->
+        <receiver
+            android:name="androidx.media3.session.MediaButtonReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </receiver>
+
+        <!-- host.webSignIn: an isolated WebView profile per sign-in. Handles its
+             own configuration changes so the pending sign-in survives rotation.
+             Each sign-in is its own document task (launched with
+             FLAG_ACTIVITY_NEW_TASK | NEW_DOCUMENT | MULTIPLE_TASK, its data URI
+             naming its request; documentLaunchMode "none" lets those flags
+             decide): two sign-ins never share a task, switching to read an SMS
+             code and back through the launcher icon brings the singleTask
+             AsukaActivity forward without destroying it, Recents shows the
+             window to return to, and it leaves Recents once finished. -->
+        <activity
+            android:name="mygo_core.auth.WebSignInActivity"
+            android:exported="false"
+            android:taskAffinity="dev.asukamujica.app.signin"
+            android:documentLaunchMode="none"
+            android:autoRemoveFromRecents="true"
+            android:excludeFromRecents="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density"
+            android:theme="@style/Theme.AppCompat.DayNight.NoActionBar" />
+    </application>
+</manifest>

@@ -1,0 +1,54 @@
+import mygo_core
+
+/// Builds a synthetic CallResult for platform-unavailable or caught exceptions.
+pub fn failResult(code: string, message: string) -> mygo_core.CallResult = mygo_core.CallResult(
+  ok: false,
+  code: code,
+  message: message,
+  data: "",
+)
+
+/// Maps a stable wire error code + sanitized detail message to a localized string.
+pub fn formatError(code: string, message: string) -> string {
+  if code == "signIn" { return tr.errSignIn() }
+  let base = match code {
+    "setup" => tr.errSetup()
+    "unavailable" => tr.errUnavailable()
+    "unsupported" => tr.errUnsupported()
+    "needsNewerApp" => tr.errNeedsNewerApp()
+    "originConflict" => tr.errOriginConflict()
+    "alreadyInstalled" => tr.errAlreadyInstalled()
+    "notFound" | "not_found" => tr.errNotFound()
+    "permission" => tr.errPermission()
+    "noRepo" => tr.errNoRepo()
+    "busy" => tr.errBusy()
+    "cancelled" => message.trim()
+    _ => tr.errInternal()
+  }
+  var clean = message.trim()
+  let prefixes = [base, "not available", "unavailable", "sign in first", "signIn", "setup"]
+  while !clean.isEmpty() {
+    if let prefix = prefixes.find(p => !p.isEmpty() && (clean.equals(p, ignoreCase: true) || clean.hasPrefix("{p}:", ignoreCase: true))) {
+      clean = clean.slice(prefix.count()).trimPrefix(":").trim()
+    } else { break }
+  }
+  if clean.isEmpty() || clean == base { return base }
+  return if code == "unavailable" { clean } else { "{base}: {clean}" }
+}
+
+/// Returns an idle SignInSessionState for pluginId.
+pub fn idleSignInState(pluginId: string) -> mygo_core.SignInSessionState = mygo_core.SignInSessionState(
+  pluginId: pluginId,
+  attemptId: "",
+  status: "idle",
+  qr: "",
+  text: "",
+  accountJson: "",
+  storageMutated: false,
+  errorCode: "",
+  errorMessage: "",
+  hasWebWindow: false,
+)
+
+fn isTerminalSignInStatus(status: string) -> bool =
+  status == "succeeded" || status == "failed" || status == "cancelled"

@@ -1,0 +1,160 @@
+import mygo_core
+import ../components
+import ../theme
+import ../models
+import ../stores
+import std/json
+pub screen Search {
+  use app: stores.AppStore
+  title: tr.tabSearch()
+  toolbar {
+    Button(tr.appSettingsTitle()) { style: theme.iconButton; icon: "gearshape"; on press { app.openSettings() } }
+  }
+  SearchBody((pid, params) => await app.callPlugin(pid, "search", params))
+}
+component SearchTab(title: string, icon: string, selected: bool) {
+  use app: stores.AppStore
+  event choose
+  let tabRef = Ref()
+  let ink = theme.hexColor(if selected { app.themeTokens.primary } else { app.themeTokens.onSurfaceVariant }, .label)
+  Column { ref: tabRef; height: 48; padding: [0, 8]; radius: 12; clip: true; role: .button; label: title; a11ySelected: selected; opacity: if tabRef.pressed { 0.72 } else { 1.0 }; on press { emit choose }; justify: .center
+    Row { gap: 4; align: .center
+      if icon == "album" { mygo_core.MyGoIcon { name: icon; sizeDp: 16; width: 16; height: 16; color: if selected { app.themeTokens.primary } else { app.themeTokens.onSurfaceVariant }; label: "" } }
+      else { Symbol(icon) { width: 16; height: 16; color: ink } }
+      Text(title) { font: Font(style: .subheadline, weight: .medium); color: ink }
+    }
+    if selected { View { absolute: true; left: 0; right: 0; bottom: 0; height: 2.5; radius: 2; background: ink } }
+  }
+}
+pub component SearchBody(request: async fn(string, string) -> mygo_core.CallResult) {
+  use app: stores.AppStore
+  use player: stores.PlayerStore
+  let env = environment()
+  let side = theme.contentSideInset(env.width, env.safeLeft, env.safeRight)
+  let roomH = env.height - env.safeTop - env.safeBottom
+  let liftBottom = if player.hasTrack() && !player.nowPlayingOpen { 96.0 + env.safeBottom } else { 40.0 + env.safeBottom }
+  let active = app.activePlugin()
+  let searchRef = Ref()
+  state searchFocused = false
+  state query = ""
+  state submitted = ""
+  state kind = "tracks"
+  state suggestions: [string] = []
+  state section = models.Section()
+  state resultPid = ""
+  state requestedOffset = 0
+  state offset = 0
+  state more = false
+  state tick = 0
+  state pulled = false
+  state loading = false
+  state code = ""
+  state message = ""
+  fn submit(q: string) { submitted = q.trim(); tick += 1 }
+  task("{active?.id ?? ""}|{query}") {
+    suggestions = []
+    if let s = active, s.can("suggest") && !query.trim().isEmpty() {
+      await sleep(300ms)
+      let r = await app.callPlugin(s.id, "suggest", json.encode(["query": query.trim()]))
+      if r.ok { suggestions = try json.decode<[string]?>(r.data) ?? [] }
+    }
+  }
+  async fn fetch(pid: string, q: string, k: string, n: int, t: int, gen: int) throws {
+    requestedOffset = n; loading = true; code = ""
+    let params: [string: json.Value] = ["query": q, "kind": k, "offset": n]
+    let r = await request(pid, json.encode(params))
+    if pid != active?.id || submitted != q || k != kind || t != tick || gen != app.contentGeneration { return }
+    loading = false
+    if !r.ok { code = r.code; message = r.message; return }
+    let res: models.SearchResult = try json.decode(r.data)
+    let base = if n == 0 { models.Section() } else { section }
+    resultPid = pid
+    section = models.Section(tracks: base.tracks + res.tracks, albums: base.albums + res.albums, artists: base.artists + res.artists, playlists: base.playlists + res.playlists, shows: base.shows + res.shows)
+    offset = section.tracks.count() + section.albums.count() + section.artists.count() + section.playlists.count() + section.shows.count()
+    more = res.more && offset > n
+  }
+  task("{active?.id ?? ""}|{kind}|{tick}|{app.contentGeneration}") {
+    if submitted.isEmpty() || resultPid != (active?.id ?? "") { section = models.Section(); resultPid = "" }
+    offset = 0; more = false; loading = false; code = ""
+    if let s = active, !submitted.isEmpty() { try await fetch(s.id, submitted, kind, 0, tick, app.contentGeneration) }
+  }
+  if let s = active {
+    Column {
+      grow: 1
+      FallbackSourceRow(1)
+      Column {
+        padding: [8, side]; gap: 12
+        Row {
+          radius: 999; minHeight: 52; padding: [0, 16]; gap: 8; align: .center
+          background: theme.hexColor(app.themeTokens.surfaceContainerHigh, .secondaryBackground)
+          border: if searchFocused { 1.5 } else { 0.0 }; borderColor: theme.hexColor(app.themeTokens.primary, .accent)
+          Symbol("magnifyingglass") { color: theme.hexColor(app.themeTokens.onSurfaceVariant, .secondaryLabel) }
+          TextField { ref: searchRef; bind text: query; bind focused: searchFocused; plain: true; grow: 1; returnKey: .search; placeholder: tr.searchPlaceholder(); on submit { searchRef.blur(); submit(query) } }
+          if !query.isEmpty() { components.IconControl("xmark", tr.searchClear()) { on activate { query = ""; suggestions = []; submit("") } } }
+        }
+      }
+      View {
+        View { absolute: true; left: side; right: side; bottom: 0; height: 1; background: theme.hexColor(app.themeTokens.outlineVariant, .separator).opacity(0.35) }
+        Scroll { horizontal: true; Row { padding: [0, side]; gap: 20
+          SearchTab(tr.searchKindTracks(), "music.note.list", kind == "tracks") { on choose { kind = "tracks" } }
+          SearchTab(tr.searchKindAlbums(), "album", kind == "albums") { on choose { kind = "albums" } }
+          SearchTab(tr.searchKindArtists(), "person", kind == "artists") { on choose { kind = "artists" } }
+          SearchTab(tr.searchKindPlaylists(), "list.bullet", kind == "playlists") { on choose { kind = "playlists" } }
+          SearchTab(tr.searchKindShows(), "mic", kind == "shows") { on choose { kind = "shows" } }
+        } }
+      }
+      Column { padding: [0, side]
+        if !suggestions.isEmpty() && query != submitted {
+          Text(tr.searchSuggestions()) { font: .footnote }
+          Scroll { horizontal: true; Row {
+            gap: 8
+            for (i, v) in suggestions.enumerated() key "{i}-{v}" {
+              components.Pill(v) {
+                on activate {
+                  query = v
+                  submit(v)
+                }
+              }
+            }
+          } }
+        }
+      }
+      // A new source must also discard the List host’s recycled cells.
+      if submitted.isEmpty() {
+        Column { grow: 1; align: .center; padding: [0, side]
+          View { grow: 1 }
+          if roomH >= 420.0 {
+            Row { width: 76; height: 76; shrink: 0; margin: [0, 0, 8, 0]; radius: 24; align: .center; justify: .center; background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
+              Symbol("magnifyingglass") { width: 48; height: 48; color: theme.hexColor(app.themeTokens.onSurfaceVariant, .secondaryLabel) }
+            }
+          }
+          Text(tr.emptySearchHint()) { shrink: 0; font: .callout; textAlign: .center; color: .secondaryLabel }
+          View { grow: 1; basis: liftBottom }
+        }
+      } else { for source in [s] key source.id {
+        SectionList(source, if resultPid == s.id { [section] } else { [] }) {
+          refreshing: pulled; on refreshRequested {
+            if !pulled && !loading && !submitted.isEmpty() {
+              pulled = true; defer { pulled = false }
+              try await fetch(s.id, submitted, kind, 0, tick, app.contentGeneration)
+            }
+          }
+          contentOpacity: if loading && !pulled { 0.55 } else { 1.0 }
+          header: Column {
+            if resultPid == s.id && kind == "tracks" && !section.tracks.isEmpty() && section.tracks.all(t => t.unavailable) {
+              Row { margin: [8, side]; padding: 16; gap: 8; align: .center; radius: 12; background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
+                Text(tr.searchAllUnavailableHint()) { grow: 1; minWidth: 0; font: .footnote }
+                if s.can("signIn") && app.accountFor(s.id).isNone() { Button(tr.librarySignIn()) { shrink: 0; minHeight: 48; icon: "person.circle"; on press { report(await app.startSignIn(s.id)) } } }
+              }
+            }
+            if loading && !pulled { components.Busy(32) }
+            if !code.isEmpty() { Problem(s.id, code, message) { on retry { try await fetch(s.id, submitted, kind, requestedOffset, tick, app.contentGeneration) } } } else if !loading && offset == 0 { Text(tr.emptySearchNoResults()) { margin: [8, side] } }
+          }
+          footer: Column { padding: [0, side]
+            if more { Button(tr.sourceLoadMore()) { icon: "chevron.down"; disabled: loading; on press { try await fetch(s.id, submitted, kind, offset, tick, app.contentGeneration) } } }
+          }
+        }
+      } }
+    }
+  } else { NoSources() }
+}

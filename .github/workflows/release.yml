@@ -1,0 +1,157 @@
+name: Release Android APK
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version without leading v (e.g. 0.1.0)"
+        required: true
+        default: "0.1.0"
+
+permissions:
+  contents: write
+
+env:
+  ASUKA_VERSION: "0.3.3"
+  ASUKA_LINUX_X64_SHA256: "c0d0173efc60b5f24a65376255c7bc66a2d04264e50391c906d28f1ca7474947"
+  ANDROID_NDK_VERSION: "29.0.14206865"
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve release version
+        id: ver
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            TAG="v${{ inputs.version }}"
+            VERSION="${{ inputs.version }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            VERSION="${TAG#v}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/mygo-bridge/go.mod
+          cache-dependency-path: go/mygo-bridge/go.sum
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Asuka CLI ${{ env.ASUKA_VERSION }}
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL "https://github.com/egoist/asuka/releases/download/v${ASUKA_VERSION}/asuka-linux-x64" -o "$HOME/.local/bin/asuka"
+          echo "${ASUKA_LINUX_X64_SHA256}  $HOME/.local/bin/asuka" | sha256sum -c -
+          chmod +x "$HOME/.local/bin/asuka"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Run Asuka & Go tests
+        run: |
+          asuka check --json
+          asuka i18n check
+          asuka platform generate --check ./packages/mygo-core
+          asuka test --no-cache ./src/models
+          asuka test --no-cache -t android
+          (cd go/mygo-bridge && go test ./...)
+
+      - name: Install Android NDK ${{ env.ANDROID_NDK_VERSION }} & SDK tools
+        run: |
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --install \
+            "ndk;${ANDROID_NDK_VERSION}" \
+            "platforms;android-36" \
+            "build-tools;36.0.0" \
+            "cmake;3.22.1" >/dev/null
+          echo "ANDROID_NDK_HOME=$SDK/ndk/${ANDROID_NDK_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Build 3-ABI 16 KB libmygoplugin.so
+        run: bash go/mygo-bridge/scripts/build-android.sh
+
+      - name: Build & verify signed 16 KB Release APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ASUKA_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ASUKA_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${ANDROID_KEYSTORE_BASE64}" || -z "${ANDROID_KEY_ALIAS}" || -z "${ASUKA_KEYSTORE_PASSWORD}" ]]; then
+            echo "error: ANDROID_KEYSTORE_BASE64, ANDROID_KEY_ALIAS, and ASUKA_KEYSTORE_PASSWORD secrets must be configured" >&2
+            exit 1
+          fi
+          KEYSTORE_PATH="$RUNNER_TEMP/release.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_PATH"
+          chmod 600 "$KEYSTORE_PATH"
+
+          cp asuka.toml "$RUNNER_TEMP/asuka.toml.bak"
+          cleanup() {
+            mv -f "$RUNNER_TEMP/asuka.toml.bak" asuka.toml 2>/dev/null || true
+            rm -f "$KEYSTORE_PATH"
+          }
+          trap cleanup EXIT
+
+          KEYSTORE_PATH="$KEYSTORE_PATH" ANDROID_KEY_ALIAS="$ANDROID_KEY_ALIAS" RUNNER_TEMP="$RUNNER_TEMP" \
+            python3 -c 'import os; p=os.environ["RUNNER_TEMP"]+"/asuka.toml.bak"; s=open(p).read(); assert "dynamicColor = true\n" in s; ks=os.environ["KEYSTORE_PATH"]; al=os.environ["ANDROID_KEY_ALIAS"]; open("asuka.toml","w").write(s.replace("dynamicColor = true\n", f"dynamicColor = true\nkeystore = \"{ks}\"\nkeyAlias = \"{al}\"\n", 1))'
+
+          asuka build -t android --apk --version "${RELEASE_VERSION}"
+
+          RAW_APK="dist/Asuka Mujica.apk"
+          OUT_DIR="$RUNNER_TEMP/release-assets"
+          mkdir -p "$OUT_DIR"
+          FINAL_APK="$OUT_DIR/AsukaMujica-v${RELEASE_VERSION}-universal.apk"
+          cp "$RAW_APK" "$FINAL_APK"
+
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          BUILD_TOOLS="$(ls -d "$SDK"/build-tools/* | sort -V | tail -n 1)"
+          "$BUILD_TOOLS/zipalign" -c -P 16 4 "$FINAL_APK"
+          "$BUILD_TOOLS/apksigner" verify --print-certs "$FINAL_APK"
+
+          # Verify 16 KB ELF LOAD alignment on every packaged .so across all ABIs.
+          UNZIP_DIR="$RUNNER_TEMP/apk-libs"
+          unzip -q "$FINAL_APK" "lib/*" -d "$UNZIP_DIR"
+          READELF="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          while IFS= read -r so; do
+            BAD="$("$READELF" -lW "$so" | awk '/^[[:space:]]*LOAD[[:space:]]/ && $NF != "0x4000" { print }')"
+            if [[ -n "$BAD" ]]; then
+              echo "error: non-16KB LOAD alignment in $so" >&2
+              echo "$BAD" >&2
+              exit 1
+            fi
+          done < <(find "$UNZIP_DIR/lib" -name "*.so" | sort)
+
+          (cd "$OUT_DIR" && sha256sum "$(basename "$FINAL_APK")" > SHA256SUMS.txt)
+          cat "$OUT_DIR/SHA256SUMS.txt"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AsukaMujica-v${{ steps.ver.outputs.version }}
+          path: ${{ runner.temp }}/release-assets/*
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.ver.outputs.tag }}
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          OUT_DIR="$RUNNER_TEMP/release-assets"
+          gh release create "$TAG" \
+            "$OUT_DIR/AsukaMujica-v${VERSION}-universal.apk" \
+            "$OUT_DIR/SHA256SUMS.txt" \
+            --title "Asuka Mujica ${TAG}" \
+            --generate-notes

@@ -1,0 +1,49 @@
+/// Returns true when url is the native OAuth completion deep link
+/// (mygo-music://auth-complete), which AuthManager consumes natively.
+pub fn isAuthCompleteLink(url: string) -> bool {
+  let low = url.trim().lower()
+  if !low.hasPrefix("mygo-music://auth-complete") { return false }
+  let tail = low.trimPrefix("mygo-music://auth-complete")
+  return tail.isEmpty() || tail.hasPrefix("?") || tail.hasPrefix("/") || tail.hasPrefix("#")
+}
+
+/// Extracts the `repo` query parameter from a `mygo-music://install-plugin?repo=...`
+/// deep link, returning "" for any other URL or missing parameter.
+pub fn repoFromLink(url: string) -> string {
+  let trimmed = url.trim()
+  let prefix = "mygo-music://install-plugin?"
+  if !trimmed.hasPrefix(prefix, ignoreCase: true) { return "" }
+  let after = trimmed.slice(prefix.count())
+  let query = after.split("#")[0]
+  for field in query.split("&") {
+    if field.hasPrefix("repo=") {
+      let raw = field.trimPrefix("repo=")
+        .replace("%2F", "/")
+        .replace("%2f", "/")
+        .trim()
+      return normalizeRepoInput(raw)
+    }
+  }
+  return ""
+}
+
+/// Normalizes direct user input ("owner/repo", "https://github.com/owner/repo",
+/// "https://github.com/owner/repo/tree/main", or "owner/repo.git") to "owner/repo".
+pub fn normalizeRepoInput(raw: string) -> string {
+  var s = raw.trim()
+  if s.isEmpty() { return "" }
+  if let hash = s.find("#") { s = s.byteSlice(0, hash) }
+  if let q = s.find("?") { s = s.byteSlice(0, q) }
+  for p in ["https://github.com/", "http://github.com/", "github.com/"] {
+    if s.hasPrefix(p, ignoreCase: true) {
+      s = s.slice(p.count())
+      break
+    }
+  }
+  s = s.trimPrefix("/").trimSuffix("/")
+  let parts = s.split("/").filter(part => !part.isEmpty())
+  if parts.count() < 2 { return s }
+  let owner = parts[0]
+  let repo = parts[1].trimSuffix(".git")
+  return "{owner}/{repo}"
+}

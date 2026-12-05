@@ -1,0 +1,415 @@
+import mygo_core
+import ./src/models
+import ./src/stores
+import ./src/components
+import ./src/screens
+
+test "queue swipe and menu capture the duplicate entry by stable id and display index" {
+  let app = stores.AppStore()
+  let player = stores.PlayerStore()
+  var item = stores.toQueueTrack("local", models.Track(id: "same", name: "First entry"), false)
+  item.itemId = "first"
+  var duplicate = item
+  duplicate.itemId = "second"; duplicate.title = "Second entry"
+  var current = stores.idlePlaybackState()
+  current.queueIndex = 0; current.currentItemId = item.itemId; player.playback = current
+  player.queue = [item, duplicate]
+  player.nowPlayingSubpage = "queue"
+  var removedId = ""
+  var removedIndex = -1
+  let ui = mount(screens.NowPlayingOverlay {
+    on removeItem(entry, i) { removedId = entry.itemId; removedIndex = i }
+  }, provide: [app, player])
+  ui.expect("Now Playing"); ui.expect("Up Next")
+  ui.swipe("Second entry", action: "Remove")
+  expect(removedId == "second" && removedIndex == 1)
+  ui.nextTo("First entry").tap("More")
+  ui.tap("Remove from Queue")
+  expect(removedId == "first" && removedIndex == 0)
+}
+
+test "like is optimistic during the write and a late failure cannot undo another track" {
+  let player = stores.PlayerStore()
+  var p = stores.idlePlaybackState()
+  p.pluginId = "source"; p.trackId = "track"; player.playback = p
+  var observed = false
+  let r = await player.commitLike(stores.AppStore(), on => {
+    observed = on && player.liked && player.likedKnown
+    p.trackId = "another"; player.playback = p
+    return stores.failResult("internalError", "rejected")
+  })
+  expect(observed && !r.ok && player.liked && player.likedKnown)
+}
+
+test "skip controls respect queue ends and repeat without enabling empty queues" {
+  let player = stores.PlayerStore()
+  var p = stores.idlePlaybackState()
+  expect(!player.canSkipPrev() && !player.canSkipNext())
+  p.queueLength = 2; p.queueIndex = 0; player.playback = p
+  expect(!player.canSkipPrev() && player.canSkipNext())
+  p.queueIndex = 1; player.playback = p
+  expect(player.canSkipPrev() && !player.canSkipNext())
+  p.repeatMode = "all"; player.playback = p
+  expect(player.canSkipPrev() && player.canSkipNext())
+  p.queueLength = 1; p.queueIndex = 0; player.playback = p
+  expect(!player.canSkipPrev() && !player.canSkipNext())
+}
+
+test "an in-flight like neither blocks a new track nor rolls back a revisited track" {
+  let app = stores.AppStore()
+  let player = stores.PlayerStore()
+  var p = stores.idlePlaybackState()
+  p.pluginId = "demo"; p.trackId = "A"; player.playback = p
+  let late = await player.commitLike(app, first => {
+    p.trackId = "B"; player.playback = p
+    let second = await player.commitLike(app, target => {
+      expect(first && target && player.likedKnown && player.likePending)
+      return mygo_core.CallResult(ok: true, data: "", code: "", message: "")
+    })
+    expect(second.ok && player.liked && !player.likePending)
+    p.trackId = "A"; player.playback = p
+    await player.loadTrackExtras(app)
+    player.liked = true; player.likedKnown = true
+    return stores.failResult("internalError", "late failure")
+  })
+  expect(!late.ok && player.liked && player.likedKnown && !player.likePending)
+}
+
+test "now playing fills exactly the overlay safe rectangle" {
+  var width = 0.0; var height = 0.0
+  var availableWidth = 0.0; var availableHeight = 0.0
+  let ui = mount(View {
+    Overlay {
+      open: true; side: .center; edgeGap: 0
+      on place(rect) { width = rect.width; height = rect.height; availableWidth = rect.availableWidth; availableHeight = rect.availableHeight }
+      screens.NowPlayingOverlay()
+    }
+  }, provide: [stores.AppStore(), stores.PlayerStore()])
+  await ui.idle()
+  expect(availableWidth > 0 && availableHeight > 0)
+  expect(width == availableWidth)
+  expect(height == availableHeight)
+}
+
+test "current cover follows queue item identity, then a matching index, never a stale song" {
+  let player = stores.PlayerStore()
+  var item = stores.toQueueTrack("demo", models.Track(id: "song"), false)
+  item.itemId = "first"; item.artworkUrl = "first.jpg"
+  var duplicate = item
+  duplicate.itemId = "second"; duplicate.artworkUrl = "second.jpg"
+  player.queue = [item, duplicate]
+  var p = stores.idlePlaybackState()
+  p.pluginId = "demo"; p.trackId = "song"; p.queueIndex = 0; p.currentItemId = "second"
+  player.playback = p
+  expect(player.currentArtworkUrl() == "second.jpg")
+  p.currentItemId = ""; player.playback = p
+  expect(player.currentArtworkUrl() == "first.jpg")
+  await player.resolveFallbackArtwork(stores.AppStore())
+  player.fallbackArtworkPath = "/queue-cover"
+  expect(player.effectiveArtworkPath() == "/queue-cover")
+  p.trackId = "new"; player.playback = p
+  expect(player.currentArtworkUrl().isEmpty() && player.effectiveArtworkPath().isEmpty())
+  p.artworkPath = "/local-cover"; player.playback = p
+  expect(player.effectiveArtworkPath() == "/local-cover")
+}
+
+test "unified play mode cycles mutually-exclusively without combining shuffle and repeat" {
+  expect(stores.currentPlayMode(false, "off") == "sequence")
+  expect(stores.currentPlayMode(false, "all") == "repeatAll")
+  expect(stores.currentPlayMode(false, "one") == "repeatOne")
+  expect(stores.currentPlayMode(true, "all") == "shuffle")
+  expect(stores.currentPlayMode(true, "one") == "shuffle")
+  expect(stores.nextPlayMode("sequence") == "repeatAll")
+  expect(stores.nextPlayMode("repeatAll") == "repeatOne")
+  expect(stores.nextPlayMode("repeatOne") == "shuffle")
+  expect(stores.nextPlayMode("shuffle") == "sequence")
+}
+
+test "NowPlaying exposes Share, single play mode, cover-to-lyrics tap, and capability-gated comments" {
+  let app = stores.AppStore()
+  app.plugins = [models.PluginSnapshot(id: "netease", exports: ["stream", "comments", "likeComment", "addToPlaylist"])]
+  let player = stores.PlayerStore()
+  var p = stores.idlePlaybackState()
+  p.pluginId = "netease"; p.trackId = "t1"; p.currentItemId = "q1"; p.queueIndex = 0; p.title = "Track One"; p.artist = "Artist"
+  player.playback = p
+  var qItem = stores.toQueueTrack("netease", models.Track(id: "t1", name: "Track One", url: "https://music.example/song/1"), false)
+  qItem.itemId = "q1"
+  player.queue = [qItem]
+  expect(player.currentTrackUrl() == "https://music.example/song/1")
+  expect(player.currentShareText() == "Track One — Artist\nhttps://music.example/song/1")
+  let ui = mount(screens.NowPlayingOverlay(), provide: [app, player])
+  ui.expect("Share")
+  ui.expect("Sequential")
+  ui.expect("Comments")
+  ui.expect("Download")
+  ui.expect("Add to Playlist")
+  ui.expect("Queue")
+  ui.expectNo("Open Settings")
+  ui.tap("Comments")
+  expect(player.nowPlayingSubpage == "comments")
+  ui.tap("Cover")
+  expect(player.nowPlayingSubpage == "cover")
+  ui.tap("Lyrics")
+  expect(player.nowPlayingSubpage == "lyrics")
+  // In-place lyrics stage keeps playback controls and exposes Cover thumbnail toggle.
+  ui.expect("Previous")
+  ui.expect("Next")
+  ui.expect("Sequential")
+  ui.expect("Comments")
+  ui.expect("Queue")
+  ui.tap("Cover")
+  expect(player.nowPlayingSubpage == "cover")
+}
+
+test "CommentsBody renders populated comments, likes optimistically, paginates, and posts" {
+  let app = stores.AppStore()
+  app.plugins = [models.PluginSnapshot(id: "netease", exports: ["comments", "likeComment", "postComment"])]
+  let player = stores.PlayerStore()
+  var p = stores.idlePlaybackState()
+  p.pluginId = "netease"; p.trackId = "t1"; p.title = "Song"; player.playback = p
+  player.nowPlayingSubpage = "comments"
+  var reportedTotal = 0
+  var likedCall = ""
+  var offsets: [int] = []
+  let ui = mount(screens.CommentsBody(
+    (pid, tid, offset) => {
+      offsets.push(offset)
+      if offset == 0 {
+        return mygo_core.CallResult(ok: true, code: "", message: "", data: r#"{"comments":[{"id":"c1","author":"Alice","text":"Great chorus","time":1767225600000,"likes":12,"liked":false}],"total":3,"more":true}"#)
+      }
+      if offset == 1 {
+        // Overlapping page returns only duplicate c1, advancing server cursor to 2.
+        return mygo_core.CallResult(ok: true, code: "", message: "", data: r#"{"comments":[{"id":"c1","author":"Alice","text":"Great chorus","likes":12,"liked":false}],"total":3,"more":true}"#)
+      }
+      return mygo_core.CallResult(ok: true, code: "", message: "", data: r#"{"comments":[{"id":"c2","author":"Bob","text":"Second page","likes":3,"liked":false}],"total":3,"more":false}"#)
+    },
+    (pid, tid, cid, on) => {
+      likedCall = "{cid}:{on}"
+      return mygo_core.CallResult(ok: true, code: "", message: "", data: "")
+    },
+    (pid, tid, text) => mygo_core.CallResult(ok: true, code: "", message: "", data: "\{\"id\":\"c3\",\"author\":\"Me\",\"text\":\"{text}\",\"likes\":0,\"liked\":false\}"),
+  ) {
+    on totalChanged(n) { reportedTotal = n }
+  }, provide: [app, player])
+  await ui.idle()
+  ui.expect("Alice"); ui.expect("Great chorus"); ui.expect("12"); ui.expect("Load More")
+  expect(reportedTotal == 3)
+  ui.tap("Like comment")
+  await ui.idle()
+  expect(likedCall == "c1:true")
+  ui.expect("13")
+  ui.tap("Load More")
+  await ui.idle()
+  ui.expect("Load More")
+  ui.tap("Load More")
+  await ui.idle()
+  expect(offsets == [0, 1, 2])
+  ui.expect("Bob"); ui.expect("Second page"); ui.expectNo("Load More")
+  ui.type("Hello world", into: "Write a comment…")
+  ui.tap("Post")
+  await ui.idle()
+  ui.expect("Hello world"); expect(reportedTotal == 4)
+}
+
+test "compact landscape split row reserves readable width for lyrics beside controls" {
+  var lyricsW = 0.0
+  var controlsW = 0.0
+  let ui = mount(Row {
+    width: 540; height: 350; align: .center; justify: .center; gap: 16; padding: [0, 24]
+    Column {
+      grow: 1; basis: 0; minWidth: 180; height: 326
+      on layout(f) { lyricsW = f.width }
+      Text("Lyrics")
+    }
+    Scroll {
+      grow: 1; basis: 0; maxWidth: 380; maxHeight: 334
+      Column { on layout(f) { controlsW = f.width }; Text("Controls") }
+    }
+  })
+  await ui.idle()
+  expect(lyricsW >= 220.0 && controlsW >= 220.0)
+}
+
+test "interactive MiniPlayer pull-up rises NowPlaying card monotonically from bottom to top" {
+  let h = 924.0
+  expect(screens.pullSheetY(h, 0.0) == h)
+  expect(screens.pullSheetY(h, -10.0) == h)
+  let y20 = screens.pullSheetY(h, 20.0)
+  let y84 = screens.pullSheetY(h, 84.0)
+  let y120 = screens.pullSheetY(h, 120.0)
+  let y320 = screens.pullSheetY(h, 320.0)
+  expect(y20 < h && y84 < y20 && y120 < y84)
+  // After the 120dp lead-in band, vertical tracking is strictly 1:1 with finger delta.
+  expect(abs((y120 - y320) - 200.0) < 0.01)
+  expect(screens.pullSheetY(h, 2000.0) == 0.0)
+  // Mounting during pull-up opens the detail overlay and clears cleanly if playback stops.
+  let player = stores.PlayerStore()
+  let app = stores.AppStore()
+  var p = stores.idlePlaybackState()
+  p.trackId = "song"; p.title = "Sample"; p.pluginId = "local"
+  player.playback = p
+  let ui = mount(RootShell(), provide: [app, player])
+  await ui.idle()
+  player.sheetPullActive = true
+  player.sheetPullDelta = 120.0
+  let genBefore = player.sheetPullGen
+  await ui.idle()
+  ui.expect("Queue")
+  ui.back()
+  await ui.idle()
+  expect(!player.sheetPullActive && player.sheetPullDelta == 0.0 && player.sheetPullGen == genBefore + 1)
+  player.sheetPullActive = true
+  player.sheetPullDelta = 96.0
+  await ui.idle()
+  app.activeTabIndex = 1
+  await ui.idle()
+  expect(!player.sheetPullActive && player.sheetPullDelta == 0.0 && player.sheetPullGen == genBefore + 2)
+  player.sheetPullActive = true
+  player.sheetPullDelta = 120.0
+  await ui.idle()
+  player.playback = stores.idlePlaybackState()
+  await ui.idle()
+  expect(!player.sheetPullActive && player.sheetPullDelta == 0.0)
+}
+
+test "NowPlaying quality menu exposes single-select choices and MiniPlayer survives external track switches" {
+  let app = stores.AppStore()
+  app.plugins = [models.PluginSnapshot(id: "demo", exports: ["like", "stream"])]
+  let player = stores.PlayerStore()
+  var p = stores.idlePlaybackState()
+  p.pluginId = "demo"; p.trackId = "t1"; p.title = "Track One"; p.artist = "Artist A"; p.quality = "unknown-wire-val"
+  player.playback = p
+  let npUi = mount(screens.NowPlayingOverlay(), provide: [app, player])
+  // Unknown quality normalizes to Standard so exactly one radio choice is checked.
+  npUi.expect("Standard")
+  npUi.expect("Track One")
+  npUi.expect("Artist A")
+  npUi.tap("Like")
+  // Rapid A -> B -> C external track switches in RootShell recover cleanly without leaving MiniPlayer blank.
+  let shell = mount(RootShell(), provide: [app, player])
+  await shell.idle()
+  shell.expect("Track One")
+  p.trackId = "t2"; p.title = "Track Two"; p.artist = "Artist B"; p.quality = "lossless"
+  player.playback = p
+  await sleep(30ms)
+  p.trackId = "t3"; p.title = "Track Three"; p.artist = "Artist C"; p.quality = "high"
+  player.playback = p
+  await sleep(320ms)
+  await shell.idle()
+  shell.expect("Track Three")
+}
+
+test "PlayerStore queue neighbors and MiniPlayer ring rotation match PlayQueue contract" {
+  // Verify 3-slot ring buffer rotation keeps the incoming slot as the exact new center view.
+  expect(components.ringSlotOffset(0, 1) == -1 && components.ringSlotOffset(1, 1) == 0 && components.ringSlotOffset(2, 1) == 1)
+  let nextCenter = components.rotatedCenterSlot(1, -1)
+  expect(nextCenter == 2 && components.ringSlotOffset(2, nextCenter) == 0 && components.ringSlotOffset(1, nextCenter) == -1 && components.ringSlotOffset(0, nextCenter) == 1)
+  let prevCenter = components.rotatedCenterSlot(1, 1)
+  expect(prevCenter == 0 && components.ringSlotOffset(0, prevCenter) == 0 && components.ringSlotOffset(1, prevCenter) == 1 && components.ringSlotOffset(2, prevCenter) == -1)
+  // Edge-fade mask is 0 at both settled endpoints (0 and ±slotStep) and 1 throughout mid-slide.
+  expect(components.miniEdgeFade(0.0, 220.0) == 0.0)
+  expect(components.miniEdgeFade(-220.0, 220.0) == 0.0 && components.miniEdgeFade(220.0, 220.0) == 0.0)
+  expect(components.miniEdgeFade(-110.0, 220.0) == 1.0 && components.miniEdgeFade(-9.0, 220.0) == 0.5)
+  expect(components.miniEdgeFade(-211.0, 220.0) == 0.5)
+  // Color interpolation blends #RRGGBB channels cleanly for synchronized pill/scrim/ink morphing.
+  expect(components.lerpHexColor("#000000", "#ffffff", 0.0) == "#000000")
+  expect(components.lerpHexColor("#000000", "#ffffff", 1.0) == "#ffffff")
+  expect(components.lerpHexColor("#102030", "#304050", 0.5) == "#203040")
+
+  let player = stores.PlayerStore()
+  let q0 = mygo_core.QueueTrack(itemId: "i0", pluginId: "demo", trackId: "t0", title: "Zero", artist: "A", album: "", artworkUrl: "u0", durationMs: 1000, remoteMode: false, url: "")
+  let q1 = mygo_core.QueueTrack(itemId: "i1", pluginId: "demo", trackId: "t1", title: "One", artist: "B", album: "", artworkUrl: "u1", durationMs: 1000, remoteMode: false, url: "")
+  let q2 = mygo_core.QueueTrack(itemId: "i2", pluginId: "demo", trackId: "t2", title: "Two", artist: "C", album: "", artworkUrl: "u2", durationMs: 1000, remoteMode: false, url: "")
+  let dup = mygo_core.QueueTrack(itemId: "i3", pluginId: "demo", trackId: "t0", title: "Zero", artist: "A", album: "", artworkUrl: "u0", durationMs: 1000, remoteMode: false, url: "")
+  player.queue = [q0, q1, q2, dup]
+  var p = stores.idlePlaybackState()
+  p.pluginId = "demo"; p.trackId = "t0"; p.currentItemId = "i0"; p.queueIndex = 0; p.queueLength = 4; p.repeatMode = "off"; p.shuffle = false
+  player.playback = p
+  expect(player.neighborQueueTrack(-1).isNone())
+  expect(player.neighborQueueTrack(1)?.itemId == "i1")
+  expect(player.neighborQueueTrackFrom("i1", 1)?.itemId == "i2")
+  // Missing authoritative itemId never guesses across duplicate trackIds.
+  expect(player.neighborQueueTrackFrom("missing-id", 1).isNone())
+  // Multi-item repeat-all and repeat-one both wrap manual skips around queue ends.
+  p.repeatMode = "all"
+  player.playback = p
+  expect(player.neighborQueueTrack(-1)?.itemId == "i3")
+  expect(player.neighborQueueTrackFrom("i3", 1)?.itemId == "i0")
+  p.repeatMode = "one"
+  player.playback = p
+  expect(player.canSkipNext() && player.canSkipPrev())
+  expect(player.neighborQueueTrack(-1)?.itemId == "i3" && player.neighborQueueTrack(1)?.itemId == "i1")
+  // Single-item repeat-one disables manual skip controls and exposes no neighbors.
+  player.queue = [q0]
+  p.queueLength = 1
+  player.playback = p
+  expect(!player.canSkipNext() && !player.canSkipPrev())
+  expect(player.neighborQueueTrack(1).isNone() && player.neighborQueueTrack(-1).isNone())
+  // Stale UI queue snapshot (queueVersion != playback.queueVersion) withholds neighbor prediction.
+  player.queue = [q0, q1, q2]
+  player.queueVersion = 1
+  p.queueLength = 3; p.queueVersion = 2; p.shuffle = false; p.repeatMode = "off"
+  player.playback = p
+  expect(player.neighborQueueTrack(1).isNone() && player.neighborQueueTrack(-1).isNone())
+  player.queueVersion = 2
+  expect(player.neighborQueueTrack(1)?.itemId == "i1")
+  // Shuffle uses a separate PlayQueue permutation, so UI never displays a false neighbor
+  // yet still keeps skip controls enabled even at display-index edges with repeat off.
+  p.shuffle = true; p.repeatMode = "off"; p.queueIndex = 2
+  player.playback = p
+  expect(player.canSkipNext() && player.canSkipPrev())
+  expect(player.neighborQueueTrack(1).isNone() && player.neighborQueueTrack(-1).isNone())
+  expect(player.neighborQueueTrackFrom("i1", 1).isNone())
+}
+
+test "NowPlaying cover/text morph math stays exact at endpoints and preserves left edge alignment" {
+  // Fit scale clamps cleanly when portrait stage shrinks below coverSize without setSizeDp.
+  expect(screens.portraitCoverFitScale(360.0, 300.0) == 1.0)
+  expect(abs(screens.portraitCoverFitScale(216.0, 300.0) - (200.0 / 300.0)) < 0.001)
+  expect(screens.portraitCoverFitScale(10.0, 300.0) == 0.0)
+  // Center-pivoted scaled Title+Artist visual left edge equals targetLeft to sub-pixel precision.
+  let txCover = screens.morphTextTranslateX(200.0, 1.0, 0.0)
+  expect(abs(txCover) < 0.001)
+  let txLyrics = screens.morphTextTranslateX(200.0, 0.82, 60.0)
+  let visualLeftLyrics = 200.0 * 0.5 + txLyrics - (200.0 * 0.82) * 0.5
+  expect(abs(visualLeftLyrics - 60.0) < 0.001)
+  // Static portrait controls shift is constant (76dp) regardless of error banners.
+  expect(screens.portraitControlsShift == 76.0)
+  // Usable-stage fallback triggers when cramped viewport or error banner + stacked actions squeeze Cover.
+  expect(screens.nowPlayingStageStatic(354.0, 792.0, 1.0, false))
+  expect(screens.nowPlayingStageStatic(354.0, 792.0, 1.5, true))
+  expect(!screens.nowPlayingStageStatic(354.0, 410.0, 1.0, false))
+  expect(!screens.nowPlayingStageStatic(330.0, 440.0, 1.35, true))
+  expect(screens.nowPlayingStageStatic(640.0, 360.0, 1.0, true))
+  // Post-VPA wait scales accurately with Android animator_duration_scale (0x/0.5x/1x/2x).
+  expect(screens.scaledMotionWaitMs(340, 0.0, false) == 0)
+  expect(screens.scaledMotionWaitMs(340, 1.0, true) == 0)
+  expect(screens.scaledMotionWaitMs(340, 0.5, false) == 202)
+  expect(screens.scaledMotionWaitMs(340, 1.0, false) == 372)
+  expect(screens.scaledMotionWaitMs(340, 2.0, false) == 712)
+}
+
+test "PlayerStore.applyPlaybackSnapshot decouples positionMs ticks and MiniPlayer motion math stays bounded" {
+  let player = stores.PlayerStore()
+  var s1 = stores.idlePlaybackState()
+  s1.pluginId = "demo"; s1.trackId = "t1"; s1.title = "Song"; s1.playing = true; s1.durationMs = 180000; s1.positionMs = 1000
+  player.applyPlaybackSnapshot(s1)
+  expect(player.positionMs == 1000 && player.playback.positionMs == 1000 && player.playback.title == "Song")
+  // Pure position tick updates player.positionMs without rewriting player.playback.
+  var s2 = s1
+  s2.positionMs = 2000
+  player.applyPlaybackSnapshot(s2)
+  expect(player.positionMs == 2000 && player.playback.positionMs == 1000)
+  // Structural change (pause / track / error) writes both playback and positionMs immediately.
+  var s3 = s2
+  s3.playing = false; s3.positionMs = 2500
+  player.applyPlaybackSnapshot(s3)
+  expect(player.positionMs == 2500 && !player.playback.playing && player.playback.positionMs == 2500)
+  // Frame-synced easing & opacity recovery curves stay exact and bounded.
+  expect(components.easeOutCubic(0.0) == 0.0 && components.easeOutCubic(1.0) == 1.0 && components.easeOutCubic(0.5) == 0.875)
+  expect(components.easeInOutQuad(0.0) == 0.0 && components.easeInOutQuad(0.5) == 0.5 && components.easeInOutQuad(1.0) == 1.0)
+  expect(components.opacityRecoveryMs(1.0) == 0 && components.opacityRecoveryMs(0.995) == 0)
+  expect(components.opacityRecoveryMs(0.5) == 70 && components.opacityRecoveryMs(0.0) == 140)
+  expect(components.opacityRecoveryMs(0.9) == 60)
+  expect(components.lerpHexColor("#123456", "#123456", 0.37) == "#123456")
+}

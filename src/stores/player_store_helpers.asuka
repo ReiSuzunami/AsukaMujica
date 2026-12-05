@@ -1,0 +1,237 @@
+import mygo_core
+import std/json
+import ../models
+
+/// Default idle PlaybackState before MediaSessionService pushes its first snapshot.
+pub fn idlePlaybackState() -> mygo_core.PlaybackState = mygo_core.PlaybackState(
+  playing: false,
+  loading: false,
+  pluginId: "",
+  trackId: "",
+  currentItemId: "",
+  title: "",
+  artist: "",
+  album: "",
+  artworkPath: "",
+  positionMs: 0,
+  durationMs: 0,
+  queueIndex: -1,
+  queueLength: 0,
+  queueVersion: 0,
+  repeatMode: "off",
+  shuffle: false,
+  canSeek: false,
+  quality: "high",
+  remoteMode: false,
+  errorCode: "",
+  error: "",
+)
+
+/// Reserved synthetic pluginId for local offline playback via TrackDownloader.
+pub fn offlinePluginId() -> string = "__offline__"
+
+/// Converts a completed DownloadItem into an offline MediaSessionService QueueTrack.
+pub fn toOfflineQueueTrack(item: mygo_core.DownloadItem) -> mygo_core.QueueTrack = mygo_core.QueueTrack(
+  itemId: "",
+  pluginId: offlinePluginId(),
+  trackId: item.id,
+  title: if !item.title.isEmpty() { item.title } else { item.trackId },
+  artist: item.artist,
+  album: item.album,
+  artworkUrl: "",
+  durationMs: item.durationMs,
+  remoteMode: false,
+  url: "",
+)
+
+/// Converts a decoded models.Track into a MediaSessionService QueueTrack.
+pub fn toQueueTrack(pluginId: string, track: models.Track, remoteMode: bool) -> mygo_core.QueueTrack {
+  let effectivePlugin = if !track.source.isEmpty() { track.source } else { pluginId }
+  return mygo_core.QueueTrack(
+    itemId: "",
+    pluginId: effectivePlugin,
+    trackId: track.id,
+    title: track.name,
+    artist: track.artistNames(),
+    album: track.albumName(),
+    artworkUrl: track.coverUrl(),
+    durationMs: track.duration,
+    remoteMode: remoteMode,
+    url: track.url,
+  )
+}
+
+struct IdParam { id: string }
+struct IdsParam { ids: [string] }
+struct LikeParam { id: string; on: bool }
+
+/// Derives the single mutually-exclusive UI playback mode from service state.
+pub fn currentPlayMode(shuffle: bool, repeatMode: string) -> string {
+  if shuffle { return "shuffle" }
+  if repeatMode == "one" { return "repeatOne" }
+  if repeatMode == "all" { return "repeatAll" }
+  return "sequence"
+}
+
+/// Cycles unified playback mode: sequence -> repeatAll -> repeatOne -> shuffle -> sequence.
+pub fn nextPlayMode(mode: string) -> string = match mode {
+  "sequence" => "repeatAll"
+  "repeatAll" => "repeatOne"
+  "repeatOne" => "shuffle"
+  _ => "sequence"
+}
+
+fn findCurrentQueuePos(
+  currentItemId: string,
+  queueIndex: int,
+  pluginId: string,
+  trackId: string,
+  queue: [mygo_core.QueueTrack],
+) -> int {
+  if !currentItemId.isEmpty() {
+    if queueIndex >= 0 && queueIndex < queue.count() {
+      if let item = queue.get(queueIndex), item.itemId == currentItemId {
+        return queueIndex
+      }
+    }
+    if let idx = queue.index(i => i.itemId == currentItemId) { return idx }
+    return -1
+  }
+  if queueIndex >= 0 && queueIndex < queue.count() {
+    if let item = queue.get(queueIndex), item.pluginId == pluginId && item.trackId == trackId {
+      return queueIndex
+    }
+  }
+  return -1
+}
+
+fn resolveQueueTrackAtOffset(
+  shuffle: bool,
+  repeatMode: string,
+  playbackQueueVersion: int,
+  queue: [mygo_core.QueueTrack],
+  queueVersion: int,
+  pos: int,
+  delta: int,
+) -> mygo_core.QueueTrack? {
+  if shuffle || queue.isEmpty() || pos < 0 || delta == 0 || queueVersion != playbackQueueVersion { return none }
+  let n = queue.count()
+  let target = pos + delta
+  if target >= 0 && target < n { return queue.get(target) }
+  if repeatMode != "off" && n > 1 {
+    let wrapped = ((target % n) + n) % n
+    return queue.get(wrapped)
+  }
+  return none
+}
+
+fn resolveCurrentTrackUrl(
+  currentItemId: string,
+  queueIndex: int,
+  pluginId: string,
+  trackId: string,
+  queue: [mygo_core.QueueTrack],
+  key: string,
+  trackUrls: [string: string],
+) -> string {
+  if queueIndex >= 0, let item = queue.get(queueIndex), item.pluginId == pluginId && item.trackId == trackId && (currentItemId.isEmpty() || item.itemId == currentItemId) && !item.url.isEmpty() { return item.url }
+  if !currentItemId.isEmpty(), let item = queue.find(i => i.itemId == currentItemId && i.pluginId == pluginId), !item.url.isEmpty() { return item.url }
+  if key.isEmpty() { return "" }
+  return trackUrls[key] ?? ""
+}
+
+fn resolveCurrentArtworkUrl(
+  currentItemId: string,
+  queueIndex: int,
+  pluginId: string,
+  trackId: string,
+  queue: [mygo_core.QueueTrack],
+) -> string {
+  if queueIndex >= 0, let item = queue.get(queueIndex), item.pluginId == pluginId && item.trackId == trackId && (currentItemId.isEmpty() || item.itemId == currentItemId) { return item.artworkUrl }
+  if !currentItemId.isEmpty(), let item = queue.find(i => i.itemId == currentItemId && i.pluginId == pluginId) { return item.artworkUrl }
+  return ""
+}
+
+fn decodeLyricsLines(raw: string) -> [models.TimedLine]? {
+  if raw.isEmpty() || raw == "null" { return none }
+  if let decoded = try? json.decode<models.Lyrics>(raw) {
+    return models.resolveLyricLines(decoded)
+  }
+  return none
+}
+
+async fn playerSetQueueAndPlay(tracks: [mygo_core.QueueTrack], startIndex: int, quality: string) -> mygo_core.CallResult {
+  do { let player = try mygo_core.MyGoPlayer(); return try await player.setQueueAndPlay(tracks, startIndex, quality) }
+  catch e { return failResult("internalError", e.message) }
+}
+
+async fn playerEnqueueNext(track: mygo_core.QueueTrack) -> mygo_core.CallResult {
+  do { let player = try mygo_core.MyGoPlayer(); return try await player.enqueueNext(track) }
+  catch e { return failResult("internalError", e.message) }
+}
+
+async fn playerAppendToQueue(tracks: [mygo_core.QueueTrack]) -> mygo_core.CallResult {
+  do { let player = try mygo_core.MyGoPlayer(); return try await player.appendToQueue(tracks) }
+  catch e { return failResult("internalError", e.message) }
+}
+
+async fn playerInsertIntoQueue(track: mygo_core.QueueTrack, index: int) -> mygo_core.CallResult {
+  do { let player = try mygo_core.MyGoPlayer(); return try await player.insertIntoQueue(track, index) }
+  catch e { return failResult("internalError", e.message) }
+}
+
+async fn playerRemoveFromQueue(itemId: string) -> mygo_core.CallResult {
+  do { let player = try mygo_core.MyGoPlayer(); return try await player.removeFromQueue(itemId) }
+  catch e { return failResult("internalError", e.message) }
+}
+
+async fn playerPlayItem(itemId: string) -> mygo_core.CallResult {
+  do { let player = try mygo_core.MyGoPlayer(); return try await player.playItem(itemId) }
+  catch e { return failResult("internalError", e.message) }
+}
+
+async fn playerStepQueue(delta: int, itemId: string) -> mygo_core.CallResult {
+  do { let player = try mygo_core.MyGoPlayer(); return try await player.stepQueue(delta, itemId) }
+  catch e { return failResult("internalError", e.message) }
+}
+
+async fn playerSkipNext() -> mygo_core.CallResult {
+  do { let player = try mygo_core.MyGoPlayer(); return try await player.skipNext() }
+  catch e { return failResult("internalError", e.message) }
+}
+
+async fn playerSkipPrev() -> mygo_core.CallResult {
+  do { let player = try mygo_core.MyGoPlayer(); return try await player.skipPrev() }
+  catch e { return failResult("internalError", e.message) }
+}
+
+fn playerTogglePlayPause(playing: bool) {
+  do {
+    let player = try mygo_core.MyGoPlayer()
+    if playing { try player.pause() } else { try player.play() }
+  } catch _ {}
+}
+
+fn playerSeekTo(positionMs: int) {
+  do { let player = try mygo_core.MyGoPlayer(); try player.seekTo(max(positionMs, 0)) } catch _ {}
+}
+
+fn playerApplyPlayMode(mode: string) {
+  do {
+    let player = try mygo_core.MyGoPlayer()
+    match mode {
+      "repeatAll" => { try player.setShuffle(false); try player.setRepeatMode("all") }
+      "repeatOne" => { try player.setShuffle(false); try player.setRepeatMode("one") }
+      "shuffle" => { try player.setRepeatMode("all"); try player.setShuffle(true) }
+      _ => { try player.setShuffle(false); try player.setRepeatMode("off") }
+    }
+  } catch _ {}
+}
+
+fn playerSetShuffle(enabled: bool) {
+  do { let player = try mygo_core.MyGoPlayer(); try player.setShuffle(enabled) } catch _ {}
+}
+
+fn playerSetQuality(quality: string) {
+  do { let player = try mygo_core.MyGoPlayer(); try player.setQuality(quality) } catch _ {}
+}

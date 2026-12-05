@@ -1,0 +1,240 @@
+import ../components
+import ../theme
+import ../models
+import ../stores
+import mygo_core
+fn report(r: mygo_core.CallResult, success: string = "") {
+  if !r.ok && r.code != "cancelled" { snackbar(stores.formatError(r.code, r.message)) } else if r.ok && !success.isEmpty() { snackbar(success) }
+}
+fn versionLabel(v: string) -> string = if v.isEmpty() || v.hasPrefix("v", ignoreCase: true) { v } else { "v{v}" }
+fn uninstallPrompt(name: string) -> string = tr.sourcesUninstallConfirm(name: name)
+fn reloaded(name: string) -> string = tr.sourcesReloadedToast(name: name)
+fn uninstalled(name: string) -> string = tr.sourcesRemovedToast(name: name)
+component InstalledSourceRow(p: models.PluginSnapshot, active: bool, actions: [Action]) {
+  event select
+  use app: stores.AppStore
+  let rowRef = Ref()
+  Row {
+    align: .center; gap: 8
+    Row {
+      ref: rowRef
+      grow: 1; minWidth: 0; minHeight: 48; radius: 12; clip: true; align: .center; gap: 12
+      opacity: if rowRef.pressed { 0.76 } else { 1.0 }
+      role: .button; a11ySelected: active
+      label: if active { "{p.displayName()}, {tr.sourcesActiveBadge()}" } else { "{tr.sourceSelect()}: {p.displayName()}" }
+      on press { emit select }
+      components.Artwork(p.id, "") { size: 40; cornerRadius: 20; seedKey: p.id; monogram: p.displayName().slice(0, 1) }
+      Column {
+        grow: 1; minWidth: 0; gap: 2
+        Text(p.displayName()) { style: theme.cardTitle; lines: 1 }
+        Text("{versionLabel(p.meta().version)} · {p.origin?.repo ?? tr.confirmOriginLocal()}") { font: .footnote; lines: 1; color: theme.hexColor(app.themeTokens.onSurfaceVariant, .secondaryLabel) }
+      }
+      components.SelectionIndicator(active)
+    }
+    Button("") { margin: [0, -12, 0, 0]; shrink: 0; label: tr.sourceMore(); icon: "ellipsis"; style: theme.iconButton; menu: actions }
+  }
+}
+
+pub component SourcesBody(request: async fn(string, int) -> mygo_core.CallResult) {
+  let env = environment()
+  let side = theme.contentSideInset(env.width - env.safeLeft - env.safeRight)
+  use app: stores.AppStore
+  let searchRef = Ref()
+  state query = ""
+  state searched = ""
+  state page = 0
+  state more = false
+  state searchGeneration = 0
+  state loading = false
+  state loadError = ""
+  let activeId = app.activePlugin()?.id ?? ""
+  state listings: [models.CommunityListing] = []
+  async fn search(q: string, n: int) {
+    searchGeneration += 1
+    let generation = searchGeneration
+    loading = true
+    if n == 1 { loadError = "" }
+    let r = await request(q, n)
+    if generation != searchGeneration { return }
+    loading = false
+    if !r.ok {
+      if n == 1 && listings.isEmpty() { loadError = stores.formatError(r.code, r.message) } else { report(r) }
+      return
+    }
+    loadError = ""
+    let result = models.parseCommunityPage(r.data)
+    listings = if n == 1 { result.listings } else { listings + result.listings }
+    searched = q; page = n; more = result.more
+  }
+  task(app.initialized) {
+    if app.initialized && listings.isEmpty() && loadError.isEmpty() {
+      await search(searched, 1)
+    }
+  }
+  fn pluginActions(p: models.PluginSnapshot) -> [Action] {
+    var actions: [Action] = [.button(title: tr.sourceSettings(), icon: "slider.horizontal.3", run: () => { app.openPluginSettings(p.id) })]
+    if !(p.origin?.repo ?? "").isEmpty() {
+      actions.push(.button(title: tr.sourcesCheckUpdate(), icon: "square.and.arrow.down", run: () => { report(await app.checkUpdate(p.id)) }))
+    }
+    actions.push(.button(title: tr.sourcesReload(), icon: "arrow.clockwise", run: () => { report(await app.reloadPlugin(p.id), reloaded(p.displayName())) }))
+    actions.push(.button(title: tr.sourcesUninstall(), icon: "trash", role: .destructive, run: () => {
+      alert(uninstallPrompt(p.displayName()), actions: [
+        .button(title: tr.actionCancel(), role: .cancel),
+        .button(title: tr.sourcesUninstall(), icon: "trash", role: .destructive, run: () => { report(await app.removePlugin(p.id), uninstalled(p.displayName())) }),
+      ])
+    }))
+    return actions
+  }
+  Scroll { grow: 1
+    Column {
+      padding: [16, side]; gap: 8
+      Text(tr.sourcesInstalled()) { style: theme.pageSection }
+      if app.plugins.isEmpty() { Column {
+        style: theme.card; background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
+        Text(tr.emptyNoSourcesTitle())
+        Button(tr.emptyNoSourcesAction()) { icon: "plus"; variant: .filled; minHeight: 48; on press { app.pendingError = ""; app.addSourceOpen = true } }
+      } }
+      Column { gap: 2
+        for (i, p) in app.plugins.enumerated() key p.id {
+          Column {
+            padding: [12, 16]; gap: 8; radius: theme.segmentedCorners(i, app.plugins.count()); clip: true; background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
+            InstalledSourceRow(p, activeId == p.id, pluginActions(p)) {
+              on select { if activeId != p.id { app.haptic("tick"); await app.selectPlugin(p.id) } }
+            }
+            if p.pendingSwap { Row { Metadata(tr.sourcesPendingSwapBadge()) } }
+            if !(p.origin?.repo ?? "").isEmpty() {
+              if let info = app.updateChecks[p.id] {
+                if info.hasUpdate {
+                  Text(tr.sourcesUpdateAvailable(latest: info.latestVersion))
+                  Row { Button(tr.sourcesUpdateNow()) { icon: "square.and.arrow.down"; variant: .tinted; minHeight: 48; disabled: app.pendingBusy; on press { report(await app.fetchRepo(info.repo)) } } }
+                } else { Text(tr.sourcesUpToDate(version: info.installedVersion)) }
+              }
+            }
+          }
+        }
+      }
+      Text(tr.sourcesCommunity()) { style: theme.pageSection; margin: [16, 0, 0, 0] }
+      Row {
+        radius: 999; minHeight: 52; padding: [0, 16]; align: .center; gap: 8
+        background: theme.hexColor(app.themeTokens.surfaceContainerHigh, .secondaryBackground)
+        Symbol("magnifyingglass") { color: theme.hexColor(app.themeTokens.onSurfaceVariant, .secondaryLabel) }
+        TextField { ref: searchRef; plain: true; grow: 1; returnKey: .search; bind text: query; placeholder: tr.sourcesCommunitySearch()
+          on submit { searchRef.blur(); await search(query.trim(), 1) }
+        }
+        if !query.isEmpty() { components.IconControl("xmark", tr.searchClear()) { on activate { query = ""; await search("", 1) } } }
+      }
+      if loading { components.Busy(36) }
+      if !loading && !loadError.isEmpty() && listings.isEmpty() {
+        Column { style: theme.card; background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
+          Text(loadError) { color: theme.hexColor(app.themeTokens.error, .label) }
+          Text(tr.sourcesLoadErrorHint()) { font: .callout; color: theme.hexColor(app.themeTokens.onSurfaceVariant, .secondaryLabel) }
+          Row { gap: 8; wrap: true
+            Button(tr.actionRetry()) { icon: "arrow.clockwise"; variant: .filled; minHeight: 48; on press { await search(query.trim(), 1) } }
+          }
+        }
+      }
+      Column { gap: 2
+        for (i, item) in listings.enumerated() key "{i}-{item.repo}" {
+          Row { style: theme.segmentedItem; padding: 16; radius: theme.segmentedCorners(i, listings.count()); background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
+            components.Artwork("", item.avatar) { size: 40; cornerRadius: 20; seedKey: item.repo; monogram: item.owner.slice(0, 1) }
+            Column { grow: 1; minWidth: 0; gap: 4
+              Text(if item.name.isEmpty() { item.repo } else { item.name }) { style: theme.cardTitle; lines: 1 }
+              Text("{item.owner} · ★ {item.stars}") { font: .footnote; color: .secondaryLabel }
+              Text(item.description) { font: .callout; lines: 2; color: theme.hexColor(app.themeTokens.onSurfaceVariant, .secondaryLabel) }
+            }
+            if app.plugins.any(p => (p.origin?.repo ?? "").lower() == item.repo.lower()) {
+              components.CircleAction("checkmark", tr.sourcesInstalledBadge()) { interactive: false }
+            } else {
+              components.CircleAction("square.and.arrow.down", tr.sourcesInstall()) {
+                emphasized: true; busy: app.pendingBusy
+                on activate { app.haptic("tick"); report(await app.fetchRepo(item.repo)) }
+              }
+            }
+          }
+        }
+      }
+      if more { Button(tr.sourceLoadMore()) { icon: "chevron.down"; disabled: loading; on press { await search(searched, page + 1) } } }
+
+    }
+  }
+}
+
+pub component AddSourceSheet {
+  use app: stores.AppStore
+  state repo = ""
+  Scroll {
+    Column { padding: [4, 16, 16, 16]; gap: 12
+      Text(tr.sourcesAddSection()) { font: Font(style: .title3, weight: .semibold) }
+      Text(tr.sourcesDirectRepo()) { font: .callout }
+      TextField { plain: true; minHeight: 48; padding: [8, 16]; radius: 14; background: theme.hexColor(app.themeTokens.surfaceContainerHigh, .secondaryBackground)
+        bind text: repo; placeholder: tr.sourcesRepoPlaceholder()
+      }
+      Button(tr.sourcesFetch()) { radius: 14; icon: "square.and.arrow.down"; variant: .filled; disabled: repo.trim().isEmpty() || app.pendingBusy
+        on press { let r = await app.fetchRepo(repo); if r.ok { app.addSourceOpen = false } }
+      }
+      Row { gap: 12; align: .center
+        View { grow: 1; height: 1; background: theme.hexColor(app.themeTokens.outlineVariant, .separator).opacity(0.35) }
+        Text(tr.sourcesOr()) { font: .footnote; color: .secondaryLabel }
+        View { grow: 1; height: 1; background: theme.hexColor(app.themeTokens.outlineVariant, .separator).opacity(0.35) }
+      }
+      Button(tr.sourcesImportLocal()) { radius: 14; icon: "folder"; variant: .tinted; disabled: app.pendingBusy
+        on press { let r = await app.pickLocalPlugin(); if r.ok { app.addSourceOpen = false } }
+      }
+      if !app.pendingError.isEmpty() && app.pendingInstall.isNone() { Text(app.pendingError) { color: theme.hexColor(app.themeTokens.error, .label) } }
+    }
+  }
+}
+component Metadata(value: string) {
+  use app: stores.AppStore
+  Row { radius: 999; padding: [4, 12]; background: theme.hexColor(app.themeTokens.surfaceContainerHigh, .secondaryBackground); Text(value) { font: .footnote } }
+}
+component Warning(message: string) {
+  use app: stores.AppStore
+  Column { radius: 16; padding: 16; background: theme.hexColor(app.themeTokens.errorContainer, .secondaryBackground); Text(message) { font: .callout; color: theme.hexColor(app.themeTokens.onErrorContainer, .label) } }
+}
+component ResetAction(title: string, tonal: bool = false) {
+  use app: stores.AppStore
+  event confirm
+  let btnRef = Ref()
+  let btnPressed = btnRef.pressed
+  Row { ref: btnRef; role: .button; label: title; opacity: if app.pendingBusy { 0.45 } else if btnPressed { 0.78 } else { 1.0 }; disabled: app.pendingBusy; minHeight: 48; radius: 999; clip: true; align: .center; justify: .center
+    background: theme.hexColor(if tonal { app.themeTokens.errorContainer } else { app.themeTokens.error }, .accent); on press { emit confirm }
+    gap: 8; Symbol("exclamationmark.triangle") { width: 18; height: 18; color: theme.hexColor(if tonal { app.themeTokens.onErrorContainer } else { app.themeTokens.onError }, .label) }
+    Text(title) { color: theme.hexColor(if tonal { app.themeTokens.onErrorContainer } else { app.themeTokens.onError }, .label) }
+  }
+}
+pub component InstallConfirmation {
+  use app: stores.AppStore
+  fn installed(name: string) -> string = tr.sourcesInstalledToast(name: name)
+  async fn install(mode: int, name: string) { let r = await app.confirmInstall(mode); if r.ok { snackbar(installed(name)) } }
+  if let p = app.pendingInstall {
+    Scroll {
+      Column {
+        padding: 16; gap: 8
+        Text(tr.confirmTitle()) { font: .footnote; color: .secondaryLabel }
+        Text(p.displayName()) { style: theme.pageSection }
+        Text("{p.id} · {versionLabel(p.version)} · {if p.repo.isEmpty() { tr.confirmOriginLocal() } else { p.repo }}") { font: .footnote; color: .secondaryLabel }
+        Column { radius: 16; padding: 16; gap: 8; background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
+          Text(tr.confirmPermissions()) { style: theme.cardTitle }
+          Row { gap: 8; align: .start; View { padding: [2, 0, 0, 0]; Symbol("globe") { width: 20; height: 20 } }; Text(if p.perms().network.isEmpty() { tr.confirmPermNetworkNone() } else { tr.confirmPermNetwork(hosts: p.perms().network.joined(separator: ", ")) }) { grow: 1 } }
+          Row { gap: 8; align: .start; View { padding: [2, 0, 0, 0]; Symbol("gearshape") { width: 20; height: 20 } }; Text(if p.perms().process.isEmpty() { tr.confirmPermProcessNone() } else { tr.confirmPermProcess(programs: p.perms().process.map(pr => models.displayProgramName(pr)).unique().joined(separator: ", ")) }) { grow: 1 } }
+        }
+        if app.pendingBusy { components.Busy(32) }
+        if p.asksForMore { Warning(tr.confirmAsksMore()) }
+        if p.alreadyInstalledOther {
+          Warning(tr.confirmAlreadyInstalled(id: p.id, repo: if p.previousRepo.isEmpty() { tr.confirmLocalArchive() } else { p.previousRepo }))
+          ResetAction(tr.confirmReplaceAndReset()) { on confirm { await install(1, p.displayName()) } }
+        } else if p.originConflict {
+          Warning(tr.confirmOriginConflict(id: p.id, repo: p.previousRepo))
+          ResetAction(tr.confirmResetAndInstall()) { on confirm { await install(1, p.displayName()) } }
+        } else if p.localUpdate {
+          Text(tr.confirmLocalUpdate())
+          Button(tr.confirmKeepLocalAndInstall()) { icon: "square.and.arrow.down"; style: theme.primaryAction; variant: .filled; disabled: app.pendingBusy; on press { await install(2, p.displayName()) } }
+          ResetAction(tr.confirmResetAndInstall(), true) { on confirm { await install(1, p.displayName()) } }
+        } else { Button(tr.confirmInstallAction()) { icon: "square.and.arrow.down"; style: theme.primaryAction; variant: .filled; disabled: app.pendingBusy; on press { await install(0, p.displayName()) } } }
+        if !app.pendingError.isEmpty() { Text(app.pendingError) { color: theme.hexColor(app.themeTokens.error, .label) } }
+        Button(tr.confirmDiscard()) { variant: .plain; disabled: app.pendingBusy; on press { app.discardPending() } }
+      }
+    }
+  }
+}

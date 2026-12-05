@@ -1,0 +1,28 @@
+test "normalizeAppIconId maps none and unknown values to auto" {
+  expect(normalizeAppIconId(none) == "auto")
+  expect(normalizeAppIconId("") == "auto")
+  expect(normalizeAppIconId("unknownAlias") == "auto")
+  expect(normalizeAppIconId("vinylLight") == "vinylLight")
+  expect(normalizeAppIconId("vinylDark") == "vinylDark")
+  expect(normalizeAppIconId("stageMic") == "stageMic")
+}
+
+test "appIconAliasName maps auto to none and alternates to exact alias keys" {
+  expect(appIconAliasName("auto").isNone())
+  expect(appIconAliasName("bogus").isNone())
+  expect(appIconAliasName("vinylLight") == "vinylLight")
+  expect(appIconAliasName("vinylDark") == "vinylDark")
+  expect(appIconAliasName("stageMic") == "stageMic")
+}
+
+test "visibleAppIconOptions hides picker when platform exposes no aliases" {
+  expect(visibleAppIconOptions([]).isEmpty())
+}
+
+test "visibleAppIconOptions keeps auto plus only build-registered alternates" {
+  let partial = visibleAppIconOptions(["stageMic"])
+  expect(partial.map(o => o.id) == ["auto", "stageMic"])
+
+  let full = visibleAppIconOptions(["stageMic", "vinylDark", "vinylLight"])
+  expect(full.map(o => o.id) == ["auto", "vinylLight", "vinylDark", "stageMic"])
+}

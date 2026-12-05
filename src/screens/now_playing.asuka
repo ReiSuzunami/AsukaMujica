@@ -1,0 +1,432 @@
+import ../theme
+import ../models
+import ../stores
+import ../components
+import mygo_core
+import platform/device
+
+// Compatibility forwards to pure geometry helpers in `src/models/now_playing_layout.asuka`.
+pub let portraitControlsShift = models.portraitControlsShift
+pub fn portraitCoverFitScale(stageH: float, coverSize: float) -> float = models.portraitCoverFitScale(stageH, coverSize)
+pub fn morphTextTranslateX(boxW: float, scale: float, targetLeft: float) -> float = models.morphTextTranslateX(boxW, scale, targetLeft)
+pub fn nowPlayingStageStatic(availW: float, availH: float, fontScale: float, hasError: bool) -> bool = models.nowPlayingStageStatic(availW, availH, fontScale, hasError)
+pub fn scaledMotionWaitMs(baseMs: int, durationScale: float, reduceMotion: bool) -> int = models.scaledMotionWaitMs(baseMs, durationScale, reduceMotion)
+pub fn pullSheetY(height: float, pullDelta: float) -> float = models.pullSheetY(height, pullDelta)
+
+component PageDots(isLyrics: bool, activeColor: Color) {
+  Row {
+    gap: 8; padding: [4, 0, 2, 0]; align: .center; justify: .center; a11yHidden: true
+    View { width: 6; height: 6; radius: 3; background: activeColor; opacity: if !isLyrics { 1.0 } else { 0.30 }; transform: Transform(scale: if !isLyrics { 1.25 } else { 1.0 }) }
+    View { width: 6; height: 6; radius: 3; background: activeColor; opacity: if isLyrics { 1.0 } else { 0.30 }; transform: Transform(scale: if isLyrics { 1.25 } else { 1.0 }) }
+  }
+}
+
+pub component NowPlayingOverlay {
+  event removeItem(item: mygo_core.QueueTrack, index: int)
+  event toggleLike
+  use app: stores.AppStore
+  use player: stores.PlayerStore
+  let env = environment()
+  let p = player.playback
+  let pal = player.albumPalette
+  let fg = theme.hexColor(pal.onSurface, .label)
+  let secondary = theme.hexColor(pal.onSurfaceVariant, .secondaryLabel)
+  let topBtnBg = fg.opacity(if env.dark { 0.11 } else { 0.07 })
+  let snap = app.pluginById(p.pluginId)
+  let sub = player.nowPlayingSubpage
+  let lyricsMode = sub == "lyrics"
+  let onStage = sub == "cover" || sub == "lyrics"
+  let bottomSafe = max(env.safeBottom, env.keyboard)
+  let availW = max(env.width - env.safeLeft - env.safeRight, 280.0)
+  let availH = max(env.height - env.safeTop - env.safeBottom, 300.0)
+  let realAvailH = max(env.height - env.safeTop - bottomSafe, 200.0)
+  let compact = models.isNowPlayingCompact(availW, availH)
+  let stageStatic = models.nowPlayingStageStatic(availW, availH, env.fontScale, !p.error.isEmpty())
+  let usePortraitMorph = !compact && stageStatic
+  let compactRowPad = models.compactRowHorizontalPad(availW)
+  let subPad = if availW >= 680.0 { (availW - 680.0) / 2.0 } else { 0.0 }
+  let fontExtra = max(env.fontScale - 1.0, 0.0) * 52.0
+  let coverSize = models.nowPlayingCoverSize(availW, availH, env.fontScale, compact)
+  // `-1.0` = unmeasured; `0.0` is a valid measured zero height when cramped.
+  // `stageH` sizes Lyrics directly (never modified inside an animated flush); `morphStageH`
+  // drives only the Cover Artwork's GPU transform so live updates retarget VPA cleanly.
+  state stageH = -1.0
+  state morphStageH = -1.0
+  state lyricsLayerVisible = peek(lyricsMode)
+  state morphBusy = false
+  state dragY = 0.0
+  state commitRounded = false
+  state grabberVisible = true
+  state grabberTick = 0
+  state commentTotal = 0
+  state playlistPickerOpen = false
+  task(player.trackKey()) { commentTotal = 0; playlistPickerOpen = false }
+  task((lyricsMode, env.reduceMotion, stageStatic)) {
+    let waitMs = models.scaledMotionWaitMs(340, app.animatorDurationScale(), env.reduceMotion || !stageStatic)
+    if lyricsMode {
+      lyricsLayerVisible = true
+      if waitMs > 0 {
+        morphBusy = true
+        await sleep(waitMs * 1ms)
+      }
+      morphBusy = false
+      if morphStageH >= 0.0 && (stageH < 0.0 || abs(morphStageH - stageH) > 0.5) { stageH = morphStageH }
+      return
+    }
+    if waitMs <= 0 {
+      morphBusy = false
+      lyricsLayerVisible = false
+      if morphStageH >= 0.0 && (stageH < 0.0 || abs(morphStageH - stageH) > 0.5) { stageH = morphStageH }
+      return
+    }
+    morphBusy = true
+    await sleep(waitMs * 1ms)
+    morphBusy = false
+    lyricsLayerVisible = false
+    if morphStageH >= 0.0 && (stageH < 0.0 || abs(morphStageH - stageH) > 0.5) { stageH = morphStageH }
+  }
+  task(player.sheetPullActive) {
+    if player.sheetPullActive {
+      commitRounded = true
+    } else if player.nowPlayingOpen && commitRounded {
+      await sleep(320ms)
+      commitRounded = false
+    } else {
+      commitRounded = false
+    }
+  }
+  task(player.nowPlayingOpen) {
+    if player.nowPlayingOpen {
+      dragY = 0.0
+      grabberVisible = true
+      grabberTick += 1
+    }
+  }
+  task(grabberTick) {
+    if grabberTick > 0 && player.nowPlayingOpen {
+      await sleep(900ms)
+      if player.nowPlayingOpen && dragY <= 1.0 {
+        animate(theme.motion(theme.effectsSlow, env.reduceMotion)) { grabberVisible = false }
+      }
+    }
+  }
+  fn close(fling: bool = false) {
+    animate(theme.motion(if fling { theme.sheetFling } else { theme.sheetClose }, env.reduceMotion)) { player.nowPlayingOpen = false }
+  }
+  fn switchPage(page: string, spatial: bool = false) {
+    if spatial && !env.reduceMotion && stageStatic {
+      // One native ViewPropertyAnimator batch over pure GPU transform + opacity (zero
+      // frame/measure/layout changes during the entire 340ms morph -> locked 120fps).
+      if page == "lyrics" { lyricsLayerVisible = true }
+      morphBusy = true
+      animate(theme.stageSmooth) { player.nowPlayingSubpage = page }
+    } else if spatial || env.reduceMotion {
+      morphBusy = false
+      lyricsLayerVisible = page == "lyrics"
+      player.nowPlayingSubpage = page
+    } else {
+      animate(theme.motion(theme.effectsFast, env.reduceMotion)) { player.nowPlayingSubpage = page }
+    }
+  }
+  fn openSettings() { close(false); app.requestPluginSettings(p.pluginId) }
+  fn shareTrack() {
+    let text = player.currentShareText()
+    if !text.isEmpty() { device.share(text) }
+  }
+  fn pan(g: Gesture) {
+    if g.state == .began || g.state == .changed {
+      let next = max(g.translationY, 0.0)
+      dragY = next
+      if next > 1.0 && !grabberVisible {
+        animate(theme.motion(theme.effectsFast, env.reduceMotion)) { grabberVisible = true }
+      }
+    }
+    if g.state == .ended && (g.translationY > 110 || g.velocityY > 520) { close(true) }
+    else if g.state == .ended || g.state == .cancelled {
+      animate(theme.motion(theme.sheetSpring, env.reduceMotion)) { dragY = 0.0 }
+      grabberTick += 1
+    }
+  }
+  fn swipeCoverLyrics(g: Gesture, toLyrics: bool) {
+    if g.state == .ended {
+      if toLyrics && (g.translationX < -56 || g.velocityX < -380) {
+        switchPage("lyrics", true)
+      } else if !toLyrics && (g.translationX > 56 || g.velocityX > 380) {
+        switchPage("cover", true)
+      }
+    }
+  }
+  let effectiveY = if player.sheetPullActive { models.pullSheetY(env.height, player.sheetPullDelta) } else { dragY }
+  let showRounded = effectiveY > 1.0 || commitRounded
+  let shiftDelta = models.portraitControlsShift
+  let estStageH = max(coverSize + 24.0, availH - 390.0 - fontExtra)
+  let effectiveStageH = if stageH >= 0.0 { stageH } else { estStageH }
+  let effectiveMorphStageH = if morphStageH >= 0.0 { morphStageH } else { estStageH }
+  let coverFitScale = models.portraitCoverFitScale(effectiveStageH, coverSize)
+  let coverHitSize = coverSize * coverFitScale
+  Column {
+    // Overlay supplies maximum bounds, not a definite flex size.
+    width: env.width - env.safeLeft - env.safeRight; height: env.height - env.safeTop - bottomSafe
+    grow: 1; transform: Transform(y: effectiveY)
+    transition: if env.reduceMotion { Transition(fade: true) } else { Transition(y: max(0.0, env.height - effectiveY)) }
+    // Unified edge-to-edge backdrop living inside the same transitioning sheet so
+    // open, swipe-down, and Back dismiss move backdrop and foreground in lockstep.
+    // Never set `shadow` here: Android maps Shadow to View.elevation, which sorts
+    // the backdrop above 0dp foreground siblings in the same container.
+    View {
+      absolute: true; left: -env.safeLeft; right: -env.safeRight; top: -env.safeTop; bottom: -bottomSafe
+      radius: if showRounded { Corners(topStart: 24, topEnd: 24, bottomStart: 0, bottomEnd: 0) } else { Corners() }
+      clip: true
+      border: if showRounded { 0.5 } else { 0.0 }; borderColor: if env.dark { #FFFFFF22 } else { #00000014 }
+      mygo_core.MyGoAmbientBackdrop {
+        absolute: true; left: 0; right: 0; top: 0; bottom: 0
+        artworkPath: player.effectiveArtworkPath(); bgTop: pal.bgTop; bgBottom: pal.bgBottom; primaryColor: pal.primary
+        dark: env.dark; scrimStrength: if sub != "cover" { 0.42 } else { 0.0 }; reduceMotion: env.reduceMotion
+      }
+    }
+    if !compact || !onStage {
+      Column {
+        panAxis: .vertical; on pan(g) { pan(g) }
+        if onStage {
+          Row {
+            justify: .center
+            View {
+              width: 36; height: 4; radius: 2; margin: [6, 0, 2, 0]
+              background: secondary.opacity(0.32)
+              opacity: if grabberVisible || effectiveY > 1.0 { 1.0 } else { 0.0 }
+            }
+          }
+        }
+        Row {
+          padding: [4, 16]; align: .center
+          components.IconControl(if onStage { "chevron.down" } else { "chevron.left" }, if onStage { tr.actionClose() } else { tr.playerCover() }) {
+            innerBgSize: 40; bg: topBtnBg; fg: fg; glyphSize: 26
+            glyphOffsetX: if onStage { 0.0 } else { -1.0 }
+            glyphOffsetY: if onStage { 1.0 } else { 0.0 }
+            on activate { if onStage { close() } else { switchPage("cover") } }
+          }
+          Column {
+            grow: 1; minWidth: 0; align: .center; gap: 2
+            Text(if sub == "queue" { tr.playerQueueCount(count: "{player.queue.count()}") } else if sub == "comments" { if commentTotal > 0 { tr.playerCommentsCount(count: "{commentTotal}") } else { tr.playerComments() } } else if !player.hasTrack() { tr.playerNotPlaying() } else if p.pluginId == stores.offlinePluginId() { tr.offlineSourceBadge() } else if p.remoteMode { tr.playerRemoteBadge() } else { tr.playerPlayingFrom(source: snap?.displayName() ?? p.pluginId) }) {
+              textAlign: .center; lines: 1; font: Font(style: .footnote, weight: .medium); color: secondary
+            }
+            if onStage {
+              PageDots(lyricsMode, fg)
+            }
+          }
+          components.IconControl("square.and.arrow.up", tr.trackShare()) {
+            innerBgSize: 40; bg: topBtnBg; fg: fg; glyphSize: 20; glyphOffsetX: -1.0; dim: !player.hasTrack()
+            on activate { if player.hasTrack() { shareTrack() } }
+          }
+        }
+      }
+    }
+    if sub == "queue" {
+      Column {
+        grow: 1; padding: [0, subPad]; transition: Transition(fade: true)
+        QueuePage { on removeItem(item, i) { emit removeItem(item, i) } }
+        CompactTransport()
+      }
+    } else if sub == "comments" {
+      Column {
+        grow: 1; padding: [0, subPad]; transition: Transition(fade: true)
+        CommentsPage { on totalChanged(n) { commentTotal = n } }
+        CompactTransport()
+      }
+    } else if compact {
+      Row {
+        grow: 1; align: .center; justify: .center; gap: 16; padding: [0, compactRowPad]
+        View {
+          grow: 1; basis: 0; minWidth: 180; height: max(realAvailH - 24.0, 160.0)
+          // Layer 0: Persistent Lyrics layer (active for touches immediately when lyricsMode
+          // flips true because the visual Cover below has zero touch listeners).
+          Column {
+            absolute: true; left: 0; right: 0; top: 0; bottom: 0
+            panAxis: .horizontal; on pan(g) { swipeCoverLyrics(g, false) }
+            hidden: !lyricsLayerVisible; a11yHidden: !lyricsMode
+            opacity: if lyricsMode { 1.0 } else { 0.0 }
+            if player.lyricsLoading {
+              Column { grow: 1; align: .center; justify: .center
+                mygo_core.MyGoLoadingIndicator { width: 48; height: 48; label: tr.playerLoading(); reduceMotion: env.reduceMotion; indicatorColor: pal.primary; containerColor: pal.surfaceContainer }
+              }
+            } else {
+              mygo_core.MyGoLyricsView {
+                grow: 1; linesJson: player.lyricsJson; positionMs: player.positionMs; playing: p.playing; canSeek: p.canSeek
+                reduceMotion: env.reduceMotion; trackKey: player.trackKey(); lyricsStyle: app.lyricsStyle; activeColor: pal.onSurface; inactiveColor: pal.onSurface
+                chipBgColor: pal.primaryContainer; chipFgColor: pal.onPrimaryContainer; backToCurrentLabel: tr.playerBackToCurrent(); emptyLabel: tr.emptyLyrics()
+                on seekTo(ms) { player.seekTo(ms) }
+                on tapEmpty { switchPage("cover", true) }
+              }
+            }
+          }
+          // Layer 1: Non-interactive decorative fading Cover Artwork (100% touch pass-through
+          // so fading Cover never steals touches from visible Lyrics at any duration scale).
+          Column {
+            absolute: true; left: 0; right: 0; top: 0; bottom: 0; align: .center; justify: .center
+            hidden: lyricsMode && !morphBusy; a11yHidden: true
+            opacity: if lyricsMode { 0.0 } else { 1.0 }
+            transform: Transform(scale: if lyricsMode { 0.94 } else { 1.0 })
+            components.Artwork(p.pluginId, player.currentArtworkUrl()) { resolvedPath: player.effectiveArtworkPath(); seedKey: player.trackKey(); monogram: p.title.slice(0, 1); size: coverSize; cornerRadius: 28; cornerMotionMs: if !env.reduceMotion && (morphBusy || animating()) { 340.0 } else { 0.0 }; showGlow: !lyricsMode; glowColor: pal.primary }
+          }
+          // Layer 2: Interactive Cover touch/pan surface (mounted strictly when !lyricsMode).
+          if !lyricsMode {
+            Column {
+              absolute: true; left: 0; right: 0; top: 0; bottom: 0; align: .center; justify: .center
+              panAxis: .vertical; on pan(g) { pan(g) }
+              View {
+                width: coverSize; height: coverSize
+                role: .button; label: tr.playerLyrics()
+                on press { switchPage("lyrics", true) }
+                panAxis: .horizontal; on pan(g) { swipeCoverLyrics(g, true) }
+              }
+            }
+          }
+        }
+        Scroll { grow: 1; basis: 0; maxWidth: 400; maxHeight: max(realAvailH - 12.0, 200.0)
+          CoverControls(true, lyricsMode, false, 0.0, 0.0, lyricsLayerVisible, morphBusy, true) {
+            on settings { openSettings() }
+            on toggleLike { emit toggleLike }
+            on showCover { switchPage("cover", true) }
+            on openComments { switchPage("comments") }
+            on addToPlaylist { playlistPickerOpen = true }
+            on openQueue { switchPage("queue") }
+          }
+        }
+      }
+    } else if usePortraitMorph {
+      Column {
+        grow: 1; align: .center
+        // Layer 0: Persistent full-height Lyrics layer (`effectiveStageH + 76`). Height reads
+        // un-animated `stageH` so layout corrections never opt Lyrics into `animateFrame`.
+        Column {
+          absolute: true; left: 0; right: 0; top: 0; height: effectiveStageH + shiftDelta; padding: [0, subPad]
+          panAxis: .horizontal; on pan(g) { swipeCoverLyrics(g, false) }
+          hidden: !lyricsLayerVisible; a11yHidden: !lyricsMode
+          opacity: if lyricsMode { 1.0 } else { 0.0 }
+          transform: Transform(y: if lyricsMode { 0.0 } else { 20.0 })
+          if player.lyricsLoading {
+            Column { grow: 1; align: .center; justify: .center
+              mygo_core.MyGoLoadingIndicator { width: 48; height: 48; label: tr.playerLoading(); reduceMotion: env.reduceMotion; indicatorColor: pal.primary; containerColor: pal.surfaceContainer }
+            }
+          } else {
+            mygo_core.MyGoLyricsView {
+              grow: 1; linesJson: player.lyricsJson; positionMs: player.positionMs; playing: p.playing; canSeek: p.canSeek
+              reduceMotion: env.reduceMotion; trackKey: player.trackKey(); lyricsStyle: app.lyricsStyle; activeColor: pal.onSurface; inactiveColor: pal.onSurface
+              chipBgColor: pal.primaryContainer; chipFgColor: pal.onPrimaryContainer; backToCurrentLabel: tr.playerBackToCurrent(); emptyLabel: tr.emptyLyrics()
+              on seekTo(ms) { player.seekTo(ms) }
+              on tapEmpty { switchPage("cover", true) }
+            }
+          }
+        }
+        // Layer 1: Static-layout Cover stage (`stageH` never depends on `lyricsMode`, zero
+        // feedback loop). Empty pass-through in Lyrics mode so touches go straight to Lyrics.
+        View {
+          grow: 1; width: availW
+          on layout(frame) {
+            if frame.height >= 0.0 {
+              if morphBusy && !env.reduceMotion {
+                // Only retarget `morphStageH` inside the animated flush so `Lyrics Layer`'s
+                // height (`stageH`) is never opted into `animateFrame`; `stageH` syncs in a
+                // separate non-animated flush once `morphBusy` clears.
+                if morphStageH < 0.0 || abs(frame.height - morphStageH) > 0.5 {
+                  animate(theme.stageSmooth) { morphStageH = frame.height }
+                }
+              } else {
+                if stageH < 0.0 || abs(frame.height - stageH) > 0.5 { stageH = frame.height }
+                if morphStageH < 0.0 || abs(frame.height - morphStageH) > 0.5 { morphStageH = frame.height }
+              }
+            }
+          }
+          if !lyricsMode {
+            Column {
+              absolute: true; left: 0; right: 0; top: 0; bottom: 0; align: .center; justify: .center
+              panAxis: .vertical; on pan(g) { pan(g) }
+              View {
+                width: coverHitSize; height: coverHitSize
+                role: .button; label: tr.playerLyrics()
+                on press { switchPage("lyrics", true) }
+                panAxis: .horizontal; on pan(g) { swipeCoverLyrics(g, true) }
+              }
+            }
+          }
+        }
+        // Layer 2: Controls wrapper (painted above Lyrics so persistent Cover Artwork glides
+        // over Lyrics). Constant `shiftDelta = 76dp` ensures live error banners never change
+        // the wrapper's VPA target mid-morph.
+        Column {
+          width: availW; align: .center
+          panAxis: .vertical; on pan(g) { pan(g) }
+          transform: Transform(y: if lyricsMode { shiftDelta } else { 0.0 })
+          CoverControls(false, lyricsMode, true, coverSize, effectiveMorphStageH, lyricsLayerVisible, morphBusy, true) {
+            width: availW; maxWidth: max(coverSize + 48.0, availW)
+            on settings { openSettings() }
+            on toggleLike { emit toggleLike }
+            on showCover { switchPage("cover", true) }
+            on openComments { switchPage("comments") }
+            on addToPlaylist { playlistPickerOpen = true }
+            on openQueue { switchPage("queue") }
+          }
+        }
+      }
+    } else {
+      // Cramped portrait fallback (usable stage < 80dp): keeps CoverControls mounted in one
+      // shared Scroll subtree with immediate ellipsis settlement (no morph delay).
+      Scroll {
+        grow: 1
+        Column { minHeight: availH - 68; align: .center
+          if lyricsMode {
+            Column {
+              width: availW; height: max(180.0, availH - 180.0); padding: [0, subPad]
+              panAxis: .horizontal; on pan(g) { swipeCoverLyrics(g, false) }
+              if player.lyricsLoading {
+                Column { grow: 1; align: .center; justify: .center
+                  mygo_core.MyGoLoadingIndicator { width: 48; height: 48; label: tr.playerLoading(); reduceMotion: env.reduceMotion; indicatorColor: pal.primary; containerColor: pal.surfaceContainer }
+                }
+              } else {
+                mygo_core.MyGoLyricsView {
+                  grow: 1; linesJson: player.lyricsJson; positionMs: player.positionMs; playing: p.playing; canSeek: p.canSeek
+                  reduceMotion: env.reduceMotion; trackKey: player.trackKey(); lyricsStyle: app.lyricsStyle; activeColor: pal.onSurface; inactiveColor: pal.onSurface
+                  chipBgColor: pal.primaryContainer; chipFgColor: pal.onPrimaryContainer; backToCurrentLabel: tr.playerBackToCurrent(); emptyLabel: tr.emptyLyrics()
+                  on seekTo(ms) { player.seekTo(ms) }
+                  on tapEmpty { switchPage("cover", true) }
+                }
+              }
+            }
+          } else {
+            View { grow: 1; minHeight: 8; maxHeight: 32 }
+            View {
+              role: .button; label: tr.playerLyrics()
+              on press { switchPage("lyrics", true) }
+              panAxis: .vertical; on pan(g) { pan(g) }
+              components.Artwork(p.pluginId, player.currentArtworkUrl()) { resolvedPath: player.effectiveArtworkPath(); seedKey: player.trackKey(); monogram: p.title.slice(0, 1); size: coverSize; cornerRadius: 28; showGlow: true; glowColor: pal.primary }
+            }
+            View { grow: 1; minHeight: 16; maxHeight: 32 }
+          }
+          CoverControls(false, lyricsMode, false, 0.0, 0.0, lyricsMode, false, false) {
+            grow: 1; width: availW; maxWidth: max(coverSize + 48.0, availW)
+            on settings { openSettings() }
+            on toggleLike { emit toggleLike }
+            on showCover { switchPage("cover", true) }
+            on openComments { switchPage("comments") }
+            on addToPlaylist { playlistPickerOpen = true }
+            on openQueue { switchPage("queue") }
+          }
+          View { grow: 1; maxHeight: 16 }
+        }
+      }
+    }
+    if compact && onStage {
+      Row {
+        absolute: true; left: 0; right: 0; top: 0; padding: [4, 16]; justify: .spaceBetween; align: .center
+        components.IconControl("chevron.down", tr.actionClose()) { innerBgSize: 40; bg: topBtnBg; fg: fg; glyphSize: 26; glyphOffsetY: 1.0; on activate { close() } }
+        components.IconControl("square.and.arrow.up", tr.trackShare()) { innerBgSize: 40; bg: topBtnBg; fg: fg; glyphSize: 20; glyphOffsetX: -1.0; dim: !player.hasTrack(); on activate { if player.hasTrack() { shareTrack() } } }
+      }
+    }
+    Sheet {
+      open: playlistPickerOpen; detents: [.fit]; grabber: true; on dismiss { playlistPickerOpen = false }
+      if playlistPickerOpen && !p.pluginId.isEmpty() && !p.trackId.isEmpty() {
+        components.AddToPlaylistSheet(p.pluginId, player.currentTrackModel()) { on close { playlistPickerOpen = false } }
+      }
+    }
+  }
+}

@@ -1,0 +1,256 @@
+import ../theme
+import ../models
+import ../stores
+import ../components
+import mygo_core
+
+fn deleteFileBody(name: string) -> string = tr.downloadsDeleteFileBody(name: name)
+
+fn formatBytes(bytes: int) -> string {
+  if bytes <= 0 { return "0 B" }
+  if bytes < 1024 { return "{bytes} B" }
+  let kib = bytes / 1024
+  if kib < 1024 { return "{kib} KB" }
+  let mbTenths = (bytes * 10) / (1024 * 1024)
+  return "{mbTenths / 10}.{mbTenths % 10} MB"
+}
+
+fn downloadQualityLabel(q: string) -> string = match q {
+  "lossless" => tr.playerQualityLossless()
+  "standard" => tr.playerQualityStandard()
+  _ => tr.playerQualityHigh()
+}
+
+fn downloadStatusLine(item: mygo_core.DownloadItem) -> string {
+  if item.status == "queued" { return tr.downloadsQueued() }
+  if item.status == "downloading" {
+    if item.totalBytes > 0 {
+      let pct = min(100, (item.bytesRead * 100) / max(item.totalBytes, 1))
+      return "{formatBytes(item.bytesRead)} / {formatBytes(item.totalBytes)} ({pct}%)"
+    }
+    if item.bytesRead > 0 { return "{tr.downloadsDownloading()} {formatBytes(item.bytesRead)}" }
+    return tr.downloadsDownloading()
+  }
+  if item.status == "completed" {
+    let target = if !item.savedPath.isEmpty() { item.savedPath } else { item.fileName }
+    return if target.isEmpty() { tr.downloadsCompleted() } else { "{tr.downloadsCompleted()} · {target}" }
+  }
+  if item.status == "cancelled" { return tr.downloadsCancelled() }
+  if !item.error.isEmpty() { return stores.formatError(item.errorCode, item.error) }
+  return tr.downloadsFailed()
+}
+
+component DownloadRow(item: mygo_core.DownloadItem, index: int, count: int) {
+  event play
+  event cancel
+  event retry
+  event deleteFile
+  event removeRecord
+  use app: stores.AppStore
+  use player: stores.PlayerStore
+  let t = app.themeTokens
+  let rowRef = Ref()
+  let rowPressed = rowRef.pressed
+  let surface = theme.hexColor(t.surfaceContainer, .secondaryBackground)
+  let onSurface = theme.hexColor(t.onSurface, .label)
+  let secondary = theme.hexColor(t.onSurfaceVariant, .secondaryLabel)
+  let primary = theme.hexColor(t.primary, .accent)
+  let errorColor = theme.hexColor(t.error, .label)
+  let active = item.status == "queued" || item.status == "downloading"
+  let completed = item.status == "completed"
+  let playingNow = completed && player.playback.pluginId == stores.offlinePluginId() && player.playback.trackId == item.id
+  let failed = item.status == "failed" || item.status == "cancelled"
+  let displayTitle = if !item.title.isEmpty() { item.title } else { item.trackId }
+  let sizeLabel = if completed && item.bytesRead > 0 { formatBytes(item.bytesRead) } else if completed && item.totalBytes > 0 { formatBytes(item.totalBytes) } else { "" }
+  let durationLabel = if completed && item.durationMs > 0 { models.formatDuration(item.durationMs) } else { "" }
+  let metaLine = [item.artist, downloadQualityLabel(item.quality), sizeLabel, durationLabel].filter(s => !s.isEmpty()).joined(separator: " · ")
+  let pct = if item.totalBytes > 0 { max(0.0, min(1.0, float(item.bytesRead) / float(max(item.totalBytes, 1)))) } else { 0.0 }
+  fn completedActions() -> [Action] = [
+    .button(title: tr.downloadsDeleteFile(), icon: "trash", role: .destructive, run: () => { emit deleteFile }),
+    .button(title: tr.downloadsRemoveRecord(), icon: "xmark", run: () => { emit removeRecord }),
+  ]
+  Column {
+    padding: [12, 16]; gap: 8; radius: theme.segmentedCorners(index, count); clip: true; background: surface
+    opacity: if completed && rowPressed { 0.76 } else { 1.0 }
+    Row {
+      align: .center; gap: 12
+      Row {
+        ref: rowRef
+        grow: 1; minWidth: 0; align: .center; gap: 12
+        on press { if completed { emit play } }
+        if completed {
+          View {
+            width: 44; height: 44; shrink: 0
+            components.Artwork("", "") { resolvedPath: item.artworkPath; size: 44; cornerRadius: 8; seedKey: item.id; monogram: displayTitle.slice(0, 1) }
+            if playingNow {
+              Row {
+                absolute: true; bottom: 0; right: 0; width: 18; height: 18; radius: 9; align: .center; justify: .center
+                background: primary
+                Symbol(if player.playback.playing { "waveform" } else { "pause.fill" }) { width: 10; height: 10; color: theme.hexColor(t.onPrimary, .label) }
+              }
+            }
+          }
+        }
+        Column {
+          grow: 1; minWidth: 0; gap: 3
+          Text(displayTitle) { style: theme.cardTitle; lines: 1; color: if playingNow { primary } else { onSurface } }
+          Text(metaLine) { font: .footnote; lines: 1; color: secondary }
+          Text(downloadStatusLine(item)) { font: .footnote; lines: 2; color: if item.status == "failed" { errorColor } else { secondary } }
+        }
+      }
+      if active {
+        components.CircleAction("xmark", tr.actionCancel()) {
+          on activate { emit cancel }
+        }
+      } else if completed {
+        Button("") { margin: [0, -8, 0, 0]; style: theme.iconButton; variant: .plain; label: tr.sourceMore(); icon: "ellipsis"; menu: completedActions() }
+      } else if failed {
+        Row {
+          gap: 4; align: .center
+          components.CircleAction("arrow.clockwise", tr.actionRetry()) {
+            emphasized: true; on activate { emit retry }
+          }
+          Button("") { margin: [0, -8, 0, 0]; style: theme.iconButton; variant: .plain; label: tr.downloadsRemoveRecord(); icon: "xmark"; on press { emit removeRecord } }
+        }
+      }
+    }
+    if active {
+      Row {
+        height: 4; radius: 2; clip: true; background: theme.hexColor(t.outlineVariant, .separator).opacity(0.32)
+        View { height: 4; grow: if item.totalBytes > 0 { pct } else { 0.25 }; background: primary }
+        View { grow: if item.totalBytes > 0 { 1.0 - pct } else { 0.75 } }
+      }
+    }
+  }
+}
+
+pub component DownloadsBody {
+  let env = environment()
+  let side = theme.contentSideInset(env.width - env.safeLeft - env.safeRight)
+  use app: stores.AppStore
+  use player: stores.PlayerStore
+  let savedMsg = tr.settingsDownloadDirSaved()
+  let resetMsg = tr.settingsDownloadDirReset()
+  let deleteFileTitle = tr.downloadsDeleteFileTitle()
+  let deleteFileAction = tr.downloadsDeleteFile()
+  let cancelAction = tr.actionCancel()
+  let deletedMsg = tr.downloadsFileDeleted()
+  let missingMsg = tr.downloadsFileAlreadyGone()
+  let removedMsg = tr.downloadsRecordRemoved()
+  let t = app.themeTokens
+  let surface = theme.hexColor(t.surfaceContainer, .secondaryBackground)
+  let onSurface = theme.hexColor(t.onSurface, .label)
+  let secondary = theme.hexColor(t.onSurfaceVariant, .secondaryLabel)
+  let primary = theme.hexColor(t.primary, .accent)
+  let hasFinished = app.downloads.any(d => d.status == "completed" || d.status == "failed" || d.status == "cancelled")
+
+  async fn chooseDir() {
+    let r = await app.pickDownloadDir()
+    if r.ok { snackbar(savedMsg) }
+    else if r.code != "cancelled" { snackbar(stores.formatError(r.code, r.message)) }
+  }
+
+  fn resetDir() {
+    let _ = app.resetDownloadDir()
+    snackbar(resetMsg)
+  }
+
+  async fn retryItem(item: mygo_core.DownloadItem) {
+    let qTrack = mygo_core.QueueTrack(
+      itemId: "",
+      pluginId: item.pluginId,
+      trackId: item.trackId,
+      title: item.title,
+      artist: item.artist,
+      album: item.album,
+      artworkUrl: "",
+      durationMs: item.durationMs,
+      remoteMode: false,
+      url: "",
+    )
+    let r = await app.downloadTrack(qTrack, item.quality)
+    if !r.ok && r.code != "cancelled" { snackbar(stores.formatError(r.code, r.message)) }
+  }
+
+  async fn playOffline(item: mygo_core.DownloadItem) {
+    let completed = app.completedDownloads()
+    let idx = completed.index(d => d.id == item.id) ?? 0
+    let r = await player.playOfflineDownloads(completed, idx, app.preferredQuality)
+    if !r.ok { snackbar(stores.formatError(r.code, r.message)) }
+  }
+
+  async fn performDeleteFile(id: string) {
+    let r = await app.deleteDownload(id, true)
+    if r.ok {
+      snackbar(if r.data == "deleted" { deletedMsg } else if r.data == "missing" { missingMsg } else { removedMsg })
+    } else {
+      snackbar(stores.formatError(r.code, r.message))
+    }
+  }
+
+  fn confirmDeleteFile(item: mygo_core.DownloadItem) {
+    let display = if !item.fileName.isEmpty() { item.fileName } else if !item.title.isEmpty() { item.title } else { item.trackId }
+    alert(deleteFileTitle, message: deleteFileBody(display), actions: [
+      .button(title: cancelAction, role: .cancel),
+      .button(title: deleteFileAction, role: .destructive, run: () => { await performDeleteFile(item.id) }),
+    ])
+  }
+
+  async fn removeRecord(item: mygo_core.DownloadItem) {
+    let r = await app.deleteDownload(item.id, false)
+    if r.ok { snackbar(removedMsg) }
+    else { snackbar(stores.formatError(r.code, r.message)) }
+  }
+
+  Scroll {
+    grow: 1
+    Column {
+      padding: [16, side]; gap: 12
+      Column {
+        style: theme.card; background: surface
+        Row {
+          gap: 10; align: .center
+          Symbol("folder") { width: 20; height: 20; color: primary }
+          Column {
+            grow: 1; minWidth: 0; gap: 2
+            Text(tr.settingsDownloadDir()) { font: .footnote; color: secondary }
+            Text(app.downloadDirLabel) { font: Font(style: .subheadline, weight: .semibold); lines: 2; color: onSurface }
+          }
+        }
+        Row {
+          gap: 8; wrap: true
+          Button(tr.settingsDownloadChoose()) { icon: "folder"; variant: .tinted; minHeight: 44; on press { await chooseDir() } }
+          if app.downloadDirCustom {
+            Button(tr.settingsDownloadReset()) { icon: "arrow.clockwise"; variant: .plain; minHeight: 44; on press { resetDir() } }
+          }
+        }
+      }
+      if hasFinished {
+        Row {
+          justify: .end
+          Button(tr.downloadsClearFinished()) { icon: "trash"; variant: .plain; minHeight: 44; on press { app.clearFinishedDownloads() } }
+        }
+      }
+      if app.downloads.isEmpty() {
+        Column {
+          padding: [48, 24]; align: .center; justify: .center; gap: 8
+          Symbol("square.and.arrow.down") { width: 32; height: 32; color: secondary }
+          Text(tr.downloadsEmpty()) { color: secondary }
+        }
+      } else {
+        Column {
+          gap: 2
+          for (i, item) in app.downloads.enumerated() key item.id {
+            DownloadRow(item, i, app.downloads.count()) {
+              on play { await playOffline(item) }
+              on cancel { app.cancelDownload(item.id) }
+              on retry { await retryItem(item) }
+              on deleteFile { confirmDeleteFile(item) }
+              on removeRecord { await removeRecord(item) }
+            }
+          }
+        }
+      }
+    }
+  }
+}

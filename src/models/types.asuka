@@ -1,0 +1,401 @@
+import std/json
+
+/// Artist metadata returned by a MyGoMusic source plugin.
+pub struct Artist {
+  id: string = ""
+  name: string = ""
+  imageUrl: string = ""
+  following: bool = false
+}
+
+/// Album metadata returned by a MyGoMusic source plugin.
+pub struct Album {
+  id: string = ""
+  name: string = ""
+  imageUrl: string = ""
+  artists: [Artist] = []
+  released: string = ""
+  saved: bool = false
+
+  pub fn artistNames() -> string = artists.map(a => a.name).filter(n => !n.isEmpty()).joined(separator: ", ")
+}
+
+/// Song or podcast episode metadata returned by a MyGoMusic source plugin.
+pub struct Track {
+  id: string = ""
+  source: string = ""
+  name: string = ""
+  artists: [Artist] = []
+  album: Album? = none
+  duration: int = 0
+  url: string = ""
+  unavailable: bool = false
+  showId: string = ""
+  description: string = ""
+  published: string = ""
+
+  pub fn artistNames() -> string = artists.map(a => a.name).filter(n => !n.isEmpty()).joined(separator: ", ")
+
+  pub fn albumName() -> string = album?.name ?? ""
+
+  pub fn coverUrl() -> string = album?.imageUrl ?? ""
+}
+
+/// User-owned, saved, or browsed playlist.
+pub struct Playlist {
+  id: string = ""
+  name: string = ""
+  imageUrl: string = ""
+  description: string = ""
+  owner: string = ""
+  trackCount: int = 0
+  mine: bool = false
+  saved: bool = false
+  fixed: bool = false
+  tracks: [Track] = []
+}
+
+/// Album detail response from album(id).
+pub struct AlbumPage {
+  album: Album? = none
+  tracks: [Track] = []
+
+  pub fn info() -> Album = album ?? Album()
+}
+
+/// Artist detail response from artist(id).
+pub struct ArtistPage {
+  artist: Artist? = none
+  tracks: [Track] = []
+  albums: [Album] = []
+
+  pub fn info() -> Artist = artist ?? Artist()
+}
+
+/// Signed-in account profile returned by account() or signIn().
+pub struct Account {
+  id: string = ""
+  name: string = ""
+  imageUrl: string = ""
+  page: string = ""
+}
+
+/// Podcast show metadata.
+pub struct Show {
+  id: string = ""
+  name: string = ""
+  imageUrl: string = ""
+  description: string = ""
+  publisher: string = ""
+  publisherPage: string = ""
+  episodeCount: int = 0
+  subscribed: bool = false
+}
+
+/// Podcast show detail page from show(id, offset).
+pub struct ShowPage {
+  show: Show? = none
+  episodes: [Track] = []
+  more: bool = false
+
+  pub fn info() -> Show = show ?? Show()
+}
+
+/// Endless radio station entry.
+pub struct Station {
+  id: string = ""
+  name: string = ""
+  description: string = ""
+  imageUrl: string = ""
+}
+
+/// Paged search results from search(query, kind, offset).
+pub struct SearchResult {
+  tracks: [Track] = []
+  albums: [Album] = []
+  artists: [Artist] = []
+  playlists: [Playlist] = []
+  shows: [Show] = []
+  more: bool = false
+}
+
+/// Paged track list from liked(offset).
+pub struct TrackPage {
+  tracks: [Track] = []
+  more: bool = false
+}
+
+/// Paged saved albums list from savedAlbums(offset).
+pub struct AlbumList {
+  albums: [Album] = []
+  more: bool = false
+}
+
+/// Link inside a browse section opening another Browse page.
+pub struct Link {
+  title: string = ""
+  subtitle: string = ""
+  imageUrl: string = ""
+  page: string = ""
+}
+
+/// A section inside home() or browse(page).
+pub struct Section {
+  title: string = ""
+  tracks: [Track] = []
+  albums: [Album] = []
+  artists: [Artist] = []
+  playlists: [Playlist] = []
+  shows: [Show] = []
+  stations: [Station] = []
+  links: [Link] = []
+  morePage: string = ""
+  empty: string = ""
+  pageTitle: string = ""
+  subtitle: string = ""
+}
+
+/// Dynamic source page returned by home() or browse(page).
+pub struct Browse {
+  title: string = ""
+  subtitle: string = ""
+  imageUrl: string = ""
+  description: string = ""
+  sections: [Section] = []
+}
+
+/// Sidebar / tab navigation item declared by a plugin manifest.
+pub struct NavItem {
+  title: string = ""
+  page: string = ""
+  builtin: string = ""
+  icon: string = ""
+}
+
+/// Option for a manifest setting of type "select".
+pub struct SettingOption {
+  value: string = ""
+  label: string = ""
+}
+
+/// Configurable setting declared in a plugin manifest.
+pub struct Setting {
+  key: string = ""
+  label: string = ""
+  help: string = ""
+  link: string = ""
+  type: string = "text"
+  options: [SettingOption] = []
+}
+
+/// Plugin Info block from music.Info.
+pub struct PluginInfo {
+  id: string = ""
+  name: string = ""
+  version: string = ""
+  playback: string = "stream"
+  settings: [Setting] = []
+  navigation: [NavItem] = []
+}
+
+/// Plugin permissions block from plugin.Permissions.
+pub struct Permissions {
+  network: [string] = []
+  process: [string] = []
+}
+
+/// GitHub origin metadata recorded for a plugin.
+pub struct Origin {
+  repo: string = ""
+  version: string = ""
+}
+
+/// Loaded plugin snapshot emitted by discover(), listPlugins(), and watchPluginReloads().
+pub struct PluginSnapshot {
+  id: string = ""
+  info: PluginInfo? = none
+  exports: [string] = []
+  permissions: Permissions? = none
+  granted: bool = false
+  origin: Origin? = none
+  icon: string = ""
+  dir: string = ""
+  pendingSwap: bool = false
+  dataReset: bool = false
+
+  pub fn meta() -> PluginInfo = info ?? PluginInfo(id: id, name: id)
+
+  pub fn perms() -> Permissions = permissions ?? Permissions()
+
+  pub fn displayName() -> string {
+    let n = meta().name
+    return if !n.isEmpty() { n } else { id }
+  }
+
+  pub fn can(method: string) -> bool = exports.contains(method)
+
+  pub fn isRemote() -> bool = meta().playback == "remote"
+
+  pub fn hasProcessPermission() -> bool = !perms().process.isEmpty()
+}
+
+/// Staged pending plugin awaiting user confirmation.
+pub struct PendingSnapshot {
+  pendingId: string = ""
+  id: string = ""
+  name: string = ""
+  version: string = ""
+  repo: string = ""
+  path: string = ""
+  permissions: Permissions? = none
+  asksForMore: bool = false
+  originConflict: bool = false
+  localUpdate: bool = false
+  alreadyInstalledOther: bool = false
+  previousRepo: string = ""
+
+  pub fn perms() -> Permissions = permissions ?? Permissions()
+
+  pub fn displayName() -> string = if !name.isEmpty() { name } else { id }
+}
+
+/// Upstream update status from checkUpdate(pluginId).
+pub struct UpdateCheckResult {
+  pluginId: string = ""
+  repo: string = ""
+  installedVersion: string = ""
+  latestVersion: string = ""
+  hasUpdate: bool = false
+}
+
+/// A GitHub community plugin listing.
+pub struct CommunityListing {
+  repo: string = ""
+  name: string = ""
+  owner: string = ""
+  avatar: string = ""
+  description: string = ""
+  url: string = ""
+  stars: int = 0
+}
+
+/// Page of GitHub community plugin listings.
+pub struct CommunityPage {
+  listings: [CommunityListing] = []
+  more: bool = false
+}
+
+/// Decodes Go's plugin.CommunityPage wire JSON (PascalCase fields, also accepting camelCase).
+pub fn parseCommunityPage(raw: string) -> CommunityPage {
+  let root = try json.parse(raw) catch { return CommunityPage() }
+  let more = root.get("More")?.asBool() ?? root.get("more")?.asBool() ?? false
+  let arr = root.get("Listings")?.asArray() ?? root.get("listings")?.asArray() ?? []
+  var items: [CommunityListing] = []
+  for v in arr {
+    let repo = v.get("Repo")?.asString() ?? v.get("repo")?.asString() ?? ""
+    if repo.isEmpty() { continue }
+    let name = v.get("Name")?.asString() ?? v.get("name")?.asString() ?? repo
+    let owner = v.get("Owner")?.asString() ?? v.get("owner")?.asString() ?? ""
+    let avatar = v.get("Avatar")?.asString() ?? v.get("avatar")?.asString() ?? ""
+    let desc = v.get("Description")?.asString() ?? v.get("description")?.asString() ?? ""
+    let url = v.get("URL")?.asString() ?? v.get("url")?.asString() ?? ""
+    let stars = v.get("Stars")?.asInt() ?? v.get("stars")?.asInt() ?? 0
+    items.push(CommunityListing(
+      repo: repo,
+      name: name,
+      owner: owner,
+      avatar: avatar,
+      description: desc,
+      url: url,
+      stars: stars,
+    ))
+  }
+  return CommunityPage(listings: items, more: more)
+}
+
+/// Word-level timed lyric segment.
+pub struct LyricWord {
+  start: int = 0
+  end: int = 0
+  text: string = ""
+}
+
+/// Structured timed lyric line from music.LyricLine.
+pub struct LyricLine {
+  start: int = 0
+  end: int = 0
+  text: string = ""
+  translation: string = ""
+  words: [LyricWord] = []
+}
+
+/// Lyrics payload returned by lyrics(id).
+pub struct Lyrics {
+  lrc: string = ""
+  translation: string = ""
+  lines: [LyricLine] = []
+}
+
+/// Listener comment returned by comments(trackId, offset) or postComment(trackId, text).
+pub struct Comment {
+  id: string = ""
+  author: string = ""
+  avatarUrl: string = ""
+  text: string = ""
+  time: int = 0
+  likes: int = 0
+  liked: bool = false
+}
+
+/// Paginated track comments from comments(trackId, offset).
+pub struct CommentPage {
+  comments: [Comment] = []
+  total: int = 0
+  more: bool = false
+}
+
+/// In-language typed error enum parsed from CallResult.code + CallResult.message.
+pub enum PluginError {
+  signIn(message: string)
+  setup(message: string)
+  unavailable(message: string)
+  unsupported(message: string)
+  needsNewerApp(message: string)
+  originConflict(message: string)
+  alreadyInstalled(message: string)
+  notFound(message: string)
+  noRepo(message: string)
+  busy(message: string)
+  cancelled
+  internalError(message: string)
+}
+
+/// Maps wire error code + sanitized detail message into PluginError.
+pub fn parseError(code: string, message: string) -> PluginError = match code {
+  "signIn" => .signIn(message: message)
+  "setup" => .setup(message: message)
+  "unavailable" => .unavailable(message: message)
+  "unsupported" => .unsupported(message: message)
+  "needsNewerApp" => .needsNewerApp(message: message)
+  "originConflict" => .originConflict(message: message)
+  "alreadyInstalled" => .alreadyInstalled(message: message)
+  "notFound" => .notFound(message: message)
+  "noRepo" => .noRepo(message: message)
+  "busy" => .busy(message: message)
+  "cancelled" => .cancelled
+  _ => .internalError(message: message)
+}
+
+/// Navigation target for the unified detail screen.
+pub enum DetailTarget {
+  album(pluginId: string, id: string, title: string)
+  artist(pluginId: string, id: string, title: string)
+  playlist(pluginId: string, id: string, title: string)
+  show(pluginId: string, id: string, title: string)
+  browse(pluginId: string, page: string, title: string)
+  liked(pluginId: string, title: string)
+  savedAlbums(pluginId: string, title: string)
+  recent(pluginId: string, title: string)
+  stations(pluginId: string, title: string)
+  shows(pluginId: string, title: string)
+}

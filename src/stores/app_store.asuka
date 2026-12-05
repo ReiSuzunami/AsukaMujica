@@ -1,0 +1,467 @@
+import ../theme
+import mygo_core
+import platform/appearance
+import platform/locale
+import platform/storage
+import std/i18n
+import std/json
+import ../models
+
+/// Normalizes persisted appearance mode strings into "system", "light", or "dark".
+pub fn normalizeThemeMode(raw: string) -> string = match raw {
+  "light" => "light"
+  "dark" => "dark"
+  _ => "system"
+}
+
+/// Application-wide store owning Go bridge lifecycle, installed sources,
+/// sign-in sessions, marketplace staging/installs, settings, and artwork cache.
+pub store AppStore {
+  pub state themeDark = false
+  pub state themeTokens = theme.systemTokens(false)
+  pub state activeTabIndex = 0
+  pub state pushedTabDepth: [int] = [0, 0, 0]
+  pub fn pushTabScreen(tab: int) {
+    if tab >= 0 && tab < pushedTabDepth.count() {
+      var next = pushedTabDepth
+      next[tab] = next[tab] + 1
+      pushedTabDepth = next
+    }
+  }
+  pub fn popTabScreen(tab: int) {
+    if tab >= 0 && tab < pushedTabDepth.count() {
+      var next = pushedTabDepth
+      next[tab] = max(0, next[tab] - 1)
+      pushedTabDepth = next
+    }
+  }
+  pub fn isAtTabRoot(tab: int) -> bool = (pushedTabDepth.get(tab) ?? 0) == 0
+  pub state addSourceOpen = false
+  pub state utilityPages: [string] = []
+  pub state utilityPushing = false
+  fn openUtility(page: string) {
+    animate(theme.effectsDefault) {
+      if let i = utilityPages.index(p => p == page) {
+        utilityPushing = false
+        utilityPages = utilityPages.prefix(i + 1)
+      } else {
+        utilityPushing = !utilityPages.isEmpty()
+        utilityPages.push(page)
+      }
+    }
+  }
+  pub fn openSettings() { openUtility("settings") }
+  pub fn openSources() { openUtility("sources") }
+  pub fn openDownloads() { openUtility("downloads") }
+  pub fn openPluginSettings(id: string) { if !id.isEmpty() { openUtility("plugin:{id}") } }
+  pub fn requestPluginSettings(pluginId: string) { openPluginSettings(pluginId) }
+  pub fn popUtility() { if !utilityPages.isEmpty() { animate(theme.effectsDefault) { utilityPushing = false; let _ = utilityPages.pop() } } }
+  pub fn closeUtility() { if !utilityPages.isEmpty() { animate(theme.effectsDefault) { utilityPushing = false; utilityPages = [] } } }
+  pub fn refreshThemeTokens(dark: bool) { themeDark = dark; themeTokens = theme.systemTokens(dark) }
+  pub fn haptic(kind: string) { bridgeHaptic(kind) }
+
+  /// Returns Android's active animator duration scale (0.0 when system animations are disabled).
+  pub fn animatorDurationScale() -> float = bridgeAnimatorDurationScale()
+  pub state initialized = false
+  pub state initStatus = ""
+  pub state initError = ""
+  pub state isolatedWebSignIn = true
+  pub state plugins: [models.PluginSnapshot] = []
+  pub state selectedPluginId = ""
+  pub state accounts: [string: models.Account] = [:]
+  pub state signInSessions: [string: mygo_core.SignInSessionState] = [:]
+  pub state signInSheetPluginId = ""
+  pub state lastSucceededPluginId = ""
+  pub state signInSuccessTick = 0
+  state lastMutatedAttemptId = ""
+  pub state pendingInstall: models.PendingSnapshot? = none
+  pub state pendingBusy = false
+  pub state pendingError = ""
+  pub state pendingErrorCode = ""
+  pub state updateChecks: [string: models.UpdateCheckResult] = [:]
+  let savedLanguage = storage.Value("appLanguage", "")
+  let savedThemeMode = storage.Value("themeMode", "system")
+  let savedQuality = storage.Value("preferredQuality", "high")
+  let savedLyricsStyle = storage.Value("lyricsStyle", "spotify")
+  pub state lastDeepLink = ""
+  pub state appLanguage = savedLanguage.value
+  pub state themeMode = normalizeThemeMode(savedThemeMode.value)
+  pub state preferredQuality = savedQuality.value
+  pub state lyricsStyle = savedLyricsStyle.value
+  pub state downloadDirLabel = "Music/AsukaMujica"
+  pub state downloadDirCustom = false
+  pub state downloads: [mygo_core.DownloadItem] = []
+  pub state contentGeneration = 0
+  state enqueuedDownloadIds: [string] = []
+
+  /// Currently selected plugin snapshot (or first installed plugin if selection empty).
+  pub fn activePlugin() -> models.PluginSnapshot? {
+    if let found = plugins.find(p => p.id == selectedPluginId) { return found }
+    return plugins.first()
+  }
+
+  /// Looks up a loaded plugin snapshot by ID.
+  pub fn pluginById(pluginId: string) -> models.PluginSnapshot? = plugins.find(p => p.id == pluginId)
+
+  /// Latest native-owned sign-in state for pluginId.
+  pub fn signInState(pluginId: string) -> mygo_core.SignInSessionState =
+    signInSessions[pluginId] ?? idleSignInState(pluginId)
+
+  /// Returns cached Account for pluginId, if signed in.
+  pub fn accountFor(pluginId: string) -> models.Account? = accounts[pluginId]
+
+  /// Initializes the Go bridge, probes MULTI_PROFILE support, and discovers plugins.
+  pub async fn bootstrap() {
+    do {
+      let host = try mygo_core.MyGoHost()
+      let res = try await host.init("0.1.25", effectiveBridgeLanguage(), 0)
+      if !res.ok {
+        initError = formatError(res.code, res.message)
+        initStatus = initError
+        return
+      }
+      initialized = true; initError = ""; initStatus = "OK"
+      isolatedWebSignIn = try host.supportsIsolatedWebSignIn()
+      refreshDownloadDir()
+      await refreshPlugins()
+      if let active = activePlugin() { await refreshAccount(active.id) }
+    } catch e { initError = e.message; initStatus = e.message }
+  }
+
+  /// Refreshes the configured native download directory label & custom flag.
+  pub fn refreshDownloadDir() {
+    do {
+      let dl = try mygo_core.MyGoDownload()
+      let label = try dl.downloadDirLabel()
+      if !label.isEmpty() { downloadDirLabel = label }
+      downloadDirCustom = try dl.isCustomDownloadDir()
+      downloads = try dl.listDownloads()
+    } catch _ {}
+  }
+
+  /// Opens the Android folder picker (SAF) to choose a custom download directory.
+  pub async fn pickDownloadDir() -> mygo_core.CallResult {
+    let r = await bridgePickDownloadDir()
+    if r.ok {
+      if !r.data.isEmpty() { downloadDirLabel = r.data }
+      downloadDirCustom = true
+    }
+    return r
+  }
+
+  /// Resets the download location back to the default Music/AsukaMujica directory.
+  pub fn resetDownloadDir() -> string {
+    downloadDirLabel = bridgeResetDownloadDir()
+    downloadDirCustom = false
+    return downloadDirLabel
+  }
+
+  /// Enqueues a track download via the plugin's stream() method in preferred quality.
+  pub async fn downloadTrack(track: mygo_core.QueueTrack, quality: string = "") -> mygo_core.CallResult {
+    let q = if !quality.isEmpty() { quality } else { preferredQuality }
+    let existing = downloadForTrack(track.pluginId, track.trackId)
+    let activeId = if existing != none && (existing?.status == "queued" || existing?.status == "downloading") { existing?.id ?? "" } else { "" }
+    let res = await bridgeEnqueueDownload(track, q)
+    if res.ok && !res.data.isEmpty() && res.data != activeId && !enqueuedDownloadIds.contains(res.data) {
+      if enqueuedDownloadIds.count() >= 32 { let _ = enqueuedDownloadIds.popFirst() }
+      enqueuedDownloadIds.push(res.data)
+      haptic("tick")
+    }
+    return res
+  }
+
+  pub fn cancelDownload(downloadId: string) { bridgeCancelDownload(downloadId) }
+  pub async fn deleteDownload(downloadId: string, deleteFile: bool) -> mygo_core.CallResult = await bridgeDeleteDownload(downloadId, deleteFile)
+  pub fn clearFinishedDownloads() { bridgeClearFinishedDownloads() }
+  pub fn downloadForTrack(pluginId: string, trackId: string) -> mygo_core.DownloadItem? =
+    downloads.find(d => d.pluginId == pluginId && d.trackId == trackId)
+  pub fn completedDownloads() -> [mygo_core.DownloadItem] = downloads.filter(d => d.status == "completed")
+  pub async fn offlineLyrics(downloadId: string) -> string = await bridgeOfflineLyrics(downloadId)
+  pub fn activeDownloadCount() -> int = downloads.filter(d => d.status == "queued" || d.status == "downloading").count()
+
+  /// Subscribes to native download progress and state updates for the lifetime of the app.
+  pub async fn watchDownloadsLoop() {
+    do { let dl = try mygo_core.MyGoDownload(); try await dl.watchDownloads(items => { downloads = items }) } catch _ {}
+  }
+
+  /// Subscribes to native-owned sign-in state transitions for the lifetime of the app.
+  pub async fn watchSignInLoop() {
+    do {
+      let host = try mygo_core.MyGoHost()
+      try await host.watchSignInSessions(st => {
+        let isLateInvalidation = st.status == "idle" && st.storageMutated && !st.attemptId.isEmpty()
+        if !isLateInvalidation { signInSessions[st.pluginId] = st }
+        if st.status == "succeeded" {
+          if !st.accountJson.isEmpty() {
+            if let acc = try? json.decode<models.Account>(st.accountJson) { accounts[st.pluginId] = acc }
+          }
+          lastSucceededPluginId = st.pluginId; signInSuccessTick += 1; contentGeneration += 1
+        } else if st.storageMutated && (st.status == "failed" || st.status == "cancelled" || isLateInvalidation) && st.attemptId != lastMutatedAttemptId {
+          lastMutatedAttemptId = st.attemptId; contentGeneration += 1
+        }
+      })
+    } catch _ {}
+  }
+
+  /// Subscribes to deferred hot-swap reload notifications from Go/Kotlin.
+  pub async fn watchReloadsLoop() {
+    do {
+      let host = try mygo_core.MyGoHost()
+      try await host.watchPluginReloads(snapJson => {
+        if let snap = try? json.decode<models.PluginSnapshot>(snapJson) { upsertPlugin(snap); contentGeneration += 1 }
+      })
+    } catch _ {}
+  }
+
+  fn effectiveBridgeLanguage() -> string {
+    if !appLanguage.isEmpty() { return appLanguage }
+    return if i18n.locale().hasPrefix("zh", ignoreCase: true) { "zh-CN" } else { "en" }
+  }
+
+  fn upsertPlugin(snap: models.PluginSnapshot) {
+    if let idx = plugins.index(p => p.id == snap.id) { plugins[idx] = snap } else { plugins.push(snap) }
+    if selectedPluginId.isEmpty() { selectedPluginId = snap.id }
+  }
+
+  /// Discovers all installed plugins from disk without starting their JS VMs.
+  pub async fn refreshPlugins() {
+    do {
+      let host = try mygo_core.MyGoHost()
+      let res = try await host.discover()
+      if !res.ok { initError = formatError(res.code, res.message); return }
+      let decoded: [models.PluginSnapshot] = try json.decode(res.data)
+      plugins = decoded
+      if plugins.isEmpty() { selectedPluginId = "" }
+      else if plugins.find(p => p.id == selectedPluginId).isNone() { selectedPluginId = plugins[0].id }
+      contentGeneration += 1
+    } catch e { initError = e.message }
+  }
+
+  /// Switches the active music source and refreshes its account state.
+  pub async fn selectPlugin(pluginId: string) {
+    if selectedPluginId == pluginId { return }
+    selectedPluginId = pluginId; contentGeneration += 1
+    await refreshAccount(pluginId)
+  }
+
+  /// Queries account() on pluginId if supported; clears cached account when signed out.
+  pub async fn refreshAccount(pluginId: string) {
+    let snap = pluginById(pluginId)
+    if snap.isNone() || !snap!.can("account") { return }
+    let res = await callPlugin(pluginId, "account", "\{\}")
+    if !res.ok { if res.code == "signIn" { accounts.remove(pluginId) }; return }
+    if res.data.isEmpty() || res.data == "null" { accounts.remove(pluginId); return }
+    if let acc = try? json.decode<models.Account>(res.data) {
+      if !acc.id.isEmpty() || !acc.name.isEmpty() { accounts[pluginId] = acc } else { accounts.remove(pluginId) }
+    }
+  }
+
+  pub async fn callPlugin(pluginId: string, method: string, paramsJson: string = "\{\}") -> mygo_core.CallResult =
+    await bridgeCallPlugin(pluginId, method, paramsJson)
+
+  /// Opens the Sign-In sheet for pluginId and starts a single-flight native sign-in attempt.
+  pub async fn startSignIn(pluginId: string) -> mygo_core.CallResult {
+    let prev = signInState(pluginId)
+    if isTerminalSignInStatus(prev.status) { signInSessions[pluginId] = idleSignInState(pluginId) }
+    do {
+      let host = try mygo_core.MyGoHost()
+      let cur = try host.currentSignInState(pluginId)
+      if cur.status == "running" || cur.status == "prompting" {
+        signInSessions[pluginId] = cur; signInSheetPluginId = pluginId
+        return mygo_core.CallResult(ok: true, code: "", message: "", data: cur.attemptId)
+      }
+      if isTerminalSignInStatus(cur.status) {
+        try host.clearSignInState(pluginId)
+        signInSessions[pluginId] = idleSignInState(pluginId)
+      } else {
+        signInSessions[pluginId] = cur
+      }
+      signInSheetPluginId = pluginId
+      let res = try await host.startSignIn(pluginId)
+      if !res.ok && res.code != "busy" { signInSessions[pluginId] = try host.currentSignInState(pluginId) }
+      return res
+    } catch e { signInSheetPluginId = pluginId; return failResult("internalError", e.message) }
+  }
+
+  pub async fn cancelSignIn(pluginId: string) { await bridgeCancelSignIn(pluginId, signInState(pluginId).attemptId) }
+  pub fn resumeWebSignIn(pluginId: string) -> bool = bridgeResumeWebSignIn(pluginId)
+
+  /// Closes the Sign-In sheet and clears terminal state so it does not replay.
+  pub fn dismissSignInSheet() {
+    let pid = signInSheetPluginId
+    signInSheetPluginId = ""
+    if pid.isEmpty() { return }
+    if isTerminalSignInStatus(signInState(pid).status) && bridgeClearSignInState(pid) {
+      signInSessions[pid] = idleSignInState(pid)
+    }
+  }
+
+  /// Signs out of pluginId, clears cached account, and bumps UI content generation.
+  pub async fn signOut(pluginId: string) -> mygo_core.CallResult {
+    let res = await callPlugin(pluginId, "signOut", "\{\}")
+    accounts.remove(pluginId); contentGeneration += 1
+    return res
+  }
+
+  pub async fn exportQrPng(qrText: string) -> mygo_core.CallResult = await bridgeExportQrPng(qrText)
+  pub fn getSetting(pluginId: string, key: string) -> string = bridgeGetSetting(pluginId, key)
+
+  /// Persists a plugin setting and invalidates cached artwork for that plugin.
+  pub async fn setSetting(pluginId: string, key: string, value: string) -> mygo_core.CallResult {
+    do {
+      let host = try mygo_core.MyGoHost()
+      let before = try host.getSetting(pluginId, key)
+      let res = try await host.setSetting(pluginId, key, value)
+      if res.ok || (try host.getSetting(pluginId, key)) != before { contentGeneration += 1 }
+      return res
+    } catch e { return failResult("internalError", e.message) }
+  }
+
+  /// Grants or revokes host.spawn process permission for pluginId.
+  pub async fn grantProcess(pluginId: string, granted: bool) -> mygo_core.CallResult {
+    let res = await bridgeGrantProcess(pluginId, granted)
+    if res.ok { await refreshPlugins() }
+    return res
+  }
+
+  pub fn setPreferredQuality(quality: string) { preferredQuality = quality; savedQuality.value = quality }
+  pub fn setLyricsStyle(style: string) { let next = if style == "apple" { "apple" } else { "spotify" }; lyricsStyle = next; savedLyricsStyle.value = next }
+
+  /// Applies the persisted light/dark/system color scheme override to the host platform.
+  pub fn applyThemeMode() {
+    let scheme: ColorScheme = match themeMode {
+      "light" => .light
+      "dark" => .dark
+      _ => .system
+    }
+    appearance.setColorScheme(scheme)
+  }
+
+  /// Updates the app color scheme live and persists it across launches.
+  pub fn setThemeMode(mode: string) {
+    let next = normalizeThemeMode(mode)
+    themeMode = next
+    savedThemeMode.value = next
+    applyThemeMode()
+  }
+
+  /// Updates app UI locale and Go plugin engine language live, persisting the choice.
+  pub fn setAppLanguage(tag: string) {
+    appLanguage = tag; savedLanguage.value = tag
+    do { locale.set(tag) } catch _ {}
+    bridgeSetLanguage(effectiveBridgeLanguage())
+    contentGeneration += 1
+  }
+
+  pub async fn resolveArtwork(pluginId: string, url: string, sizePx: int = 300) -> string =
+    await bridgeResolveArtwork(pluginId, url, sizePx)
+
+  // ---- Marketplace & deep links -------------------------------------------
+
+  /// Handles incoming mygo-music:// deep links (ignoring native auth-complete).
+  pub async fn handleDeepLink(url: string) -> mygo_core.CallResult {
+    if models.isAuthCompleteLink(url) { return mygo_core.CallResult(ok: true, code: "", message: "", data: "") }
+    lastDeepLink = url
+    let repo = models.repoFromLink(url)
+    if !repo.isEmpty() { return await fetchRepo(repo) }
+    return mygo_core.CallResult(ok: true, code: "", message: "", data: "")
+  }
+
+  pub async fn searchCommunity(query: string, page: int = 1) -> mygo_core.CallResult = await bridgeSearchCommunity(query, page)
+
+  async fn stagePending(ignoreCancelled: bool, run: async fn(mygo_core.MyGoMarket) -> mygo_core.CallResult) -> mygo_core.CallResult {
+    if pendingInstall.isSome() { discardPending() }
+    pendingBusy = true; pendingError = ""; pendingErrorCode = ""
+    do {
+      let market = try mygo_core.MyGoMarket()
+      let res = await run(market)
+      pendingBusy = false
+      if !res.ok {
+        if !ignoreCancelled || res.code != "cancelled" {
+          pendingErrorCode = res.code; pendingError = formatError(res.code, res.message)
+        }
+        return res
+      }
+      let snap: models.PendingSnapshot = try json.decode(res.data)
+      pendingInstall = snap
+      return res
+    } catch e {
+      pendingBusy = false; pendingErrorCode = "internalError"; pendingError = e.message
+      return failResult("internalError", e.message)
+    }
+  }
+
+  /// Fetches and stages a GitHub repository for explicit user confirmation.
+  pub async fn fetchRepo(rawRepo: string) -> mygo_core.CallResult {
+    let repo = models.normalizeRepoInput(rawRepo)
+    if repo.isEmpty() { return failResult("noRepo", "") }
+    return await stagePending(false, async (market) => {
+      do { return try await market.fetchRepo(repo) } catch e { return failResult("internalError", e.message) }
+    })
+  }
+
+  /// Launches Android SAF picker to select and stage a local plugin .zip archive.
+  pub async fn pickLocalPlugin() -> mygo_core.CallResult =
+    await stagePending(true, async (market) => {
+      do { return try await market.pickLocalPlugin() } catch e { return failResult("internalError", e.message) }
+    })
+
+  /// Confirms installation of the staged pending plugin.
+  /// dataMode: 0 = default (fail on conflict), 1 = cleanReset (explicit wipe), 2 = keepLocal.
+  pub async fn confirmInstall(dataMode: int = 0) -> mygo_core.CallResult {
+    let staged = pendingInstall
+    if staged.isNone() { return failResult("notFound", "") }
+    pendingBusy = true; pendingError = ""; pendingErrorCode = ""
+    do {
+      let market = try mygo_core.MyGoMarket()
+      let res = try await market.confirmInstall(staged!.pendingId, dataMode)
+      pendingBusy = false
+      if !res.ok {
+        pendingErrorCode = res.code; pendingError = formatError(res.code, res.message)
+        if res.code == "notFound" { pendingInstall = none }
+        else if dataMode == 1 && res.code != "busy" { pendingInstall = none; await refreshPlugins() }
+        return res
+      }
+      pendingInstall = none
+      if let snap = try? json.decode<models.PluginSnapshot>(res.data) {
+        upsertPlugin(snap); selectedPluginId = snap.id; updateChecks.remove(snap.id)
+      }
+      await refreshPlugins()
+      if let active = activePlugin() { await refreshAccount(active.id) }
+      return res
+    } catch e {
+      pendingBusy = false; pendingErrorCode = "internalError"; pendingError = e.message
+      return failResult("internalError", e.message)
+    }
+  }
+
+  /// Discards the currently staged pending plugin without installing.
+  pub fn discardPending() {
+    let staged = pendingInstall
+    pendingInstall = none; pendingError = ""; pendingErrorCode = ""
+    if let s = staged { bridgeDiscardPendingSync(s.pendingId) }
+  }
+
+  /// Checks upstream GitHub releases/commits for pluginId via zero-quota 302 path.
+  pub async fn checkUpdate(pluginId: string) -> mygo_core.CallResult {
+    let res = await bridgeCheckUpdate(pluginId)
+    if res.ok {
+      if let info = try? json.decode<models.UpdateCheckResult>(res.data) { updateChecks[pluginId] = info }
+    }
+    return res
+  }
+
+  /// Reloads pluginId from disk (retiring its old VM).
+  pub async fn reloadPlugin(pluginId: string) -> mygo_core.CallResult {
+    let res = await bridgeReloadPlugin(pluginId)
+    if res.ok { await refreshPlugins() }
+    return res
+  }
+
+  /// Uninstalls pluginId's code folders while preserving origin-locked data.
+  pub async fn removePlugin(pluginId: string) -> mygo_core.CallResult {
+    let res = await bridgeRemovePlugin(pluginId)
+    if res.ok { accounts.remove(pluginId); updateChecks.remove(pluginId); await refreshPlugins() }
+    return res
+  }
+}

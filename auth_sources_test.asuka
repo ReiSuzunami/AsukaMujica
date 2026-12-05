@@ -1,0 +1,176 @@
+import mygo_core
+import ./src/models
+import ./src/stores
+import ./src/components
+import ./src/screens
+
+test "Sources loads the official directory directly and retries cleanly on error" {
+  let app = stores.AppStore()
+  app.initialized = true
+  var requests = 0
+  let ui = mount(screens.SourcesBody((q, n) => {
+    requests += 1
+    if requests == 1 { return stores.failResult("setup", "Directory unreachable") }
+    return mygo_core.CallResult(ok: true, data: r#"{"Listings":[{"Repo":"example/source","Name":"Example listing"}]}"#, code: "", message: "")
+  }), provide: app)
+  await ui.idle()
+  ui.expect(stores.formatError("setup", "Directory unreachable")); ui.expect("Retry")
+  ui.expectNo("Switch Mirror")
+  expect(requests == 1)
+  ui.tap("Retry"); await ui.idle()
+  ui.expect("Example listing"); ui.expectNo("Retry")
+  expect(requests == 2)
+}
+
+test "Install confirmation exposes only actions allowed for this origin" {
+  let app = stores.AppStore()
+  app.pendingInstall = models.PendingSnapshot(id: "source", name: "Example")
+  let ui = mount(screens.InstallConfirmation(), provide: app)
+  ui.expect("Install"); ui.expectNo("Reset Data & Install"); ui.expectNo("Keep Data & Update")
+  app.pendingInstall = models.PendingSnapshot(id: "source", originConflict: true)
+  ui.expect("Reset Data & Install"); ui.expectNo("Keep Data & Update"); ui.expectNo("Install")
+  app.pendingInstall = models.PendingSnapshot(id: "source", localUpdate: true, originConflict: false)
+  ui.expect("Reset Data & Install"); ui.expect("Keep Data & Update"); ui.expectNo("Install")
+  app.pendingInstall = models.PendingSnapshot(id: "source", localUpdate: true, originConflict: true)
+  ui.expect("Reset Data & Install"); ui.expectNo("Keep Data & Update"); ui.expectNo("Install")
+  app.pendingInstall = models.PendingSnapshot(id: "source", alreadyInstalledOther: true, localUpdate: true, originConflict: true)
+  ui.expectNo("Keep Data & Update"); ui.expectNo("Reset Data & Install"); ui.expectNo("Install"); ui.tap("Cancel")
+  expect(app.pendingInstall.isNone())
+}
+
+test "A staged install surfaces over the active tab and discards cleanly" {
+  let app = stores.AppStore()
+  let shell = mount(RootShell(), provide: [app, stores.PlayerStore()])
+  shell.tap("Search")
+  app.pendingInstall = models.PendingSnapshot(id: "sample", name: "Example")
+  shell.expect("Confirm Plugin Installation")
+  shell.tap("Cancel")
+  expect(app.pendingInstall.isNone())
+  shell.expectNo("Confirm Plugin Installation")
+}
+
+test "Cancelled sign-in closes without a failure banner" {
+  let app = stores.AppStore()
+  app.signInSheetPluginId = "demo"
+  var st = stores.idleSignInState("demo")
+  st.status = "cancelled"
+  app.signInSessions["demo"] = st
+  let ui = mount(components.SignInSheet(), provide: app)
+  await ui.idle()
+  expect(app.signInSheetPluginId.isEmpty())
+  ui.expectNo("Sign-in failed")
+}
+
+test "Starting sign-in after a background cancellation keeps sheet open" {
+  let app = stores.AppStore()
+  var st = stores.idleSignInState("demo")
+  st.status = "cancelled"
+  app.signInSessions["demo"] = st
+  let _ = await app.startSignIn("demo")
+  let ui = mount(components.SignInSheet(), provide: app)
+  await ui.idle()
+  expect(app.signInSheetPluginId == "demo")
+  expect(app.signInState("demo").status == "idle")
+}
+
+test "Retrying a failed sign-in keeps sheet mounted and restarts cleanly" {
+  let app = stores.AppStore()
+  app.signInSheetPluginId = "demo"
+  var st = stores.idleSignInState("demo")
+  st.status = "failed"
+  st.errorCode = "setup"
+  st.errorMessage = "bad config"
+  app.signInSessions["demo"] = st
+  let ui = mount(components.SignInSheet(), provide: app)
+  ui.expect("Retry")
+  ui.tap("Retry")
+  await ui.idle()
+  expect(app.signInSheetPluginId == "demo")
+  expect(app.signInState("demo").status == "idle")
+}
+
+test "installation links and source capabilities" {
+  expect(models.repoFromLink("mygo-music://install-plugin?repo=owner%2Fsource") == "owner/source")
+  expect(models.repoFromLink("mygo-music://auth-complete?repo=owner/source").isEmpty())
+  expect(models.PluginSnapshot(id: "demo", exports: ["home"]).can("home"))
+  expect(!stores.PlayerStore().hasTrack())
+}
+
+test "successful sign-in briefly shows completion then dismisses" {
+  let app = stores.AppStore()
+  app.signInSheetPluginId = "demo"
+  var st = stores.idleSignInState("demo")
+  st.status = "succeeded"; app.signInSessions["demo"] = st
+  let ui = mount(components.SignInSheet(), provide: app)
+  ui.expect("Done")
+  expect(app.signInSheetPluginId == "demo")
+  await sleep(700ms)
+  expect(app.signInSheetPluginId.isEmpty())
+}
+
+test "manual dismissal during sign-in grace does not dismiss the next sheet" {
+  let app = stores.AppStore()
+  app.signInSheetPluginId = "demo"
+  var st = stores.idleSignInState("demo")
+  st.status = "succeeded"; app.signInSessions["demo"] = st
+  let ui = mount(components.SignInSheet(), provide: app)
+  await sleep(100ms)
+  ui.tap("Done")
+  expect(app.signInSheetPluginId.isEmpty())
+  app.signInSheetPluginId = "next"
+  await sleep(650ms)
+  expect(app.signInSheetPluginId == "next")
+}
+
+test "a rejected boolean option does not change the stored value or reload content" {
+  let app = stores.AppStore()
+  let before = app.getSetting("unavailable", "flag")
+  let generation = app.contentGeneration
+  let result = await app.setSetting("unavailable", "flag", if before == "true" { "false" } else { "true" })
+  expect(!result.ok && app.getSetting("unavailable", "flag") == before && app.contentGeneration == generation)
+}
+
+test "sign-in error omits raw plugin details" {
+  expect(stores.formatError("signIn", "sign in first: signIn") == "Sign in required")
+  expect(stores.formatError("setup", " Enter an API key ") == "Plugin configuration required: Enter an API key")
+  expect(stores.formatError("internalError", "Operation failed") == "Operation failed")
+}
+
+test "source switcher popover keeps selection, settings, subtitle account, and management distinct" {
+  let app = stores.AppStore()
+  app.plugins = [models.PluginSnapshot(id: "local", info: models.PluginInfo(id: "local", name: "Local Source", version: "1.2.0"))]
+  app.accounts["local"] = models.Account(id: "u1", name: "Rei")
+  var settingsId = ""
+  var manage = false
+  let ui = mount(components.SourceCapsule {
+    on settings(id) { settingsId = id }; on manageSources { manage = true }
+  }, provide: app)
+  ui.tap("Local Source"); ui.expect("Switch Source"); ui.expect("v1.2.0 · Rei")
+  ui.tap("Source Settings"); expect(settingsId == "local")
+  ui.expectNo("Manage Sources")
+  app.plugins = [models.PluginSnapshot(id: "local"), models.PluginSnapshot(id: "other")]
+  ui.tap("local"); ui.back(); ui.expectNo("Switch Source")
+  ui.tap("local"); ui.tap("other"); expect(app.activePlugin()?.id == "other")
+  ui.tap("other"); ui.tap("Manage Sources"); expect(manage)
+}
+
+test "duplicate wire errors never bury the playback reason" {
+  expect(stores.formatError("setup", "SETUP: setup: Enter a key") == "Plugin configuration required: Enter a key")
+  expect(stores.formatError("unavailable", "unavailable: not available: 当前账号无完整播放权限，或歌曲在当前地区不可用") == "当前账号无完整播放权限，或歌曲在当前地区不可用")
+  expect(stores.formatError("unavailable", "This item is currently unavailable: not available: Region restriction") == "Region restriction")
+  expect(stores.formatError("unavailable", "not available: unavailable") == "This item is currently unavailable")
+}
+
+test "PluginSettings exposes account card and Open Library navigation" {
+  let app = stores.AppStore()
+  app.plugins = [models.PluginSnapshot(id: "netease", exports: ["account", "signIn", "playlists"])]
+  app.openPluginSettings("netease")
+  let ui = mount(screens.PluginSettingsBody("netease"), provide: app)
+  ui.expect("Account")
+  ui.expect("Not signed in")
+  ui.expect("Sign In")
+  ui.expect("Open Library")
+  ui.tap("Open Library")
+  await ui.idle()
+  expect(app.activeTabIndex == 2 && app.selectedPluginId == "netease" && app.utilityPages.isEmpty())
+}

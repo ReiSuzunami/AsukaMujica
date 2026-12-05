@@ -1,0 +1,171 @@
+import ../components
+import ../theme
+import ../models
+import ../stores
+import platform/device
+component ToggleLine(title: string, checked: bool, pending: bool = false) {
+  use app: stores.AppStore
+  event change(v: bool)
+  Row {
+    style: theme.segmentedItem
+    Text(title) { grow: 1; a11yHidden: true }
+    Toggle { on: checked; disabled: pending; title: title; on change(next) { app.haptic("tick"); emit change(next) } }
+  }
+}
+component OptionEditor(pid: string, s: models.Setting, index: int, count: int) {
+  use app: stores.AppStore
+  let savedMessage = tr.settingsSaved()
+  state saving = false
+  state val = ""
+  state localOn = false
+  task("{pid}|{s.key}") {
+    val = app.getSetting(pid, s.key)
+    localOn = val == "true"
+  }
+  async fn save(v: string) -> bool {
+    let r = await app.setSetting(pid, s.key, v)
+    val = app.getSetting(pid, s.key)
+    localOn = val == "true"
+    report(r, savedMessage)
+    return r.ok
+  }
+  Column {
+    gap: 8; padding: if s.type == "boolean" { 0 } else { 16 }; radius: theme.segmentedCorners(index, count)
+    background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
+    if s.type == "boolean" {
+      ToggleLine(s.label, localOn, saving) { on change(v) {
+        if !saving {
+          saving = true; localOn = v
+          if !await save(if v { "true" } else { "false" }) { localOn = !v }
+          saving = false
+        }
+      } }
+    } else {
+      Text(s.label) { font: .headline }
+      if s.type == "select" {
+        Row {
+          wrap: true; gap: 8
+          for opt in s.options key opt.value {
+            components.Pill(opt.label, val == opt.value) {
+              on activate { app.haptic("tick"); let _ = await save(opt.value) }
+            }
+          }
+        }
+      } else {
+        TextField {
+          plain: true; radius: 999; minHeight: 48; padding: [8, 16]; background: theme.hexColor(app.themeTokens.surfaceContainerHigh, .secondaryBackground)
+          bind text: val
+          secure: s.type == "password"
+        }
+        Button(tr.settingsSave()) { icon: "checkmark"; style: theme.secondaryAction; variant: .tinted; on press { let _ = await save(val) } }
+      }
+    }
+    if !s.help.isEmpty() { Row { padding: if s.type == "boolean" { 16 } else { 0 }; Text(s.help) { font: .footnote; color: theme.hexColor(app.themeTokens.onSurfaceVariant, .secondaryLabel) } } }
+    if !s.link.isEmpty() { Button(tr.settingsOpenLink()) { icon: "safari"; variant: .tinted; on press { try await device.browse(s.link) } } }
+  }
+}
+pub component PluginSettingsBody(pluginId: string) {
+  let env = environment()
+  let libRef = Ref()
+  let side = theme.contentSideInset(env.width - env.safeLeft - env.safeRight)
+  use app: stores.AppStore
+  state granting = false
+  state showDiag = false
+  let snap = app.pluginById(pluginId)
+  state localGranted(snap?.granted ?? false) = snap?.granted ?? false
+  let signOutTitle = tr.librarySignOut()
+  let cancelTitle = tr.actionCancel()
+  fn confirmSignOut(p: models.PluginSnapshot, accountName: string) {
+    alert(signOutTitle, message: "{accountName} · {p.displayName()}", actions: [
+      .button(title: cancelTitle, role: .cancel),
+      .button(title: signOutTitle, icon: "rectangle.portrait.and.arrow.right", role: .destructive, run: () => { report(await app.signOut(p.id)) }),
+    ])
+  }
+  task(pluginId) { await app.refreshAccount(pluginId) }
+  Scroll { grow: 1
+    Column {
+      padding: [16, side]; gap: 8
+      if let p = snap {
+        if p.can("account") || p.can("signIn") || p.can("signOut") || p.can("playlists") || p.can("liked") || p.can("savedAlbums") || p.can("recent") || p.can("shows") || p.can("stations") {
+          Text(tr.settingsAccount()) { style: theme.pageSection }
+          Column { gap: 2
+            if p.can("account") || p.can("signIn") || p.can("signOut") {
+              Row {
+                padding: 16; gap: 12; align: .center
+                radius: theme.segmentedCorners(0, if p.can("playlists") || p.can("liked") || p.can("savedAlbums") || p.can("recent") || p.can("shows") || p.can("stations") { 2 } else { 1 })
+                background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
+                if let a = app.accountFor(p.id) {
+                  components.Artwork(p.id, a.imageUrl) { size: 48; cornerRadius: 24; seedKey: a.name; monogram: a.name.slice(0, 1) }
+                  Column { grow: 1; minWidth: 0; gap: 2; Text(a.name) { style: theme.cardTitle; lines: 1 }; Text(p.displayName()) { font: .footnote; lines: 1; color: .secondaryLabel } }
+                  if p.can("signOut") {
+                    components.CircleAction("rectangle.portrait.and.arrow.right", tr.librarySignOut()) {
+                      on activate { confirmSignOut(p, a.name) }
+                    }
+                  }
+                } else {
+                  components.Artwork(p.id, "") { size: 48; cornerRadius: 24; seedKey: p.id; monogram: p.displayName().slice(0, 1) }
+                  Column { grow: 1; minWidth: 0; gap: 2; Text(tr.libraryNotSignedIn()) { style: theme.cardTitle; lines: 1 }
+                    if p.can("signIn") { Text(tr.librarySignInPrompt()) { font: .footnote; lines: 1; color: .secondaryLabel } }
+                  }
+                  if p.can("signIn") {
+                    components.CircleAction("person.circle", tr.librarySignIn()) {
+                      emphasized: true
+                      on activate { report(await app.startSignIn(p.id)) }
+                    }
+                  }
+                }
+              }
+            }
+            if p.can("playlists") || p.can("liked") || p.can("savedAlbums") || p.can("recent") || p.can("shows") || p.can("stations") {
+              Row {
+                ref: libRef
+                style: theme.segmentedItem
+                radius: theme.segmentedCorners(if p.can("account") || p.can("signIn") || p.can("signOut") { 1 } else { 0 }, if p.can("account") || p.can("signIn") || p.can("signOut") { 2 } else { 1 })
+                clip: true; background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
+                opacity: if libRef.pressed { 0.76 } else { 1.0 }
+                role: .button; label: tr.settingsOpenLibrary()
+                on press { await app.selectPlugin(p.id); app.activeTabIndex = 2; app.closeUtility() }
+                Symbol("music.note.list") { width: 22; height: 22; color: theme.hexColor(app.themeTokens.onSurfaceVariant, .secondaryLabel) }
+                Column { grow: 1; minWidth: 0; gap: 2
+                  Text(tr.settingsOpenLibrary()) { font: Font(style: .body, weight: .medium); lines: 1 }
+                  Text(tr.settingsOpenLibraryHint()) { font: .footnote; lines: 1; color: theme.hexColor(app.themeTokens.onSurfaceVariant, .secondaryLabel) }
+                }
+                Symbol("chevron.right")
+              }
+            }
+          }
+        }
+        Text(tr.settingsPluginOptions()) { margin: [16, 0, 0, 0]; style: theme.pageSection }
+        if p.meta().settings.isEmpty() { Text(tr.settingsNoPluginOptions()) }
+        Column { gap: 2
+          for (i, s) in p.meta().settings.enumerated() key s.key { OptionEditor(pluginId, s, i, p.meta().settings.count()) }
+        }
+        if p.hasProcessPermission() {
+          Text(tr.settingsPermissions()) { margin: [16, 0, 0, 0]; style: theme.pageSection }
+          Column { radius: theme.segmentedCorners(0, 1); background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
+            ToggleLine(tr.settingsProcessGrant(), localGranted, granting) { on change(v) {
+              if !granting {
+                granting = true; localGranted = v
+                let r = await app.grantProcess(pluginId, v)
+                if !r.ok { localGranted = !v }
+                granting = false; report(r)
+              }
+            } }
+            Row { padding: [0, 16, 12, 16]; Text(tr.settingsProcessHelp(programs: p.perms().process.map(prog => models.displayProgramName(prog)).unique().joined(separator: ", "))) { font: .footnote; color: .secondaryLabel } }
+          }
+        }
+        Column { margin: [16, 0, 0, 0]; radius: theme.segmentedCorners(0, 1); background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
+          ToggleLine(tr.settingsDiagnosticsToggle(), showDiag) { on change(v) { showDiag = v } }
+        }
+        if showDiag {
+          Text(tr.settingsDiagnostics()) { style: theme.pageSection }
+          Column { style: theme.card; background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
+          Text(tr.settingsDiagVersion(version: p.meta().version))
+          Text(tr.settingsDiagOrigin(origin: p.origin?.repo ?? tr.confirmOriginLocal()))
+          if !p.exports.isEmpty() { Text(tr.settingsDiagExports(count: "{p.exports.count()}", list: p.exports.joined(separator: ", "))) }
+          }
+        }
+      }
+    }
+  }
+}

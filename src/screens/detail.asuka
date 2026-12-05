@@ -1,0 +1,233 @@
+import mygo_core
+import ../theme
+import ../components
+import ../models
+import ../stores
+import std/json
+struct DestinationInfo { pid: string; method: string; id: string; title: string }
+fn destination(t: models.DetailTarget) -> DestinationInfo = match t {
+  .album(p, id, title) => DestinationInfo(pid: p, method: "album", id: id, title: title)
+  .artist(p, id, title) => DestinationInfo(pid: p, method: "artist", id: id, title: title)
+  .playlist(p, id, title) => DestinationInfo(pid: p, method: "playlist", id: id, title: title)
+  .show(p, id, title) => DestinationInfo(pid: p, method: "show", id: id, title: title)
+  .browse(p, id, title) => DestinationInfo(pid: p, method: "browse", id: id, title: title)
+  .liked(p, title) => DestinationInfo(pid: p, method: "liked", id: "", title: title)
+  .savedAlbums(p, title) => DestinationInfo(pid: p, method: "savedAlbums", id: "", title: title)
+  .recent(p, title) => DestinationInfo(pid: p, method: "recent", id: "", title: title)
+  .stations(p, title) => DestinationInfo(pid: p, method: "stations", id: "", title: title)
+  .shows(p, title) => DestinationInfo(pid: p, method: "shows", id: "", title: title)
+}
+component DetailHero(horizontal: bool, side: float, backdrop: Gradient) {
+  prop artwork: View
+  prop children: View
+  if horizontal {
+    Row { padding: [16, side, 24, side]; gap: 20; align: .center; gradient: backdrop
+      artwork
+      Column { grow: 1; minWidth: 0; gap: 4; align: .start; children }
+    }
+  } else {
+    Column { padding: [16, side, 12, side]; gap: 4; align: .center; gradient: backdrop
+      artwork
+      children
+    }
+  }
+}
+
+pub screen Detail(target: models.DetailTarget) {
+  use app: stores.AppStore
+  use player: stores.PlayerStore
+  effect() {
+    let ownerTab = app.activeTabIndex
+    app.pushTabScreen(ownerTab)
+    cleanup { app.popTabScreen(ownerTab) }
+  }
+  let d = destination(target)
+  let snap = app.pluginById(d.pid)
+  let key = "{d.pid}|{d.method}|{d.id}"
+  state pulled(key) = false
+  state sections(key): [models.Section] = []
+  state name(key) = ""
+  state subtitle(key) = ""
+  state description(key) = ""
+  state cover(key) = ""
+  let env = environment()
+  let availW = env.width - env.safeLeft - env.safeRight
+  let wide = availW >= 600
+  let side = theme.contentSideInset(env.width, env.safeLeft, env.safeRight)
+  let horizontal = wide && !cover.isEmpty()
+  state detailPath("{key}|{cover}|{app.contentGeneration}") = ""
+  state detailPalette(cover) = theme.albumPaletteFromTokens(app.themeTokens)
+  task("{key}|{cover}|{env.dark}|{app.contentGeneration}") {
+    detailPalette = theme.albumPaletteFromTokens(app.themeTokens)
+    if !cover.isEmpty() {
+      detailPath = await app.resolveArtwork(d.pid, cover, 480)
+      if !detailPath.isEmpty() {
+        if let host = try? mygo_core.MyGoHost(), let extracted = try? await host.extractAlbumPalette(detailPath, env.dark) { detailPalette = extracted }
+      }
+    }
+  }
+  state toggleMethod(key) = ""
+  state saved(key) = false
+  state editable(key) = false
+  state offset(key) = 0
+  state more(key) = false
+  state loading = false
+  state code = ""
+  state message = ""
+  state requestedOffset = 0
+  async fn load(n: int, gen: int, replace: bool = false) throws {
+    let requestedKey = key
+    requestedOffset = n; loading = true; code = ""
+    let params: [string: json.Value] = ["id": d.id, "page": d.id, "offset": n]
+    let r = await app.callPlugin(d.pid, d.method, json.encode(params))
+    if requestedKey != key || gen != app.contentGeneration { return }
+    loading = false
+    if !r.ok { code = r.code; message = r.message; return }
+    var section = if !replace && n > 0 && !sections.isEmpty() { sections[0] } else { models.Section() }
+    more = false
+    match d.method {
+      "album" => {
+        let res: models.AlbumPage = try json.decode(r.data)
+        let a = res.info()
+        name = a.name
+        subtitle = a.artistNames()
+        cover = a.imageUrl
+        toggleMethod = "saveAlbum"
+        saved = a.saved
+        section.tracks = res.tracks
+      }
+      "artist" => {
+        let res: models.ArtistPage = try json.decode(r.data)
+        let a = res.info()
+        name = a.name
+        cover = a.imageUrl
+        toggleMethod = "followArtist"
+        saved = a.following
+        section.tracks = res.tracks
+        section.albums = res.albums
+      }
+      "playlist" => {
+        let a: models.Playlist = try json.decode(r.data)
+        name = a.name
+        description = a.description
+        cover = a.imageUrl
+        editable = a.mine && !a.fixed
+        toggleMethod = if a.mine { "" } else { "savePlaylist" }
+        saved = a.saved
+        section.tracks = a.tracks
+      }
+      "show" => {
+        let res: models.ShowPage = try json.decode(r.data)
+        let a = res.info()
+        name = a.name
+        cover = a.imageUrl
+        description = a.description
+        toggleMethod = "subscribeShow"
+        saved = a.subscribed
+        section.tracks = section.tracks + res.episodes
+        more = res.more && !res.episodes.isEmpty()
+        offset = section.tracks.count()
+      }
+      "browse" => {
+        let a: models.Browse = try json.decode(r.data)
+        name = a.title
+        subtitle = a.subtitle; description = a.description
+        cover = a.imageUrl
+        sections = a.sections
+        return
+      }
+      "liked" => {
+        let res: models.TrackPage = try json.decode(r.data)
+        section.tracks = section.tracks + res.tracks
+        offset = section.tracks.count()
+        more = res.more && !res.tracks.isEmpty()
+      }
+      "savedAlbums" => {
+        let res: models.AlbumList = try json.decode(r.data)
+        section.albums = section.albums + res.albums
+        offset = section.albums.count()
+        more = res.more && !res.albums.isEmpty()
+      }
+      "recent" => { section.tracks = try json.decode<[models.Track]?>(r.data) ?? [] }
+      "stations" => { section.stations = try json.decode<[models.Station]?>(r.data) ?? [] }
+      "shows" => { section.shows = try json.decode<[models.Show]?>(r.data) ?? [] }
+      _ => { return }
+    }
+    section.empty = match d.method { "liked" => tr.emptyLiked(), "recent" => tr.emptyRecent(), "savedAlbums" => tr.emptyAlbums(), _ => tr.emptyNoContent() }
+    sections = [section]
+  }
+  task("{key}|{app.contentGeneration}") {
+    try await load(0, app.contentGeneration, replace: true)
+  }
+  let tracks = sections.flatMap(sec => sec.tracks)
+  let count = if more { "{tracks.count()}+" } else { "{tracks.count()}" }
+  let heading = if name.isEmpty() { d.title } else { name }
+  let info = [subtitle, if tracks.isEmpty() { "" } else { tr.detailTracksCount(count: count) }].filter(v => !v.isEmpty()).joined(separator: " · ")
+  let heartSave = toggleMethod == "saveAlbum" || toggleMethod == "savePlaylist"
+  let queuedMessage = tr.trackAddedToQueue()
+  title: if cover.isEmpty() { heading } else { "" }
+  barColor: if detailPalette.hasColor { theme.hexColor(detailPalette.bgTop, .background) } else { theme.hexColor(app.themeTokens.surface, .background) }
+  toolbar {
+    if let s = snap, !tracks.isEmpty() {
+      Button(tr.sourceMore()) { icon: "ellipsis"; style: theme.iconButton
+        menu: [.button(title: tr.sourceEnqueueAll(), icon: "plus", run: () => { report(await player.appendTracks(d.pid, tracks, s.isRemote()), queuedMessage) })]
+      }
+    }
+  }
+  if let s = snap {
+    SectionList(s, sections) {
+      refreshing: pulled; on refreshRequested {
+        if !loading && !pulled {
+          pulled = true; defer { pulled = false }
+          try await load(0, app.contentGeneration, replace: true)
+        }
+      }
+      queueAll: true; albumMode: d.method == "album"; albumName: if d.method == "album" { heading } else { "" }; albumArtist: if d.method == "album" { subtitle } else { "" }
+      numbered: ["album", "playlist", "browse"].contains(d.method)
+      editableId: if editable && s.can("removeFromPlaylist") { d.id } else { "" }
+      header: DetailHero(horizontal, side, Gradient(stops: [Stop(color: theme.hexColor(if detailPalette.hasColor { detailPalette.bgTop } else { app.themeTokens.surface }, .background), at: 0), Stop(color: theme.hexColor(app.themeTokens.surface, .background), at: 1)], startX: 0, startY: 0, endX: 0, endY: 1)) {
+        artwork {
+          if !cover.isEmpty() { components.Artwork(d.pid, cover) { resolvedPath: detailPath; size: if horizontal { 148 } else { 204 }; cornerRadius: if horizontal { 20 } else { 24 }; showGlow: true; glowColor: detailPalette.primary; seedKey: key; monogram: heading.slice(0, 1); margin: [0, 0, if horizontal { 0 } else { 12 }, 0] } }
+        }
+        if !cover.isEmpty() { Text(heading) { font: Font(style: .title2, weight: .semibold); lines: 2; textAlign: if horizontal { .start } else { .center } } }
+        if !info.isEmpty() { Text(info) { font: .footnote; color: theme.hexColor(app.themeTokens.onSurfaceVariant, .secondaryLabel); lines: 2; textAlign: if horizontal { .start } else { .center } } }
+        if !description.isEmpty() { Text(description) { font: .footnote; textAlign: if horizontal { .start } else { .center }; lines: 2; maxWidth: if horizontal { 460 } else { 320 }; color: theme.hexColor(app.themeTokens.onSurfaceVariant, .secondaryLabel) } }
+        if !toggleMethod.isEmpty() && s.can(toggleMethod) {
+          components.Pill(match toggleMethod { "followArtist" => if saved { tr.detailFollowing() } else { tr.detailFollow() }, "subscribeShow" => if saved { tr.detailSubscribed() } else { tr.detailSubscribe() }, _ => if saved { tr.detailSaved() } else { tr.detailSave() } }, saved, icon: if heartSave { if saved { "heart.fill" } else { "heart" } } else if saved { "checkmark" } else { "plus" }) {
+            minPillWidth: 144
+            iconColor: if saved && heartSave { theme.likeHeartColor(env.dark) } else { none }
+            on activate {
+              let on = !saved
+              let params: [string: json.Value] = ["id": d.id, "on": on]
+              let r = await app.callPlugin(d.pid, toggleMethod, json.encode(params))
+              if r.ok { saved = on; app.haptic("confirm") } else { report(r) }
+            }
+          }
+        }
+      }
+      footer: Column {
+        if loading && !pulled { components.Busy(36) }
+        if !code.isEmpty() { Problem(d.pid, code, message) { on retry { try await load(requestedOffset, app.contentGeneration) } } } else if more {
+          Button(tr.sourceLoadMore()) { icon: "chevron.down"
+            margin: [0, side]; minHeight: 48; variant: .tinted; disabled: loading
+            on press { try await load(offset, app.contentGeneration) }
+          }
+        }
+      }
+    }
+  } else {
+    Scroll {
+      Column {
+        padding: [16, 0]
+        gap: 8
+        if loading { components.Busy(36) }
+        if !code.isEmpty() {
+          Problem(d.pid, code, message) { on retry { try await load(requestedOffset, app.contentGeneration) } }
+        } else if !loading && app.plugins.isEmpty() {
+          NoSources()
+        }
+        components.MiniPlayerClearance()
+      }
+    }
+  }
+}

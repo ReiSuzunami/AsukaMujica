@@ -1,0 +1,114 @@
+import platform/appicon
+import ../models
+import ../stores
+import ../theme
+
+fn iconTitle(id: string) -> string = match id {
+  "vinylLight" => tr.settingsAppIconLight()
+  "vinylDark" => tr.settingsAppIconDark()
+  "stageMic" => tr.settingsAppIconStageMic()
+  _ => tr.settingsAppIconAuto()
+}
+
+component AppIconTile(option: models.AppIconOption, selected: bool, disabled: bool) {
+  use app: stores.AppStore
+  event choose(id: string)
+  let tileRef = Ref()
+  let title = iconTitle(option.id)
+  let bgHex = if selected { app.themeTokens.secondaryContainer } else { app.themeTokens.surfaceContainer }
+  let fgHex = if selected { app.themeTokens.onSecondaryContainer } else { app.themeTokens.onSurface }
+  let ringHex = if selected { app.themeTokens.primary } else { app.themeTokens.outlineVariant }
+  Row {
+    ref: tileRef
+    grow: 1; basis: 0; minHeight: 66; padding: [10, 10]; gap: 8; align: .center
+    radius: 16; clip: true
+    background: theme.hexColor(bgHex, .secondaryBackground)
+    border: if selected { 1.5 } else { 1.0 }
+    borderColor: theme.hexColor(ringHex, .separator).opacity(if selected { 0.85 } else { 0.28 })
+    opacity: if tileRef.pressed && !disabled { 0.78 } else { 1.0 }
+    role: .button; a11ySelected: selected; label: title
+    on press {
+      if !disabled {
+        app.haptic("tick")
+        emit choose(option.id)
+      }
+    }
+    Image(option.previewAsset) {
+      width: 42; height: 42; shrink: 0; radius: 10; clip: true
+      a11yHidden: true
+    }
+    Text(title) {
+      grow: 1; minWidth: 0; lines: 2
+      font: Font(style: .subheadline, weight: if selected { .semibold } else { .medium })
+      color: theme.hexColor(fgHex, .label)
+    }
+    if selected {
+      Symbol("checkmark.circle.fill") {
+        absolute: true; top: 6; right: 6
+        width: 16; height: 16
+        color: theme.hexColor(app.themeTokens.primary, .accent)
+        a11yHidden: true
+      }
+    }
+  }
+}
+
+/// Pure 2-column app icon selector grid (separately testable on fake host).
+pub component AppIconGrid(options: [models.AppIconOption], selectedId: string, busy: bool = false) {
+  event choose(id: string)
+  let rows = options.chunked(2)
+  Column {
+    gap: 8
+    for pair in rows key pair.map(o => o.id).joined(separator: ",") {
+      Row {
+        gap: 8
+        for opt in pair key opt.id {
+          AppIconTile(opt, selectedId == opt.id, busy) {
+            on choose(id) { emit choose(id) }
+          }
+        }
+        if pair.count() == 1 {
+          View { grow: 1; basis: 0 }
+        }
+      }
+    }
+  }
+}
+
+/// Settings section letting users choose the default Light/Dark adaptive vinyl icon
+/// or an alternate launcher icon via Asuka's built-in platform/appicon aliases.
+pub component AppIconPicker {
+  use app: stores.AppStore
+  state options = models.visibleAppIconOptions(appicon.names())
+  state selectedId = models.normalizeAppIconId(appicon.current())
+  state busy = false
+  let appliedToast = tr.settingsAppIconApplied()
+  let failedToast = tr.settingsAppIconFailed()
+
+  async fn applyChoice(id: string) {
+    if busy || id == selectedId { return }
+    busy = true
+    do {
+      try await appicon.set(models.appIconAliasName(id))
+      selectedId = models.normalizeAppIconId(appicon.current())
+      snackbar(appliedToast)
+    } catch _ {
+      snackbar(failedToast)
+    }
+    busy = false
+  }
+
+  if !options.isEmpty() {
+    Column {
+      gap: 8; margin: [16, 0, 0, 0]
+      Text(tr.settingsAppIcon()) { style: theme.pageSection }
+      AppIconGrid(options, selectedId, busy) {
+        on choose(id) { await applyChoice(id) }
+      }
+      Text(tr.settingsAppIconHint()) {
+        padding: [0, 4]; font: .footnote
+        color: theme.hexColor(app.themeTokens.onSurfaceVariant, .secondaryLabel)
+      }
+    }
+  }
+}

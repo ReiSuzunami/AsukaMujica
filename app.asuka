@@ -1,0 +1,311 @@
+import mygo_core
+import ./src/theme
+import ./src/models
+import ./src/stores
+import ./src/components
+import ./src/screens
+
+component TabHost(tabIndex: int) {
+  prop children: View
+  use app: stores.AppStore
+  let env = environment()
+  let availW = env.width - env.safeLeft - env.safeRight
+  let topBarH = 64.0
+  let bannerLeft = theme.bannerSourceLeftClear(env.fontScale, tabIndex)
+  let bannerRight = theme.bannerSourceRightClear
+  let bannerSlotW = theme.bannerSourceMaxWidth(availW, env.fontScale, tabIndex)
+  let sharedCapW = if theme.bannerSourceFits(availW, env.fontScale, 0) { theme.bannerSourceMaxWidth(availW, env.fontScale, 0) } else { bannerSlotW }
+  let showBannerSource = app.isAtTabRoot(tabIndex) && app.activePlugin().isSome() && theme.bannerSourceFits(availW, env.fontScale, tabIndex)
+  let showBrandHeader = tabIndex == 0 && app.isAtTabRoot(0)
+  let brandRightClear = if showBannerSource { max(bannerRight + 8.0, availW - bannerLeft) } else if app.activePlugin().isNone() { 104.0 } else { bannerRight + 8.0 }
+  View {
+    grow: 1
+    Stack { absolute: true; left: 0; right: 0; top: 0; bottom: 0; children }
+    if showBrandHeader {
+      Row {
+        a11yHidden: app.activeTabIndex != 0
+        absolute: true; left: env.safeLeft + 16.0; right: env.safeRight + brandRightClear; top: env.safeTop; height: topBarH
+        align: .center; justify: .start
+        transition: Transition(fade: true)
+        components.BrandWordmark(18.5)
+      }
+    }
+    if showBannerSource {
+      Row {
+        a11yHidden: app.activeTabIndex != tabIndex
+        absolute: true; left: env.safeLeft + bannerLeft; right: env.safeRight + bannerRight; top: env.safeTop; height: topBarH
+        align: .center; justify: .end
+        transition: Transition(fade: true)
+        components.SourceCapsule {
+          compact: true; maxPillWidth: min(220.0, sharedCapW)
+          on settings(id) { app.openPluginSettings(id) }
+          on manageSources { app.openSources() }
+        }
+      }
+    }
+  }
+}
+component UtilityPage(page: string, isTop: bool, keepVisibleUnderPush: bool) {
+  use app: stores.AppStore
+  let env = environment()
+  let pid = page.trimPrefix("plugin:")
+  let visible = isTop || keepVisibleUnderPush
+  Column {
+    absolute: true; left: 0; right: 0; top: 0; bottom: 0
+    hidden: !visible; a11yHidden: !isTop; disabled: !isTop
+    opacity: if isTop { 1.0 } else { 0.92 }
+    transform: Transform(x: if isTop || env.reduceMotion { 0.0 } else { -20.0 })
+    transition: if env.reduceMotion { Transition(fade: true) } else { Transition(fade: true, x: 48) }
+    background: theme.hexColor(app.themeTokens.surface, .background)
+    Row { height: 64; padding: [0, 4, 0, 4]; align: .center
+      components.IconControl("arrow.backward", if isTop { tr.actionBack() } else { "" }) { on activate { if isTop { app.popUtility() } } }
+      Text(if page == "sources" { tr.sourcesTitle() } else if page == "settings" { tr.appSettingsTitle() } else if page == "downloads" { tr.downloadsTitle() } else { tr.settingsTitle(name: app.pluginById(pid)?.displayName() ?? pid) }) {
+        font: .title3; lines: 1; grow: 1
+      }
+      if page == "sources" {
+        components.IconControl("plus", if isTop { tr.sourcesAddSection() } else { "" }) { on activate { if isTop { app.pendingError = ""; app.addSourceOpen = true } } }
+      }
+    }
+    if page == "settings" { screens.AppSettingsBody() }
+    else if page == "sources" { screens.SourcesBody((q, n) => await app.searchCommunity(q, n)) }
+    else if page == "downloads" { screens.DownloadsBody() }
+    else if page.hasPrefix("plugin:") { screens.PluginSettingsBody(pid) }
+  }
+}
+component UtilityStack {
+  use app: stores.AppStore
+  let env = environment()
+  let count = app.utilityPages.count()
+  // Keep the immediately previous page visible during the 170ms push transition so
+  // the incoming page slides over it with zero blank-backdrop flash, then hide it
+  // once settled to avoid steady-state overdraw while preserving mounted state.
+  task((count, app.utilityPushing, env.reduceMotion)) {
+    if !app.utilityPushing { return }
+    let waitMs = models.scaledMotionWaitMs(170, app.animatorDurationScale(), env.reduceMotion)
+    if waitMs > 0 { await sleep(waitMs * 1ms) }
+    app.utilityPushing = false
+  }
+  View {
+    width: env.width - env.safeLeft - env.safeRight
+    height: env.height - env.safeTop - max(env.safeBottom, env.keyboard)
+    clip: true
+    for (i, page) in app.utilityPages.enumerated() key page {
+      UtilityPage(page, i == count - 1, i == count - 2 && app.utilityPushing && !env.reduceMotion)
+    }
+  }
+}
+component RootShell {
+  use app: stores.AppStore
+  use player: stores.PlayerStore
+  let removedMessage = tr.queueRemovedToast()
+  let undoLabel = tr.actionUndo()
+  // Root owns the removal and Undo callback: removing the last item unmounts the overlay.
+  async fn removeQueueItem(item: mygo_core.QueueTrack, index: int) {
+    let r = await player.removeFromQueue(item.itemId)
+    if !r.ok { snackbar(stores.formatError(r.code, r.message)); return }
+    let undo: Action = .button(title: undoLabel, run: () => {
+      let result = await player.insertIntoQueue(item, index)
+      if !result.ok { snackbar(stores.formatError(result.code, result.message)) }
+    })
+    snackbar(removedMessage, action: undo)
+  }
+  state link = ""
+  state linkTick = 0
+  // The URL callback is synchronous. Registration stays with RootShell;
+  // the keyed task stages the install after the bridge's cold start.
+  onOpenURL(url => { if !models.isAuthCompleteLink(url) { link = url; linkTick += 1 } })
+  task {
+    await app.bootstrap()
+    player.setQuality(app.preferredQuality)
+  }
+  task("{linkTick}|{app.initialized}") {
+    if app.initialized && !link.isEmpty() {
+      let r = await app.handleDeepLink(link)
+      if !r.ok && r.code != "cancelled" { snackbar(stores.formatError(r.code, r.message)) }
+    }
+  }
+  task { await app.watchSignInLoop() }
+  task { await app.watchReloadsLoop() }
+  task { await app.watchDownloadsLoop() }
+  task { await player.watchStateLoop() }
+  task(player.playback.queueVersion) { await player.syncQueue() }
+  let extrasKey = "{player.trackKey()}|{app.pluginById(player.playback.pluginId).isSome()}|{app.signInSuccessTick}"
+  task(extrasKey) { await player.loadLyrics(app) }
+  task(extrasKey) { await player.loadLiked(app) }
+  task(app.signInSuccessTick) { if !app.lastSucceededPluginId.isEmpty() { await app.refreshAccount(app.lastSucceededPluginId) } }
+  task(app.themeMode) { app.applyThemeMode() }
+  let env = environment()
+  task(app.initialized) { if app.initialized { app.refreshThemeTokens(env.dark) } }
+  onLifecycle(l => { if l == .foreground { app.refreshThemeTokens(env.dark) } })
+  task(env.dark) { app.refreshThemeTokens(env.dark) }
+  task("{player.artworkKey()}|{player.playback.artworkPath}|{app.contentGeneration}|{app.downloads.count()}") { await player.resolveFallbackArtwork(app) }
+  task((player.effectiveArtworkPath(), env.dark, app.themeTokens)) { await player.refreshAlbumPalette(env.dark, app.themeTokens) }
+  state miniVisible = false
+  task(player.hasTrack()) {
+    animate(theme.motion(theme.spatialDefault, env.reduceMotion)) {
+      miniVisible = player.hasTrack()
+      if !miniVisible && (player.nowPlayingOpen || player.sheetPullActive) {
+        player.nowPlayingOpen = false
+        player.cancelSheetPull()
+        player.nowPlayingSubpage = "cover"
+      }
+    }
+  }
+  task("{app.activeTabIndex}|{env.keyboard > 0}") {
+    if player.sheetPullActive { player.cancelSheetPull() }
+  }
+  let miniInsets = theme.miniPlayerInsets(env.width, env.safeLeft, env.safeRight, env.safeBottom, env.fontScale)
+  let surfaceBg = theme.hexColor(app.themeTokens.surface, .background)
+  let bottomFadeVeil = Gradient(
+    stops: [
+      Stop(color: surfaceBg.opacity(0.0), at: 0),
+      Stop(color: surfaceBg.opacity(0.55), at: 0.35),
+      Stop(color: surfaceBg.opacity(0.95), at: 0.78),
+      Stop(color: surfaceBg, at: 1),
+    ],
+    startX: 0, startY: 0, endX: 0, endY: 1,
+  )
+  View {
+    grow: 1
+    Tabs {
+      a11yHidden: !app.utilityPages.isEmpty() || player.nowPlayingOpen
+      bind selected: app.activeTabIndex
+      grow: 1
+      Tab(tr.tabDiscover()) { icon: "house"; TabHost(0) { screens.Discover() } }
+      Tab(tr.tabSearch()) { icon: "magnifyingglass"; TabHost(1) { screens.Search() } }
+      Tab(tr.tabLibrary()) { icon: "music.note.list"; TabHost(2) { screens.Library() } }
+    }
+    if miniVisible && env.keyboard <= 0 {
+      if env.width < 600.0 {
+        View {
+          a11yHidden: true
+          absolute: true; left: 0; right: 0; bottom: theme.bottomNavBarHeight(env.fontScale) + env.safeBottom; height: 78
+          gradient: bottomFadeVeil
+          transition: Transition(fade: true)
+        }
+      }
+      View {
+        a11yHidden: !app.utilityPages.isEmpty() || player.nowPlayingOpen
+        absolute: true; left: miniInsets.left; right: miniInsets.right; bottom: miniInsets.bottom
+        transition: if env.reduceMotion { Transition(fade: true) } else { Transition(fade: true, y: 112, scale: 0.96) }
+        components.MiniPlayer()
+      }
+    }
+    Overlay {
+      open: !app.utilityPages.isEmpty(); side: .center; offset: 0; edgeGap: 0; modal: true; dismissOn: [.escape, .back]
+      on change(o) { if !o { app.popUtility() } }
+      backdrop { View { transition: Transition(fade: true); absolute: true; left: 0; right: 0; top: 0; bottom: 0; background: theme.hexColor(app.themeTokens.surface, .background) } }
+      UtilityStack()
+    }
+    Overlay {
+      open: player.nowPlayingOpen || player.sheetPullActive
+      on change(o) {
+        if !o {
+          if player.sheetPullActive {
+            animate(theme.motion(theme.sheetFling, env.reduceMotion)) {
+              player.cancelSheetPull()
+            }
+          } else if player.nowPlayingSubpage != "cover" {
+            let availW = max(env.width - env.safeLeft - env.safeRight, 280.0)
+            let availH = max(env.height - env.safeTop - env.safeBottom, 300.0)
+            let stageStatic = screens.nowPlayingStageStatic(availW, availH, env.fontScale, !player.playback.error.isEmpty())
+            if player.nowPlayingSubpage == "lyrics" && (!stageStatic || env.reduceMotion) {
+              player.nowPlayingSubpage = "cover"
+            } else {
+              let anim = if player.nowPlayingSubpage == "lyrics" { theme.stageSmooth } else { theme.effectsFast }
+              animate(theme.motion(anim, env.reduceMotion)) { player.nowPlayingSubpage = "cover" }
+            }
+          }
+          else { animate(theme.motion(theme.sheetClose, env.reduceMotion)) { player.nowPlayingOpen = false } }
+        }
+      }
+      side: .center; offset: 0; edgeGap: 0; modal: true; dismissOn: [.escape, .back]
+      screens.NowPlayingOverlay {
+        on removeItem(item, i) { await removeQueueItem(item, i) }
+        on toggleLike { let r = await player.toggleLike(app); if !r.ok { snackbar(stores.formatError(r.code, r.message)) } }
+      }
+    }
+    Sheet { detents: [.fit]; grabber: true; open: app.addSourceOpen; on dismiss { app.addSourceOpen = false }; screens.AddSourceSheet() }
+    Sheet { detents: [.fit]; grabber: true; open: !app.signInSheetPluginId.isEmpty(); on dismiss { app.dismissSignInSheet() }; components.SignInSheet() }
+    Sheet { detents: [.fit]; grabber: true; open: app.pendingInstall.isSome(); dismissible: !app.pendingBusy; on dismiss { if !app.pendingBusy { app.discardPending() } }; screens.InstallConfirmation() }
+  }
+}
+app { provide stores.AppStore(); provide stores.PlayerStore(); RootShell() }
+
+test "Replace and reset names the owner and never offers to retain its data" {
+  let app = stores.AppStore()
+  app.pendingInstall = models.PendingSnapshot(id: "demo", alreadyInstalledOther: true, localUpdate: true)
+  let ui = mount(screens.InstallConfirmation(), provide: app)
+  ui.expect("Replace & Reset")
+  ui.expect("Plugin ID \"demo\" belongs to a local archive. Replacing it deletes that source’s plugin data and permissions.")
+  ui.expectNo("Keep Data & Update")
+  ui.tap("Cancel")
+  expect(app.pendingInstall.isNone())
+}
+
+test "segmented surfaces round only the outside corners" {
+  expect(theme.segmentedCorners(0, 1) == Corners(topStart: 16, topEnd: 16, bottomStart: 16, bottomEnd: 16))
+  expect(theme.segmentedCorners(0, 3) == Corners(topStart: 16, topEnd: 16, bottomStart: 4, bottomEnd: 4))
+  expect(theme.segmentedCorners(1, 3) == Corners(topStart: 4, topEnd: 4, bottomStart: 4, bottomEnd: 4))
+  expect(theme.segmentedCorners(2, 3) == Corners(topStart: 4, topEnd: 4, bottomStart: 16, bottomEnd: 16))
+}
+
+test "like failure restores both liked flags" {
+  let player = stores.PlayerStore()
+  var p = stores.idlePlaybackState()
+  p.pluginId = "test"; p.trackId = "song"; player.playback = p
+  let app = stores.AppStore()
+  let r = await player.toggleLike(app)
+  expect(!r.ok && !player.liked && !player.likedKnown)
+  player.liked = true; player.likedKnown = true
+  let again = await player.toggleLike(app)
+  expect(!again.ok && player.liked && player.likedKnown)
+}
+
+test "transport taps stay in the mini player and cleared playback closes the overlay" {
+  let player = stores.PlayerStore()
+  let app = stores.AppStore()
+  var p = stores.idlePlaybackState()
+  p.trackId = "song"; p.title = "Sample"; p.pluginId = "local"
+  player.playback = p
+  let ui = mount(RootShell(), provide: [app, player])
+  await ui.idle()
+  ui.tap("MyGoPlayButton")
+  ui.tap("Next")
+  expect(!player.nowPlayingOpen)
+  ui.tap("Now Playing")
+  expect(player.nowPlayingOpen)
+  ui.tap("Queue")
+  expect(player.nowPlayingSubpage == "queue")
+  ui.back()
+  expect(player.nowPlayingOpen && player.nowPlayingSubpage == "cover")
+  ui.tap("Lyrics")
+  expect(player.nowPlayingSubpage == "lyrics")
+  player.playback = stores.idlePlaybackState()
+  await ui.idle()
+  expect(!player.nowPlayingOpen && player.nowPlayingSubpage == "cover")
+}
+
+test "app settings can be reached without sources and change preferred quality" {
+  let app = stores.AppStore()
+  let ui = mount(RootShell(), provide: [app, stores.PlayerStore()])
+  ui.tap("App Settings")
+  ui.tap("Lossless")
+  expect(app.preferredQuality == "lossless")
+  ui.toggle("Show Diagnostics")
+  ui.expect("Installed Sources")
+  ui.tap("Music Sources"); ui.expect("Installed Sources")
+  ui.back(); ui.expect("Preferred Audio Quality")
+}
+
+test "overlay settings handoff steps back without changing tabs" {
+  let app = stores.AppStore()
+  let ui = mount(RootShell(), provide: [app, stores.PlayerStore()])
+  ui.tap("App Settings")
+  app.requestPluginSettings("local")
+  await ui.idle()
+  ui.expect("Settings — local")
+  expect(app.utilityPages == ["settings", "plugin:local"] && app.activeTabIndex == 0)
+  ui.back()
+  ui.expect("Preferred Audio Quality")
+}

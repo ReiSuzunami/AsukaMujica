@@ -1,0 +1,124 @@
+pub fn navigationIcon(item: NavItem) -> string {
+  let hint = "{item.builtin} {item.icon} {item.title}".lower()
+  if ["chart", "rank", "排行", "榜"].any(k => hint.contains(k)) { return "chart.bar" }
+  if ["liked", "fav", "heart", "喜欢"].any(k => hint.contains(k)) { return "heart" }
+  if ["recent", "clock", "最近"].any(k => hint.contains(k)) { return "clock" }
+  if ["show", "podcast", "mic", "播客"].any(k => hint.contains(k)) { return "mic" }
+  if ["station", "roam", "waveform", "漫游", "电台"].any(k => hint.contains(k)) { return "waveform" }
+  if ["recommend", "discover", "sparkles", "推荐"].any(k => hint.contains(k)) { return "sparkles" }
+  if ["hot", "trend", "flame", "热门"].any(k => hint.contains(k)) { return "flame" }
+  if ["follow", "关注"].any(k => hint.contains(k)) { return "person.2" }
+  return "music.note.list"
+}
+
+pub fn displayProgramName(raw: string) -> string = raw.split("/").last()?.split("\\").last() ?? ""
+
+pub fn navigationTarget(p: PluginSnapshot, item: NavItem) -> DetailTarget? {
+  let title = item.title.trim()
+  if title.isEmpty() { return none }
+  if !item.page.trim().isEmpty() && p.can("browse") { return .browse(pluginId: p.id, page: item.page, title: title) }
+  if !p.can(item.builtin) { return none }
+  return match item.builtin {
+    "liked" => .liked(pluginId: p.id, title: title)
+    "savedAlbums" => .savedAlbums(pluginId: p.id, title: title)
+    "recent" => .recent(pluginId: p.id, title: title)
+    "shows" => .shows(pluginId: p.id, title: title)
+    "stations" => .stations(pluginId: p.id, title: title)
+    _ => none
+  }
+}
+
+/// Filters plugin navigation items for Discover: drops Library-owned builtins
+/// and any browse page already linked or titled by a home section so unique
+/// plugin browse destinations remain reachable without duplicating sections.
+pub fn discoverNavItems(p: PluginSnapshot, sections: [Section]) -> [NavItem] {
+  var out: [NavItem] = []
+  for item in p.meta().navigation {
+    let title = item.title.trim()
+    let page = item.page.trim()
+    if title.isEmpty() || page.isEmpty() || !p.can("browse") { continue }
+    let dup = sections.any(s =>
+      s.morePage.trim() == page
+      || s.links.any(l => l.page.trim() == page)
+      || (!s.title.trim().isEmpty() && s.title.trim().equals(title, ignoreCase: true))
+    )
+    if !dup { out.push(item) }
+  }
+  return out
+}
+
+/// Folds any non-duplicate plugin browse navigation items into home sections as
+/// a clean link-tile section (after the leading hero sections) so the Discover
+/// header stays single-row while every unique plugin destination stays reachable.
+pub fn sectionsWithNav(p: PluginSnapshot, sections: [Section]) -> [Section] {
+  let extra = discoverNavItems(p, sections)
+  if extra.isEmpty() { return sections }
+  let links = extra.map(item => Link(title: item.title.trim(), page: item.page.trim()))
+  let navSection = Section(links: links)
+  let insertAt = min(2, sections.count())
+  var out: [Section] = []
+  for (i, s) in sections.enumerated() {
+    if i == insertAt { out.push(navSection) }
+    out.push(s)
+  }
+  if insertAt >= sections.count() { out.push(navSection) }
+  return out
+}
+pub struct CarouselItem { key: string; name: string; cover: string; subtitle: string; target: DetailTarget }
+pub enum SectionItem {
+  header
+  heading(title: string, subtitle: string)
+  actions(sectionIndex: int)
+  track(sectionIndex: int, index: int, value: Track)
+  albumsHeading
+  media(name: string, cover: string, subtitle: string, target: DetailTarget)
+  carousel(items: [CarouselItem])
+  featureTiles(items: [CarouselItem])
+  station(value: Station)
+  more(target: DetailTarget)
+  empty(message: string)
+  footer
+}
+pub struct SectionRow { key: string; item: SectionItem }
+// Asuka List virtualizes one keyed sequence, including its header and footer.
+pub fn sectionRows(pid: string, sections: [Section], queueAll: bool, carouselMode: bool = false) -> [SectionRow] {
+  var rows = [SectionRow(key: "header", item: .header)]
+  for (j, s) in sections.enumerated() {
+    let singleStation = s.stations.count() == 1 && s.stations[0].name == s.title && s.tracks.isEmpty() && s.albums.isEmpty() && s.artists.isEmpty() && s.playlists.isEmpty() && s.shows.isEmpty() && s.links.isEmpty()
+    let title = if singleStation { "" } else { s.title }
+    if !title.isEmpty() || !s.subtitle.isEmpty() { rows.push(SectionRow(key: "{j}-heading", item: .heading(title: title, subtitle: s.subtitle))) }
+    let start = rows.count()
+    if !s.tracks.isEmpty() { rows.push(SectionRow(key: "{j}-actions", item: .actions(sectionIndex: j))) }
+    for (i, t) in s.tracks.enumerated() { rows.push(SectionRow(key: "{j}-track-{i}-{t.id}", item: .track(sectionIndex: j, index: i, value: t))) }
+    if queueAll && !s.albums.isEmpty() { rows.push(SectionRow(key: "{j}-albums", item: .albumsHeading)) }
+    var cards: [CarouselItem] = []
+    for (i, a) in s.albums.enumerated() {
+      let card = CarouselItem(key: "{j}-albums-{i}-{a.id}", name: a.name, cover: a.imageUrl, subtitle: a.artistNames(), target: .album(pluginId: pid, id: a.id, title: a.name))
+      if carouselMode { cards.push(card) } else { rows.push(mediaRow(card)) }
+    }
+    if !cards.isEmpty() && !s.artists.isEmpty() { rows.push(SectionRow(key: "{j}-album-strip", item: cardStrip(cards))); cards = [] }
+    for (i, a) in s.artists.enumerated() { rows.push(SectionRow(key: "{j}-artists-{i}-{a.id}", item: .media(name: a.name, cover: a.imageUrl, subtitle: "", target: .artist(pluginId: pid, id: a.id, title: a.name)))) }
+    for (i, a) in s.playlists.enumerated() {
+      let card = CarouselItem(key: "{j}-playlists-{i}-{a.id}", name: a.name, cover: a.imageUrl, subtitle: a.owner, target: .playlist(pluginId: pid, id: a.id, title: a.name))
+      if carouselMode { cards.push(card) } else { rows.push(mediaRow(card)) }
+    }
+    for (i, a) in s.shows.enumerated() {
+      let card = CarouselItem(key: "{j}-shows-{i}-{a.id}", name: a.name, cover: a.imageUrl, subtitle: a.publisher, target: .show(pluginId: pid, id: a.id, title: a.name))
+      if carouselMode { cards.push(card) } else { rows.push(mediaRow(card)) }
+    }
+    for (i, a) in s.links.enumerated() {
+      let card = CarouselItem(key: "{j}-links-{i}-{a.page}", name: a.title, cover: a.imageUrl, subtitle: a.subtitle, target: .browse(pluginId: pid, page: a.page, title: a.title))
+      if carouselMode { cards.push(card) } else { rows.push(mediaRow(card)) }
+    }
+    if !cards.isEmpty() { rows.push(SectionRow(key: "{j}-strip", item: cardStrip(cards))) }
+    for (i, a) in s.stations.enumerated() { rows.push(SectionRow(key: "{j}-station-{i}-{a.id}", item: .station(value: a))) }
+    if rows.count() == start && !s.empty.isEmpty() { rows.push(SectionRow(key: "{j}-empty", item: .empty(message: s.empty))) }
+    if !s.morePage.isEmpty() { rows.push(SectionRow(key: "{j}-more", item: .more(target: .browse(pluginId: pid, page: s.morePage, title: s.title)))) }
+  }
+  rows.push(SectionRow(key: "footer", item: .footer))
+  return rows
+}
+
+fn cardStrip(cards: [CarouselItem]) -> SectionItem = if cards.all(c => c.cover.isEmpty()) { .featureTiles(items: cards) } else { .carousel(items: cards) }
+
+fn mediaRow(c: CarouselItem) -> SectionRow = SectionRow(key: c.key, item: .media(name: c.name, cover: c.cover, subtitle: c.subtitle, target: c.target))

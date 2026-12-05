@@ -1,0 +1,93 @@
+import ../theme
+import ../stores
+import platform/clock
+
+pub component MiniPlayer {
+  use app: stores.AppStore
+  use player: stores.PlayerStore
+  let env = environment()
+  let t = app.themeTokens
+  let pal = player.albumPalette
+  let targetBgHex = miniPlayerBgHex(t.surfaceContainerHigh, pal.surfaceContainer, pal.hasColor, env.dark)
+  let targetPrimaryHex = miniPlayerAccentHex(t.primary, pal.primary, pal.hasColor)
+  let targetInkHex = t.onSurface
+  let targetSubInkHex = t.onSurfaceVariant
+
+  state appliedDark = peek(app.themeDark)
+  state curBgHex = peek(targetBgHex)
+  state curPrimaryHex = peek(targetPrimaryHex)
+  state curInkHex = peek(targetInkHex)
+  state curSubInkHex = peek(targetSubInkHex)
+  state paletteSeq = 0
+  state holdPalette = false
+
+  fn openNowPlaying() {
+    animate(theme.motion(theme.sheetOpen, env.reduceMotion)) {
+      player.nowPlayingSubpage = "cover"
+      player.sheetPullActive = false
+      player.sheetPullDelta = 0.0
+      player.nowPlayingOpen = true
+    }
+  }
+
+  // Slide first, then smoothly cross-fade pill background, edge scrims, progress accent,
+  // and text/icon ink together via monotonic frame ticks once the track settles in place.
+  // Driving all colors in lockstep (without Android's separate GradientDrawable ValueAnimator)
+  // guarantees a quick second drag freezes at the exact visible RGB color so the edge scrims
+  // never mismatch the pill background. Light/dark flips always snap immediately.
+  task((app.themeDark, targetBgHex, targetPrimaryHex, targetInkHex, targetSubInkHex, holdPalette)) {
+    paletteSeq += 1
+    let pseq = paletteSeq
+    if app.themeDark != appliedDark {
+      appliedDark = app.themeDark
+      curBgHex = targetBgHex
+      curPrimaryHex = targetPrimaryHex
+      curInkHex = targetInkHex
+      curSubInkHex = targetSubInkHex
+      return
+    }
+    if holdPalette { return }
+    if curBgHex == targetBgHex && curPrimaryHex == targetPrimaryHex && curInkHex == targetInkHex && curSubInkHex == targetSubInkHex { return }
+    if env.reduceMotion {
+      curBgHex = targetBgHex
+      curPrimaryHex = targetPrimaryHex
+      curInkHex = targetInkHex
+      curSubInkHex = targetSubInkHex
+      return
+    }
+    let fromBg = curBgHex
+    let fromPrimary = curPrimaryHex
+    let fromInk = curInkHex
+    let fromSub = curSubInkHex
+    let durationMs = 380
+    let startAt = clock.monotonic()
+    for await _ in frames() {
+      if pseq != paletteSeq || holdPalette { return }
+      let elapsed = (clock.monotonic() - startAt).milliseconds()
+      if elapsed >= durationMs {
+        curBgHex = targetBgHex
+        curPrimaryHex = targetPrimaryHex
+        curInkHex = targetInkHex
+        curSubInkHex = targetSubInkHex
+        return
+      }
+      let eased = easeInOutQuad(float(elapsed) / float(durationMs))
+      curBgHex = lerpHexColor(fromBg, targetBgHex, eased)
+      curPrimaryHex = lerpHexColor(fromPrimary, targetPrimaryHex, eased)
+      curInkHex = lerpHexColor(fromInk, targetInkHex, eased)
+      curSubInkHex = lerpHexColor(fromSub, targetSubInkHex, eased)
+    }
+    if pseq == paletteSeq && !holdPalette {
+      curBgHex = targetBgHex; curPrimaryHex = targetPrimaryHex
+      curInkHex = targetInkHex; curSubInkHex = targetSubInkHex
+    }
+  }
+
+  let cardBg = theme.hexColor(curBgHex, .secondaryBackground)
+  let barAccent = theme.hexColor(curPrimaryHex, .accent)
+  let shownOnSurface = theme.hexColor(curInkHex, .label)
+  MiniPlayerCarousel(cardBg, barAccent, shownOnSurface, curInkHex, curSubInkHex) {
+    on holdPaletteChanged(holding) { holdPalette = holding }
+    on openNowPlaying { openNowPlaying() }
+  }
+}

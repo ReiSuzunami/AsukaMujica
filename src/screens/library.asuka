@@ -1,0 +1,197 @@
+import mygo_core
+import ../theme
+import ../models
+import ../components
+import ../stores
+import std/json
+struct Capability { title: string; icon: string; target: models.DetailTarget }
+component LibraryCapRow(cap: Capability, index: int, count: int) {
+  use app: stores.AppStore
+  let rowRef = Ref()
+  Row {
+    ref: rowRef
+    style: theme.segmentedItem; radius: theme.segmentedCorners(index, count); clip: true
+    background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
+    opacity: if rowRef.pressed { 0.76 } else { 1.0 }
+    role: .button; label: cap.title; on press { push(Detail(cap.target)) }
+    if cap.icon == "album" { mygo_core.MyGoIcon { name: "album"; sizeDp: 24; width: 24; height: 24; color: app.themeTokens.onSurfaceVariant; label: "" } }
+    else { Symbol(cap.icon) { width: 24; height: 24; color: theme.hexColor(app.themeTokens.onSurfaceVariant, .secondaryLabel) } }
+    Text(cap.title) { grow: 1 }; Symbol("chevron.right")
+  }
+}
+fn capabilities(p: models.PluginSnapshot) -> [Capability] {
+  var rows: [Capability] = []
+  if p.can("liked") { rows.push(Capability(title: tr.libraryLikedSongs(), icon: "heart", target: .liked(pluginId: p.id, title: tr.libraryLikedSongs()))) }
+  if p.can("savedAlbums") { rows.push(Capability(title: tr.librarySavedAlbums(), icon: "album", target: .savedAlbums(pluginId: p.id, title: tr.librarySavedAlbums()))) }
+  if p.can("recent") { rows.push(Capability(title: tr.libraryRecent(), icon: "clock", target: .recent(pluginId: p.id, title: tr.libraryRecent()))) }
+  if p.can("shows") { rows.push(Capability(title: tr.libraryShows(), icon: "mic", target: .shows(pluginId: p.id, title: tr.libraryShows()))) }
+  if p.can("stations") { rows.push(Capability(title: tr.libraryStations(), icon: "waveform", target: .stations(pluginId: p.id, title: tr.libraryStations()))) }
+  return rows
+}
+pub screen Library {
+  use app: stores.AppStore
+  use player: stores.PlayerStore
+  let env = environment()
+  let side = theme.contentSideInset(env.width, env.safeLeft, env.safeRight)
+  let roomH = env.height - env.safeTop - env.safeBottom
+  let liftBottom = if player.hasTrack() && !player.nowPlayingOpen { 96.0 + env.safeBottom } else { 40.0 + env.safeBottom }
+  let active = app.activePlugin()
+  let caps = if let p = active { capabilities(p) } else { [] }
+  state loading = false
+  state lists: [models.Playlist] = []
+  state editing = ""
+  state name = ""
+  state code = ""
+  state message = ""
+  task("{active?.id ?? ""}|{app.contentGeneration}") {
+    editing = ""; lists = []; code = ""; loading = false
+    if let p = active, p.can("playlists") {
+      loading = true
+      let r = await app.callPlugin(p.id, "playlists")
+      loading = false
+      if r.ok { lists = try json.decode<[models.Playlist]?>(r.data) ?? [] } else { code = r.code; message = r.message }
+    }
+  }
+  async fn change(pid: string, method: string, params: [string: string]) {
+    let r = await app.callPlugin(pid, method, json.encode(params)); report(r); if r.ok { app.contentGeneration += 1 }
+  }
+  let deletePrompt = tr.libraryDeleteConfirm()
+  let signOutTitle = tr.librarySignOut()
+  let cancelTitle = tr.actionCancel()
+  fn confirmSignOut(p: models.PluginSnapshot, accountName: string) {
+    alert(signOutTitle, message: "{accountName} · {p.displayName()}", actions: [
+      .button(title: cancelTitle, role: .cancel),
+      .button(title: signOutTitle, icon: "rectangle.portrait.and.arrow.right", role: .destructive, run: () => { report(await app.signOut(p.id)) }),
+    ])
+  }
+  fn playlistActions(p: models.PluginSnapshot, pl: models.Playlist) -> [Action] {
+    var items: [Action] = []
+    if p.can("renamePlaylist") { items.push(.button(title: tr.libraryRename(), run: () => { editing = pl.id; name = pl.name })) }
+    if p.can("deletePlaylist") {
+      items.push(.button(title: tr.libraryDelete(), role: .destructive, run: () => {
+        alert(deletePrompt, message: pl.name, actions: [.button(title: tr.actionCancel(), role: .cancel), .button(title: tr.libraryDelete(), role: .destructive, run: () => { await change(p.id, "deletePlaylist", ["id": pl.id]) })])
+      }))
+    }
+    return items
+  }
+  title: tr.tabLibrary()
+  toolbar {
+    Button(tr.appSettingsTitle()) { style: theme.iconButton; icon: "gearshape"; on press { app.openSettings() } }
+  }
+  if let p = active, app.accountFor(p.id).isNone() && code == "signIn" {
+    Column { grow: 1
+      FallbackSourceRow(2)
+      Column { grow: 1; align: .center; padding: [0, side]; gap: 12
+        View { grow: 1 }
+        if roomH < 460.0 {
+          Row { shrink: 0; style: theme.card; width: min(560.0, env.width - 2.0 * side); gap: 12; align: .center; background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
+            components.Artwork(p.id, "") { size: 48; cornerRadius: 16; seedKey: p.id; monogram: p.displayName().slice(0, 1) }
+            Column { grow: 1; minWidth: 0; gap: 2
+              Text(p.displayName()) { style: theme.cardTitle; lines: 1 }
+              Text(tr.librarySignInPrompt()) { font: .footnote; color: .secondaryLabel; lines: 1 }
+            }
+            if p.can("signIn") { Button(tr.librarySignIn()) { variant: .filled; icon: "person.circle"; minHeight: 48; shrink: 0; on press { report(await app.startSignIn(p.id)) } } }
+          }
+        } else {
+          Column { shrink: 0; style: theme.card; width: min(420.0, env.width - 2.0 * side); align: .center; background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
+            components.Artwork(p.id, "") { size: 56; cornerRadius: 18; seedKey: p.id; monogram: p.displayName().slice(0, 1) }
+            Column { align: .center; gap: 2
+              Text(p.displayName()) { style: theme.pageSection }
+              Text(tr.librarySignInPrompt()) { font: .callout; color: .secondaryLabel }
+            }
+            if p.can("signIn") { Button(tr.librarySignIn()) { variant: .filled; icon: "person.circle"; on press { report(await app.startSignIn(p.id)) } } }
+          }
+        }
+        View { grow: 1 }
+      }
+      OfflineLibraryCard()
+      View { height: liftBottom }
+    }
+  } else if let p = active {
+    Scroll {
+      Column { gap: 8
+        FallbackSourceRow(2)
+        Row {
+          style: theme.card; margin: [8, side, 0, side]; gap: 12; align: .center; background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
+          if let a = app.accountFor(p.id) {
+            components.Artwork(p.id, a.imageUrl) { size: 48; cornerRadius: 24; seedKey: a.name; monogram: a.name.slice(0, 1) }
+            Column { grow: 1; minWidth: 0; gap: 2; Text(a.name) { style: theme.cardTitle; lines: 1 }; Text(p.displayName()) { font: .footnote; lines: 1; color: .secondaryLabel } }
+            if p.can("signOut") {
+              components.CircleAction("rectangle.portrait.and.arrow.right", tr.librarySignOut()) {
+                on activate { confirmSignOut(p, a.name) }
+              }
+            }
+          } else {
+            components.Artwork(p.id, "") { size: 48; cornerRadius: 24; seedKey: p.id; monogram: p.displayName().slice(0, 1) }
+            Column { grow: 1; minWidth: 0; gap: 2; Text(tr.libraryNotSignedIn()) { style: theme.cardTitle; lines: 1 }
+              if p.can("signIn") { Text(tr.librarySignInPrompt()) { font: .footnote; lines: 1; color: .secondaryLabel } }
+            }
+            if p.can("signIn") {
+              components.CircleAction("person.circle", tr.librarySignIn()) {
+                emphasized: true
+                on activate { report(await app.startSignIn(p.id)) }
+              }
+            }
+          }
+        }
+        OfflineLibraryCard()
+        if !caps.isEmpty() {
+          Column { padding: [16, side, 0, side]; gap: 2
+            for (i, cap) in caps.enumerated() key cap.icon {
+              LibraryCapRow(cap, i, caps.count())
+            }
+          }
+        }
+        if p.can("playlists") {
+          Row { padding: [16, side, 0, side]; align: .center; gap: 8
+            Text(tr.libraryPlaylists()) { style: theme.pageSection; grow: 1; minWidth: 0 }
+            if p.can("createPlaylist") {
+              components.CircleAction("plus", tr.libraryCreatePlaylist()) {
+                emphasized: true
+                on activate { editing = "+"; name = "" }
+              }
+            }
+          }
+          if !editing.isEmpty() {
+            Column { style: theme.card; margin: [0, side]; background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
+              TextField { bind text: name; placeholder: tr.libraryPlaylistName() }
+              Row { gap: 8
+                Button(if editing == "+" { tr.libraryCreate() } else { tr.libraryRename() }) {
+                  grow: 1; basis: 0; minHeight: 48; icon: "checkmark"; disabled: name.trim().isEmpty()
+                  on press {
+                    if editing == "+" { await change(p.id, "createPlaylist", ["name": name.trim()]) } else { await change(p.id, "renamePlaylist", ["id": editing, "name": name.trim()]) }
+                  }
+                }
+                Button(tr.actionCancel()) { grow: 1; basis: 0; minHeight: 48; variant: .bordered; on press { editing = "" } }
+              }
+            }
+          }
+          if loading { components.Busy(36) } else if !code.isEmpty() { Problem(p.id, code, message) { on retry { app.contentGeneration += 1 } } } else if lists.isEmpty() { Row { padding: [0, side]; Text(tr.emptyPlaylists()) } }
+          for pl in lists key pl.id {
+            Row {
+              align: .center
+              MediaCard(p.id, pl.name, pl.imageUrl, pl.owner) {
+                grow: 1; minWidth: 0
+                on open { push(Detail(.playlist(pluginId: p.id, id: pl.id, title: pl.name))) }
+              }
+              if pl.mine && !pl.fixed && (p.can("renamePlaylist") || p.can("deletePlaylist")) {
+                Button("") {
+                  style: theme.iconButton; margin: [0, side - 12.0, 0, 0]; label: tr.sourceMore()
+                  icon: "ellipsis"
+                  menu: playlistActions(p, pl)
+                }
+              }
+            }
+          }
+        }
+        components.MiniPlayerClearance()
+      }
+    }
+  } else {
+    Column {
+      grow: 1
+      OfflineLibraryCard()
+      NoSources()
+    }
+  }
+}

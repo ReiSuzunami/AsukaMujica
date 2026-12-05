@@ -1,0 +1,141 @@
+import mygo_core
+import std/qrcode
+
+fn bridgeHaptic(kind: string) {
+  do { let host = try mygo_core.MyGoHost(); try host.haptic(kind) } catch _ {}
+}
+
+fn bridgeAnimatorDurationScale() -> float {
+  do { let host = try mygo_core.MyGoHost(); return try host.animatorDurationScale() } catch _ { return 1.0 }
+}
+
+async fn bridgeCallPlugin(pluginId: string, method: string, paramsJson: string) -> mygo_core.CallResult {
+  do {
+    let host = try mygo_core.MyGoHost()
+    return try await host.call(pluginId, method, paramsJson)
+  } catch e { return failResult("internalError", e.message) }
+}
+
+async fn bridgeCancelSignIn(pluginId: string, attemptId: string) {
+  do {
+    let host = try mygo_core.MyGoHost()
+    let _ = try await host.cancelSignIn(pluginId, attemptId)
+  } catch _ {}
+}
+
+fn bridgeResumeWebSignIn(pluginId: string) -> bool {
+  do { let host = try mygo_core.MyGoHost(); return try host.resumeWebSignIn(pluginId) } catch _ { return false }
+}
+
+fn bridgeClearSignInState(pluginId: string) -> bool {
+  do { let host = try mygo_core.MyGoHost(); try host.clearSignInState(pluginId); return true } catch _ { return false }
+}
+
+async fn bridgeExportQrPng(qrText: string) -> mygo_core.CallResult {
+  do {
+    let code = try qrcode.encode(qrText, correction: .medium)
+    let host = try mygo_core.MyGoHost()
+    return try await host.exportQrPng(code.size, code.modules)
+  } catch e { return failResult("internalError", e.message) }
+}
+
+fn bridgeGetSetting(pluginId: string, key: string) -> string {
+  do { let host = try mygo_core.MyGoHost(); return try host.getSetting(pluginId, key) } catch _ { return "" }
+}
+
+fn bridgeSetLanguage(lang: string) {
+  do { let host = try mygo_core.MyGoHost(); try host.setLanguage(lang) } catch _ {}
+}
+
+async fn bridgeResolveArtwork(pluginId: string, url: string, sizePx: int) -> string {
+  let trimmed = url.trim()
+  if trimmed.isEmpty() || (pluginId.isEmpty() && !trimmed.hasPrefix("https://")) { return "" }
+  do {
+    let host = try mygo_core.MyGoHost()
+    return try await host.resolveArtwork(pluginId, trimmed, sizePx)
+  } catch _ { return "" }
+}
+
+async fn bridgeGrantProcess(pluginId: string, granted: bool) -> mygo_core.CallResult {
+  do {
+    let host = try mygo_core.MyGoHost()
+    return try await host.grantProcess(pluginId, granted)
+  } catch e { return failResult("internalError", e.message) }
+}
+
+async fn bridgeReloadPlugin(pluginId: string) -> mygo_core.CallResult {
+  do {
+    let host = try mygo_core.MyGoHost()
+    return try await host.reloadPlugin(pluginId)
+  } catch e { return failResult("internalError", e.message) }
+}
+
+async fn bridgeRemovePlugin(pluginId: string) -> mygo_core.CallResult {
+  do {
+    let host = try mygo_core.MyGoHost()
+    return try await host.removePlugin(pluginId)
+  } catch e { return failResult("internalError", e.message) }
+}
+
+async fn bridgePickDownloadDir() -> mygo_core.CallResult {
+  do {
+    let dl = try mygo_core.MyGoDownload()
+    return try await dl.pickDownloadDir()
+  } catch e { return failResult("internalError", e.message) }
+}
+
+fn bridgeResetDownloadDir() -> string {
+  do {
+    let dl = try mygo_core.MyGoDownload()
+    let label = try dl.resetDownloadDir()
+    return if !label.isEmpty() { label } else { "Music/AsukaMujica" }
+  } catch _ { return "Music/AsukaMujica" }
+}
+
+async fn bridgeEnqueueDownload(track: mygo_core.QueueTrack, quality: string) -> mygo_core.CallResult {
+  do {
+    let dl = try mygo_core.MyGoDownload()
+    return try await dl.enqueue(track, quality)
+  } catch e { return failResult("internalError", e.message) }
+}
+
+fn bridgeCancelDownload(downloadId: string) {
+  do { let dl = try mygo_core.MyGoDownload(); try dl.cancel(downloadId) } catch _ {}
+}
+
+async fn bridgeDeleteDownload(downloadId: string, deleteFile: bool) -> mygo_core.CallResult {
+  do {
+    let dl = try mygo_core.MyGoDownload()
+    return try await dl.deleteDownload(downloadId, deleteFile)
+  } catch e { return failResult("internalError", e.message) }
+}
+
+fn bridgeClearFinishedDownloads() {
+  do { let dl = try mygo_core.MyGoDownload(); try dl.clearFinished() } catch _ {}
+}
+
+async fn bridgeOfflineLyrics(downloadId: string) -> string {
+  if downloadId.trim().isEmpty() { return "" }
+  do {
+    let dl = try mygo_core.MyGoDownload()
+    return try await dl.offlineLyrics(downloadId)
+  } catch _ { return "" }
+}
+
+async fn bridgeSearchCommunity(query: string, page: int) -> mygo_core.CallResult {
+  do {
+    let market = try mygo_core.MyGoMarket()
+    return try await market.searchCommunity(query, page)
+  } catch e { return failResult("internalError", e.message) }
+}
+
+fn bridgeDiscardPendingSync(pendingId: string) {
+  do { let market = try mygo_core.MyGoMarket(); try market.discardPending(pendingId) } catch _ {}
+}
+
+async fn bridgeCheckUpdate(pluginId: string) -> mygo_core.CallResult {
+  do {
+    let market = try mygo_core.MyGoMarket()
+    return try await market.checkUpdate(pluginId)
+  } catch e { return failResult("internalError", e.message) }
+}

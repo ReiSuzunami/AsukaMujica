@@ -1,0 +1,375 @@
+import mygo_core
+import ./src/theme
+import ./src/models
+import ./src/stores
+import ./src/components
+import ./src/screens
+
+test "app settings exposes download location, opens downloads manager, and omits GitHub mirror" {
+  let app = stores.AppStore()
+  let ui = mount(screens.AppSettingsBody(), provide: [app, stores.PlayerStore()])
+  ui.expect("Download Location")
+  ui.expect("Music/AsukaMujica")
+  ui.expect("Choose Folder")
+  ui.expectNo("GitHub Mirror")
+  ui.expectNo("Reset Default")
+  app.downloadDirLabel = "Music/HiRes"
+  app.downloadDirCustom = true
+  ui.expect("Music/HiRes")
+  ui.expect("Reset Default")
+  ui.tap("Reset Default")
+  expect(!app.downloadDirCustom && app.downloadDirLabel == "Music/AsukaMujica")
+}
+
+test "DownloadsBody renders active progress, completed saved path, and failed items" {
+  let app = stores.AppStore()
+  app.downloads = [
+    mygo_core.DownloadItem(id: "d1", pluginId: "demo", trackId: "t1", title: "Active Song", artist: "Singer", quality: "lossless", status: "downloading", bytesRead: 2097152, totalBytes: 4194304, fileName: "", savedPath: "", errorCode: "", error: ""),
+    mygo_core.DownloadItem(id: "d2", pluginId: "demo", trackId: "t2", title: "Saved Song", artist: "Artist", quality: "high", status: "completed", bytesRead: 3145728, totalBytes: 3145728, fileName: "Artist - Saved Song.mp3", savedPath: "Music/AsukaMujica/Artist - Saved Song.mp3", errorCode: "", error: ""),
+    mygo_core.DownloadItem(id: "d3", pluginId: "demo", trackId: "t3", title: "Failed Song", artist: "Band", quality: "high", status: "failed", bytesRead: 0, totalBytes: 0, fileName: "", savedPath: "", errorCode: "unavailable", error: "HTTP 404"),
+  ]
+  let ui = mount(screens.DownloadsBody(), provide: [app, stores.PlayerStore()])
+  ui.expect("Active Song")
+  ui.expect("2.0 MB / 4.0 MB (50%)")
+  ui.expect("Saved Song")
+  ui.expect("Saved · Music/AsukaMujica/Artist - Saved Song.mp3")
+  ui.expect("Failed Song")
+  ui.expect("Clear History")
+  ui.expect("More")
+  ui.expect("Remove Record")
+  expect(stores.formatError("permission", "revoked") == "Permission denied: revoked")
+  expect(stores.formatError("not_found", "") == "Requested item or plugin was not found")
+}
+
+test "Readable content keeps phone insets and centers a 720dp wide column" {
+  expect(theme.contentSideInset(411.0) == 16.0)
+  expect(theme.contentSideInset(834.0) == 57.0)
+  expect(theme.contentSideInset(914.0) == 97.0)
+  expect(theme.contentSideInset(834.0, 0.0, 48.0) == 64.0)
+}
+
+test "Discover offers neutral onboarding and opens Sources" {
+  let app = stores.AppStore()
+  let ui = mount(RootShell(), provide: [app, stores.PlayerStore()])
+  ui.expect("No music sources installed")
+  for t in ui.texts() { expect(!t.lower().contains("netease") && !t.lower().contains("youtube")) }
+  ui.tap("Add Music Source"); expect(app.activeTabIndex == 0); ui.expect("Installed Sources")
+}
+
+test "Search retains previous results during refresh then clears from the inline button" {
+  let app = stores.AppStore()
+  app.plugins = [models.PluginSnapshot(id: "demo")]
+  var latest = ""
+  var albumRequests = 0
+  let ui = mount(screens.SearchBody((pid, params) => {
+    latest = "{pid} {params}"
+    if pid == "other" { await sleep(500ms); return stores.failResult("setup", "Source unavailable") }
+    let album = params.contains("albums")
+    if album { albumRequests += 1; await sleep(500ms) }
+    return mygo_core.CallResult(ok: true, code: "", message: "", data: if album { "\{\"albums\":[\{\"id\":\"b\",\"name\":\"New record\"\}]\}" } else { "\{\"tracks\":[\{\"id\":\"a\",\"name\":\"Old song\"\}]\}" })
+  }), provide: [app, stores.PlayerStore()])
+  ui.type("music", into: "Search music…")
+  ui.submit("Search music…")
+  await ui.idle()
+  ui.expect("Old song")
+  ui.tap("Albums")
+  await sleep(100ms)
+  expect(latest.contains("albums"))
+  ui.expect("Old song"); ui.expectNo("New record")
+  await sleep(500ms)
+  await ui.idle()
+  ui.expect("New record"); ui.expectNo("Old song")
+  ui.refresh("New record")
+  await sleep(100ms)
+  expect(albumRequests == 2 && latest.contains("\"offset\":0"))
+  ui.expect("New record"); ui.expectNo("Loading…")
+  await sleep(500ms); await ui.idle()
+  app.plugins = [models.PluginSnapshot(id: "demo"), models.PluginSnapshot(id: "other")]
+  app.selectedPluginId = "other"
+  await sleep(100ms)
+  ui.expectNo("New record")
+  await sleep(500ms)
+  await ui.idle()
+  ui.expect(stores.formatError("setup", "Source unavailable"))
+  ui.expectNo("New record")
+  expect(latest.contains("other") && latest.contains("music"))
+  ui.tap("Clear search")
+  await ui.idle()
+  ui.expectNo("New record"); ui.expect("Enter a song, artist, album, or playlist to search")
+}
+
+test "album row replaces cover and duplicate metadata with a track number" {
+  let album = models.Album(name: "Record", imageUrl: "cover")
+  let track = models.Track(name: "Song", artists: [models.Artist(name: "Artist")], album: album)
+  let ui = mount(components.TrackRow("demo", track) {
+    hideCover: true; indexLabel: "07"; hideAlbumSubtitle: "Record"; hideArtistSubtitle: "Artist"
+  }, provide: [stores.AppStore(), stores.PlayerStore()])
+  ui.expect("07"); ui.expect("Song"); ui.expectNo("Artist · Record"); ui.expectNo("0:00")
+  let standard = mount(components.TrackRow("demo", track), provide: [stores.AppStore(), stores.PlayerStore()])
+  standard.expect("Artist · Record")
+  let playing = mount(components.TrackRow("demo", track) { active: true; hideCover: true; indexLabel: "07" }, provide: [stores.AppStore(), stores.PlayerStore()])
+  playing.expect("Song"); playing.expectNo("07")
+}
+
+test "utility Back unwinds the visible history and never cycles" {
+  let app = stores.AppStore()
+  let ui = mount(RootShell(), provide: [app, stores.PlayerStore()])
+  ui.tap("App Settings"); ui.tap("Music Sources")
+  app.openSettings(); expect(app.utilityPages == ["settings"])
+  app.openSources(); app.openSources(); app.requestPluginSettings("demo")
+  ui.expect("Settings — demo")
+  ui.back(); ui.expect("Installed Sources")
+  ui.tap("Back"); ui.expect("Preferred Audio Quality")
+  ui.back(); expect(app.utilityPages.isEmpty()); ui.expect("Discover")
+}
+
+test "icon-first controls keep identical dimensions across active and inactive states" {
+  let app = stores.AppStore()
+  var installedW = 0.0; var installedH = 0.0
+  var installW = 0.0; var installH = 0.0
+  var activeSelW = 0.0; var activeSelH = 0.0
+  var inactiveSelW = 0.0; var inactiveSelH = 0.0
+  var pillOffW = 0.0; var pillOnW = 0.0
+  var heroOffW = 0.0; var heroOnW = 0.0
+  var taps = 0
+  let ui = mount(Column {
+    Row {
+      View { on layout(f) { installedW = f.width; installedH = f.height }
+        components.CircleAction("checkmark", "Installed") { interactive: false; flushEnd: false }
+      }
+      View { on layout(f) { installW = f.width; installH = f.height }
+        components.CircleAction("square.and.arrow.down", "Install") { emphasized: true; flushEnd: false; on activate { taps += 1 } }
+      }
+    }
+    Row {
+      View { on layout(f) { activeSelW = f.width; activeSelH = f.height }; components.SelectionIndicator(true) }
+      View { on layout(f) { inactiveSelW = f.width; inactiveSelH = f.height }; components.SelectionIndicator(false) }
+    }
+    Row {
+      View { on layout(f) { pillOffW = f.width }; components.Pill("Option", false) }
+      View { on layout(f) { pillOnW = f.width }; components.Pill("Option", true) }
+    }
+    Row {
+      View { on layout(f) { heroOffW = f.width }; components.Pill("Subscribe", false, icon: "plus") { minPillWidth: 144 } }
+      View { on layout(f) { heroOnW = f.width }; components.Pill("Subscribed", true, icon: "checkmark") { minPillWidth: 144 } }
+    }
+  }, provide: app)
+  await ui.idle()
+  expect(installedW == 48.0 && installedH == 48.0 && installW == installedW && installH == installedH)
+  expect(activeSelW == 28.0 && activeSelH == 28.0 && inactiveSelW == activeSelW && inactiveSelH == activeSelH)
+  expect(pillOffW > 0.0 && pillOnW == pillOffW)
+  expect(heroOffW == 144.0 && heroOnW == heroOffW)
+  ui.tap("Install"); expect(taps == 1)
+}
+
+test "unavailable track row keeps icon-only trailing slot with accessible label" {
+  let track = models.Track(id: "locked", name: "VIP Song", unavailable: true)
+  let ui = mount(components.TrackRow("demo", track), provide: [stores.AppStore(), stores.PlayerStore()])
+  ui.expect("VIP Song, Unavailable")
+  ui.expectNo("Unavailable")
+}
+
+test "app settings switches lyrics style between Spotify default and Apple Music" {
+  let app = stores.AppStore()
+  expect(app.lyricsStyle == "spotify")
+  let ui = mount(screens.AppSettingsBody(), provide: [app, stores.PlayerStore()])
+  ui.expect("Lyrics Style")
+  ui.tap("Apple Music")
+  expect(app.lyricsStyle == "apple")
+  ui.tap("Spotify")
+  expect(app.lyricsStyle == "spotify")
+}
+
+test "app settings switches appearance mode and adapts semantic like-heart red for light and dark" {
+  expect(stores.normalizeThemeMode("dark") == "dark")
+  expect(stores.normalizeThemeMode("light") == "light")
+  expect(stores.normalizeThemeMode("unknown") == "system")
+  expect(theme.likeHeartHex(false) == "#D92646")
+  expect(theme.likeHeartHex(true) == "#FF4D6D")
+  expect(theme.likeHeartHex(false) != theme.likeHeartHex(true))
+  let darkTokens = theme.fallbackTokens(true)
+  let fallbackPal = theme.albumPaletteFromTokens(darkTokens)
+  expect(fallbackPal.primaryContainer == darkTokens.secondaryContainer && fallbackPal.onPrimaryContainer == darkTokens.onSecondaryContainer)
+  let app = stores.AppStore()
+  expect(app.themeMode == "system")
+  let ui = mount(screens.AppSettingsBody(), provide: [app, stores.PlayerStore()])
+  ui.expect("Appearance")
+  ui.tap("Dark")
+  expect(app.themeMode == "dark")
+  ui.tap("Light")
+  expect(app.themeMode == "light")
+  ui.tap("System")
+  expect(app.themeMode == "system")
+}
+
+test "Library exposes Downloaded entry offline and OfflineLibrary lists playable downloads" {
+  let app = stores.AppStore()
+  let player = stores.PlayerStore()
+  let saved = mygo_core.DownloadItem(
+    id: "dl-1",
+    pluginId: "demo",
+    trackId: "song-1",
+    title: "Snowy Jiangnan",
+    artist: "Liyue",
+    quality: "high",
+    status: "completed",
+    bytesRead: 9437184,
+    totalBytes: 9437184,
+    fileName: "Liyue - Snowy Jiangnan.mp3",
+    savedPath: "Music/AsukaMujica/Liyue - Snowy Jiangnan.mp3",
+    errorCode: "",
+    error: "",
+    album: "Single",
+    durationMs: 236000,
+    artworkPath: "",
+  )
+  let q = stores.toOfflineQueueTrack(saved)
+  expect(q.pluginId == "__offline__" && q.trackId == "dl-1" && q.album == "Single" && q.durationMs == 236000 && !q.remoteMode)
+
+  // Even with zero plugins installed, Library surfaces the Downloaded card.
+  app.downloads = [saved]
+  let libUi = mount(screens.Library(), provide: [app, player])
+  libUi.expect("Downloaded")
+  libUi.expect("1 tracks")
+
+  let offlineUi = mount(screens.OfflineLibrary(), provide: [app, player])
+  offlineUi.expect("Play All")
+  offlineUi.expect("Shuffle")
+  offlineUi.expect("Snowy Jiangnan")
+  offlineUi.expect("Liyue · High · 9.0 MB")
+  offlineUi.expect("3:56")
+
+  // NowPlaying displays Offline badge and omits online-only actions for __offline__ playback.
+  var p = stores.idlePlaybackState()
+  p.pluginId = stores.offlinePluginId()
+  p.trackId = saved.id
+  p.title = saved.title
+  p.artist = saved.artist
+  p.durationMs = saved.durationMs
+  player.playback = p
+  // Cold-start restored offline playback resolves cached artworkPath before pressing Play.
+  app.downloads = [
+    mygo_core.DownloadItem(
+      id: "dl-1",
+      pluginId: "demo",
+      trackId: "song-1",
+      title: "Snowy Jiangnan",
+      artist: "Liyue",
+      quality: "high",
+      status: "completed",
+      bytesRead: 9437184,
+      totalBytes: 9437184,
+      fileName: "Liyue - Snowy Jiangnan.mp3",
+      savedPath: "Music/AsukaMujica/Liyue - Snowy Jiangnan.mp3",
+      errorCode: "",
+      error: "",
+      album: "Single",
+      durationMs: 236000,
+      artworkPath: "/offline-cache/artwork/dl-1.art",
+    ),
+  ]
+  await player.resolveFallbackArtwork(app)
+  expect(player.effectiveArtworkPath() == "/offline-cache/artwork/dl-1.art")
+  let npUi = mount(screens.NowPlayingOverlay(), provide: [app, player])
+  npUi.expect("Offline")
+  npUi.expectNo("Download")
+  npUi.expectNo("Comments")
+}
+
+test "top banner source capsule follows real stack push/pop and font-scale fallback" {
+  // All three root tabs pin the trailing SourceCapsule directly left of the persistent
+  // Settings button (zero horizontal drift when switching tabs).
+  expect(theme.bannerSourceFits(354.3, 1.0, 0))
+  expect(theme.bannerSourceMaxWidth(354.3, 1.0, 0) > 135.0)
+  expect(!theme.bannerSourceFits(354.3, 1.15, 0))
+  expect(!theme.bannerSourceFits(354.3, 1.35, 0))
+  expect(!theme.bannerSourceFits(300.0, 1.0, 0))
+  expect(theme.bannerSourceFits(354.3, 1.0, 1))
+  expect(theme.bannerSourceFits(354.3, 1.0, 2))
+  expect(theme.bannerSourceFits(354.3, 1.35, 2))
+  expect(!theme.bannerSourceFits(280.0, 1.35, 2))
+
+  let app = stores.AppStore()
+  app.plugins = [models.PluginSnapshot(id: "local"), models.PluginSnapshot(id: "other")]
+  let ui = mount(RootShell(), provide: [app, stores.PlayerStore()])
+  await ui.idle()
+  // Visible in Discover top banner alongside the "Asuka Mujica" brand title at stack root.
+  ui.expect("Asuka Mujica")
+  ui.expect("local")
+  ui.tap("local")
+  ui.expect("Switch Source")
+  ui.tap("other")
+  await ui.idle()
+  expect(app.activePlugin()?.id == "other")
+  // Real stack push/pop via Library -> OfflineLibrary hides and restores Library's banner capsule.
+  app.activeTabIndex = 2
+  await ui.idle()
+  ui.expect("other")
+  ui.tap("Downloaded")
+  await ui.idle()
+  expect(!app.isAtTabRoot(2) && app.isAtTabRoot(0))
+  ui.expectNo("other")
+  app.activeTabIndex = 0
+  await ui.idle()
+  ui.expect("other")
+  app.activeTabIndex = 2
+  await ui.idle()
+  ui.expectNo("other")
+  ui.back()
+  await ui.idle()
+  expect(app.isAtTabRoot(2))
+  ui.expect("other")
+}
+
+test "root-pinned MiniPlayer insets clear the 80dp bottom bar and 80dp rail cleanly" {
+  // Compact high-DPI phone (354.3dp @ 1.0x font scale, no gesture bar): 12dp sides, 88dp bottom (80dp nav + 8dp gap).
+  let phone = theme.miniPlayerInsets(354.3, 0.0, 0.0, 0.0, 1.0)
+  expect(phone.left == 12.0 && phone.right == 12.0 && phone.bottom == 88.0)
+  // Enlarged font scale + system nav inset clears taller bottom bar and safe bottom.
+  let large = theme.miniPlayerInsets(354.3, 0.0, 0.0, 24.0, 1.35)
+  expect(large.bottom > 115.0 && large.bottom < 120.0)
+  // Wide layout (>= 600dp): clears 80dp NavigationRail on both edges (LTR & RTL safe) and rests 12dp above safe bottom.
+  let tablet = theme.miniPlayerInsets(600.0, 0.0, 0.0, 16.0, 1.0)
+  expect(tablet.left == 88.0 && tablet.right == 88.0 && tablet.bottom == 28.0)
+}
+
+test "MiniPlayer harmonizes Monet surface with subtle album whisper tint" {
+  // Neutral fallback when album has no extracted color.
+  expect(components.miniPlayerBgHex("#ece6ee", "#f9cfc3", false, false) == "#ece6ee")
+  expect(components.miniPlayerAccentHex("#7c3aed", "#c85a32", false) == "#7c3aed")
+  // Light mode stays close to Monet surfaceContainerHigh (14% album whisper) rather than bright orange.
+  let lightTint = components.miniPlayerBgHex("#e9ecf6", "#f9cfc3", true, false)
+  expect(lightTint == "#ebe8ef")
+  // Dark mode applies an 18% subtle album whisper tint.
+  let darkTint = components.miniPlayerBgHex("#282a33", "#4c3228", true, true)
+  expect(darkTint == "#2e2b31")
+  // Progress accent retains album vibrancy (72% blend toward album primary).
+  let accent = components.miniPlayerAccentHex("#3b5ba9", "#8c5b00", true)
+  expect(accent == "#755b2f")
+}
+
+test "UtilityStack keeps lower stack pages alive across push and pop" {
+  let app = stores.AppStore()
+  let ui = mount(RootShell(), provide: [app, stores.PlayerStore()])
+  ui.tap("App Settings")
+  ui.toggle("Show Diagnostics")
+  ui.expect("Isolated WebView")
+  ui.tap("Music Sources")
+  // During the 170ms push transition, App Settings stays rendered underneath (no blank backdrop flash).
+  ui.expect("Installed Sources")
+  ui.expect("Isolated WebView")
+  await sleep(230ms)
+  await ui.idle()
+  // Once settled, the covered page hides to prevent overdraw while staying mounted.
+  ui.expect("Installed Sources")
+  ui.expectNo("Isolated WebView")
+  app.requestPluginSettings("demo")
+  await ui.idle()
+  ui.expect("Settings — demo")
+  ui.back()
+  ui.expect("Installed Sources")
+  ui.back()
+  // Returning to App Settings preserves its mounted Diagnostics toggle without re-mounting.
+  ui.expect("Preferred Audio Quality")
+  ui.expect("Isolated WebView")
+}

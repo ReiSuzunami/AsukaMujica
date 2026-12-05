@@ -1,0 +1,40 @@
+import mygo_core
+import ../stores
+pub component Artwork(pluginId: string, url: string) {
+  prop size: float = 48
+  prop cornerRadius: float = 8
+  prop visualScale: float = 1
+  prop cornerMotionMs: float = 0
+  prop sharedId = ""
+  prop resolvedPath = ""
+  prop fallbackPath = ""
+  prop seedKey = ""
+  prop monogram = ""
+  prop glowColor = ""
+  prop showGlow = false
+  use app: stores.AppStore
+  state local = ""
+  state loadedSource = ""
+  let env = environment()
+  let reqPx = int(size * env.scale)
+  let source = "{pluginId}|{url}|{app.contentGeneration}"
+  let path = if !resolvedPath.isEmpty() { resolvedPath }
+    else if loadedSource == source && !local.isEmpty() { local }
+    else if loadedSource == source && !fallbackPath.isEmpty() { fallbackPath }
+    else { "" }
+  task("{pluginId}|{url}|{reqPx}|{resolvedPath}|{app.contentGeneration}") {
+    if !resolvedPath.isEmpty() || url.isEmpty() {
+      local = ""
+      loadedSource = ""
+      return
+    }
+    if source != loadedSource { local = "" }
+    let next = await app.resolveArtwork(pluginId, url, reqPx)
+    loadedSource = source; local = next
+  }
+  mygo_core.MyGoArtworkFrame {
+    shared: sharedId; width: size; height: size; shrink: 0
+    artworkPath: path; seedKey: if seedKey.isEmpty() { "{pluginId}|{url}" } else { seedKey }; monogram: monogram
+    sizeDp: size; cornerRadiusDp: cornerRadius; visualScale: visualScale; cornerMotionMs: cornerMotionMs; glowColor: glowColor; showGlow: showGlow; dark: env.dark
+  }
+}

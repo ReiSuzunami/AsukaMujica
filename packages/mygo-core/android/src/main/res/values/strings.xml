@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The playback notification channel (Settings > Notifications). -->
+    <string name="mygo_playback_channel_name">Playback controls</string>
+</resources>

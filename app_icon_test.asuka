@@ -1,0 +1,30 @@
+import ./src/models
+import ./src/stores
+import ./src/components
+
+component AppIconGridHarness {
+  state chosen = "auto"
+  state lastEvent = ""
+  Column {
+    components.AppIconGrid(models.appIconOptions(), chosen) {
+      on choose(id) { chosen = id; lastEvent = id }
+    }
+    Text("chosen:{chosen}|event:{lastEvent}")
+  }
+}
+
+test "AppIconGrid renders all four icon choices and emits selection changes" {
+  let app = stores.AppStore()
+  let ui = mount(AppIconGridHarness(), provide: [app])
+  ui.expect("Vinyl · Auto")
+  ui.expect("Vinyl · Light")
+  ui.expect("Vinyl · Dark")
+  ui.expect("Stage Mic")
+  ui.expect("chosen:auto|event:")
+
+  ui.tap("Stage Mic")
+  ui.expect("chosen:stageMic|event:stageMic")
+
+  ui.tap("Vinyl · Light")
+  ui.expect("chosen:vinylLight|event:vinylLight")
+}

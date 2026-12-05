@@ -1,0 +1,131 @@
+import mygo_core
+
+pub let wideContentMax = 720.0
+pub fn contentSideInset(width: float, safeLeft: float = 0.0, safeRight: float = 0.0) -> float = max(16.0 + max(safeLeft, safeRight), (width - wideContentMax) / 2.0)
+
+/// Horizontal clearance reserved on the leading side of the top app bar for the screen
+/// title (Discover hosts `"Asuka Mujica"`; Search/Library host short tab titles).
+pub fn bannerSourceLeftClear(fontScale: float, tabIndex: int) -> float {
+  let scale = max(fontScale, 1.0)
+  return 16.0 + (if tabIndex == 0 { 146.0 } else { 76.0 }) * scale
+}
+
+/// Horizontal clearance reserved on the trailing side of the top app bar for the
+/// persistent Settings button shared across all three root tabs.
+pub let bannerSourceRightClear = 52.0
+
+/// Available horizontal width inside the top app bar for the trailing compact source
+/// capsule placed directly before the persistent Settings button across all root tabs.
+pub fn bannerSourceMaxWidth(availW: float, fontScale: float, tabIndex: int) -> float =
+  availW - bannerSourceLeftClear(fontScale, tabIndex) - bannerSourceRightClear
+
+/// Returns whether the top app bar has enough room (>= 120 dp) between its title and
+/// the Settings button to host the compact source capsule cleanly without colliding.
+/// Screens fall back to an in-content source row when false (narrow split-screen
+/// or enlarged accessibility font scales).
+pub fn bannerSourceFits(availW: float, fontScale: float, tabIndex: int) -> bool =
+  bannerSourceMaxWidth(availW, fontScale, tabIndex) >= 120.0
+
+/// Effective height of the Material 3 compact bottom navigation bar (80 dp baseline,
+/// scaling gently with enlarged accessibility font sizes).
+pub fn bottomNavBarHeight(fontScale: float) -> float = max(80.0, 62.0 + 16.0 * max(fontScale, 1.0))
+
+/// Absolute insets for the root-pinned floating MiniPlayer so it stays anchored above the
+/// bottom nav bar (compact) or beside the 80 dp navigation rail (>= 600 dp) while tab pages
+/// slide horizontally behind it.
+pub struct MiniPlayerInsets {
+  pub left: float
+  pub right: float
+  pub bottom: float
+}
+
+pub fn miniPlayerInsets(width: float, safeLeft: float, safeRight: float, safeBottom: float, fontScale: float) -> MiniPlayerInsets {
+  if width >= 600.0 {
+    // Symmetric rail clearance keeps the floating dock clear of the 80dp NavigationRail
+    // on either edge (LTR leading-left or RTL leading-right).
+    let railClear = 80.0 + max(safeLeft, safeRight)
+    let usableW = max(240.0, width - 2.0 * railClear)
+    let dockW = min(480.0, max(240.0, usableW - 16.0))
+    let sideInset = max(railClear + 8.0, (width - dockW) / 2.0)
+    return MiniPlayerInsets(left: sideInset, right: sideInset, bottom: 12.0 + safeBottom)
+  }
+  return MiniPlayerInsets(left: 12.0 + safeLeft, right: 12.0 + safeRight, bottom: bottomNavBarHeight(fontScale) + 8.0 + safeBottom)
+}
+
+pub fn hexColor(hex: string, fallback: Color) -> Color = Color.parse(hex) ?? fallback
+
+/// Semantic liked-heart red, tuned for legibility on both light and dark surfaces.
+pub fn likeHeartHex(dark: bool) -> string = if dark { "#FF4D6D" } else { "#D92646" }
+pub fn likeHeartColor(dark: bool) -> Color = hexColor(likeHeartHex(dark), .red)
+pub fn fallbackTokens(dark: bool) -> mygo_core.ThemeTokens = mygo_core.ThemeTokens(
+  surface: if dark { "#141218" } else { "#FEF7FF" },
+  surfaceContainerLow: if dark { "#1D1B20" } else { "#F8F1FA" },
+  surfaceContainer: if dark { "#211F26" } else { "#F2ECF4" },
+  surfaceContainerHigh: if dark { "#2B2930" } else { "#ECE6EE" },
+  surfaceContainerHighest: if dark { "#36343B" } else { "#E6E0E9" },
+  primary: if dark { "#D2BBFF" } else { "#7C3AED" },
+  onPrimary: if dark { "#3F008D" } else { "#FFFFFF" },
+  primaryContainer: if dark { "#5B21B6" } else { "#EADDFF" },
+  onPrimaryContainer: if dark { "#EADDFF" } else { "#25005A" },
+  secondaryContainer: if dark { "#4A4458" } else { "#E8DEF8" },
+  onSecondaryContainer: if dark { "#E8DEF8" } else { "#1E192B" },
+  onSurface: if dark { "#E6E0E9" } else { "#1D1B20" },
+  onSurfaceVariant: if dark { "#CAC4D0" } else { "#49454F" },
+  outline: if dark { "#948F99" } else { "#7A757F" },
+  outlineVariant: if dark { "#49454F" } else { "#CAC4D0" },
+  error: if dark { "#FFB4AB" } else { "#BA1A1A" },
+  onError: if dark { "#690005" } else { "#FFFFFF" },
+  errorContainer: if dark { "#93000A" } else { "#FFDAD6" },
+  onErrorContainer: if dark { "#FFDAD6" } else { "#410002" },
+)
+pub fn albumPaletteFromTokens(t: mygo_core.ThemeTokens) -> mygo_core.AlbumPalette = mygo_core.AlbumPalette(
+  hasColor: false, bgTop: t.surfaceContainerHighest, bgBottom: t.surface,
+  scrim: "{t.surface}cc", surfaceContainer: t.surfaceContainer,
+  primary: t.primary, onPrimary: t.onPrimary, primaryContainer: t.secondaryContainer,
+  onPrimaryContainer: t.onSecondaryContainer, onSurface: t.onSurface, onSurfaceVariant: t.onSurfaceVariant, trackInactive: t.outlineVariant,
+)
+pub fn systemTokens(dark: bool) -> mygo_core.ThemeTokens {
+  do { let host = try mygo_core.MyGoHost(); return try host.themeTokens() }
+  catch _ { return fallbackTokens(dark) }
+}
+
+pub let space4 = 4.0
+pub let space8 = 8.0
+pub let space12 = 12.0
+pub let space16 = 16.0
+pub let space20 = 20.0
+pub let space24 = 24.0
+pub let radiusSmall = 8.0
+pub let radiusMedium = 12.0
+pub let radiusLarge = 16.0
+pub let radiusLargeIncreased = 20.0
+pub let radiusExtraLarge = 28.0
+pub let radiusFull = 999.0
+pub fn segmentedCorners(index: int, count: int) -> Corners {
+  let top = if count <= 1 || index == 0 { 16.0 } else { 4.0 }
+  let bottom = if count <= 1 || index == count - 1 { 16.0 } else { 4.0 }
+  return Corners(topStart: top, topEnd: top, bottomStart: bottom, bottomEnd: bottom)
+}
+pub let spatialFast = Animation(duration: 410ms, curve: .spring, damping: 0.6)
+pub let spatialDefault = Animation(duration: 440ms, curve: .spring, damping: 0.8)
+pub let spatialSlow = Animation(duration: 610ms, curve: .spring, damping: 0.8)
+pub let sheetSpring = Animation(duration: 420ms, curve: .spring, damping: 0.92)
+pub let sheetOpen = Animation(duration: 360ms, curve: .spring, damping: 0.96)
+pub let sheetClose = Animation(duration: 280ms, curve: .easeInOut)
+pub let sheetFling = Animation(duration: 220ms, curve: .easeOut)
+pub let stageSmooth = Animation(duration: 340ms, curve: .spring, damping: 1.0)
+pub let effectsFast = Animation(duration: 110ms, curve: .spring, damping: 1.0)
+pub let effectsDefault = Animation(duration: 170ms, curve: .spring, damping: 1.0)
+pub let effectsSlow = Animation(duration: 245ms, curve: .spring, damping: 1.0)
+pub fn motion(anim: Animation, reduceMotion: bool) -> Animation = if reduceMotion { effectsDefault } else { anim }
+pub let tabularTimeFont = Font(size: 12, weight: .medium, monospacedDigits: true)
+
+pub style card { padding: 16; radius: 16; gap: 8; background: .secondaryBackground }
+pub style compactCard { padding: 8; radius: 12; gap: 4; background: .secondaryBackground }
+pub style pageSection { font: Font(style: .title3, weight: .semibold) }
+pub style cardTitle { font: Font(size: 16, weight: .semibold) }
+pub style iconButton { shrink: 0; minWidth: 48; minHeight: 48 }
+pub style primaryAction { minHeight: 48 }
+pub style secondaryAction { minHeight: 48 }
+pub style pillSurface { radius: 999; align: .center; justify: .center }
+pub style segmentedItem { minHeight: 56; padding: [8, 16]; align: .center; gap: 12 }

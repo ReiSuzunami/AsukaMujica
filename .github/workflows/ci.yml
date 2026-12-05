@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ASUKA_VERSION: "0.3.3"
+  ASUKA_LINUX_X64_SHA256: "c0d0173efc60b5f24a65376255c7bc66a2d04264e50391c906d28f1ca7474947"
+  ANDROID_NDK_VERSION: "29.0.14206865"
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check whitespace & line-length policy
+        run: git diff --check
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/mygo-bridge/go.mod
+          cache-dependency-path: go/mygo-bridge/go.sum
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Asuka CLI ${{ env.ASUKA_VERSION }}
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL "https://github.com/egoist/asuka/releases/download/v${ASUKA_VERSION}/asuka-linux-x64" -o "$HOME/.local/bin/asuka"
+          echo "${ASUKA_LINUX_X64_SHA256}  $HOME/.local/bin/asuka" | sha256sum -c -
+          chmod +x "$HOME/.local/bin/asuka"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/asuka" --version
+
+      - name: Asuka static checks & fake-host tests
+        run: |
+          asuka check --json
+          asuka i18n check
+          asuka platform generate --check ./packages/mygo-core
+          asuka test --no-cache ./src/models
+          asuka test --no-cache -t android
+
+      - name: Go bridge unit tests
+        working-directory: go/mygo-bridge
+        run: go test -v ./...
+
+      - name: Install Android NDK ${{ env.ANDROID_NDK_VERSION }}
+        run: |
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --install "ndk;${ANDROID_NDK_VERSION}" >/dev/null
+          echo "ANDROID_NDK_HOME=$SDK/ndk/${ANDROID_NDK_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Cross-compile libmygoplugin.so (3 ABIs, 16 KB ELF alignment)
+        run: bash go/mygo-bridge/scripts/build-android.sh

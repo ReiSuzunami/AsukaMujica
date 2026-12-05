@@ -1,0 +1,398 @@
+import ../theme
+import mygo_core
+import std/json
+import ../models
+
+/// Reactive store mirroring MediaSessionService's playback state, service-owned
+/// queue, synchronized lyrics, and liked status for the current track.
+pub store PlayerStore {
+  pub state playback: mygo_core.PlaybackState = idlePlaybackState()
+  /// Dedicated playback clock state updated on every position tick so non-progress UI
+  /// subscribed to `playback` never re-evaluates when only `positionMs` advances.
+  pub state positionMs: int = 0
+  pub state queue: [mygo_core.QueueTrack] = []
+  pub state queueVersion = 0
+  pub state lyrics: [models.TimedLine] = []
+  pub state lyricsTrackKey = ""
+  pub state lyricsLoading = false
+  state lyricsSeq = 0
+  state lyricsSignInTick = -1
+  state likeSeq = 0
+  state likedSignInTick = -1
+  pub state likePending = false
+  pub state liked = false
+  pub state likedKnown = false
+  pub state likedTrackKey = ""
+  pub state nowPlayingOpen = false
+  pub state nowPlayingSubpage = "cover"
+  pub state sheetPullActive = false
+  pub state sheetPullDelta = 0.0
+  pub state sheetPullGen = 0
+  pub state lyricsJson = "[]"
+  state trackUrls: [string: string] = [:]
+  pub state fallbackArtworkPath = ""
+  state fallbackKey = ""
+  pub state albumPalette = theme.albumPaletteFromTokens(theme.systemTokens(false))
+  pub state albumPaletteKey = ""
+  state albumPaletteEnv = ""
+
+  pub fn cancelSheetPull() {
+    sheetPullActive = false
+    sheetPullDelta = 0.0
+    sheetPullGen += 1
+  }
+
+  pub fn rememberTracks(pluginId: string, tracks: [models.Track]) {
+    for t in tracks {
+      let pid = if !t.source.isEmpty() { t.source } else { pluginId }
+      if !pid.isEmpty() && !t.id.isEmpty() && !t.url.isEmpty() {
+        trackUrls["{pid}|{t.id}"] = t.url
+      }
+    }
+  }
+
+  pub fn applyPlaybackSnapshot(st: mygo_core.PlaybackState) {
+    if positionMs != st.positionMs { positionMs = st.positionMs }
+    var structural = st
+    structural.positionMs = playback.positionMs
+    if structural != playback { playback = st }
+  }
+
+  pub fn currentTrackUrl() -> string =
+    resolveCurrentTrackUrl(playback.currentItemId, playback.queueIndex, playback.pluginId, playback.trackId, queue, trackKey(), trackUrls)
+
+  pub fn currentShareText() -> string {
+    let url = currentTrackUrl()
+    let summary = if !playback.artist.isEmpty() { "{playback.title} — {playback.artist}" } else { playback.title }
+    if !url.isEmpty() {
+      return if summary.isEmpty() { url } else { "{summary}\n{url}" }
+    }
+    return summary
+  }
+
+  pub fn currentTrackModel() -> models.Track = models.Track(
+    id: playback.trackId,
+    source: playback.pluginId,
+    name: playback.title,
+    artists: if playback.artist.isEmpty() { [] } else { [models.Artist(name: playback.artist)] },
+    album: if playback.album.isEmpty() && currentArtworkUrl().isEmpty() { none } else { models.Album(name: playback.album, imageUrl: currentArtworkUrl()) },
+    duration: playback.durationMs,
+    url: currentTrackUrl(),
+  )
+
+  pub fn currentArtworkUrl() -> string =
+    resolveCurrentArtworkUrl(playback.currentItemId, playback.queueIndex, playback.pluginId, playback.trackId, queue)
+  pub fn artworkKey() -> string = "{trackKey()}|{currentArtworkUrl()}"
+  pub fn effectiveArtworkPath() -> string = if !playback.artworkPath.isEmpty() { playback.artworkPath } else if fallbackKey == artworkKey() { fallbackArtworkPath } else { "" }
+
+  pub async fn resolveFallbackArtwork(app: AppStore) {
+    let key = artworkKey()
+    fallbackKey = key; fallbackArtworkPath = ""
+    if !playback.artworkPath.isEmpty() { return }
+    if playback.pluginId == offlinePluginId() {
+      if let dl = app.downloads.find(d => d.id == playback.trackId), !dl.artworkPath.isEmpty() {
+        fallbackArtworkPath = dl.artworkPath
+      }
+      return
+    }
+    let url = currentArtworkUrl()
+    if !url.isEmpty() {
+      let path = await app.resolveArtwork(playback.pluginId, url, 600)
+      if artworkKey() == key { fallbackArtworkPath = path }
+    }
+  }
+
+  pub async fn refreshAlbumPalette(dark: bool, tokens: mygo_core.ThemeTokens) {
+    let path = effectiveArtworkPath()
+    let envKey = "{dark}|{tokens.primary}"
+    let key = "{path}|{envKey}"
+    albumPaletteKey = key
+    var next = theme.albumPaletteFromTokens(tokens)
+    if path.isEmpty() || envKey != albumPaletteEnv {
+      albumPalette = next
+      albumPaletteEnv = envKey
+    }
+    if !path.isEmpty() {
+      do {
+        let host = try mygo_core.MyGoHost()
+        let extracted = try await host.extractAlbumPalette(path, dark)
+        if extracted.hasColor { next = extracted }
+      } catch _ {}
+    }
+    if albumPaletteKey == key && effectiveArtworkPath() == path { albumPalette = next }
+  }
+
+  pub fn applyQuality(app: AppStore, quality: string) { app.setPreferredQuality(quality); setQuality(quality) }
+
+  // With a single queued item under repeatMode == "one", PlayQueue.next(false) replays
+  // the same entry and previous() returns none; both UI skip controls intentionally stay
+  // disabled when queueLength <= 1, while multi-item repeat-one wraps in both directions.
+  // In shuffle mode (queueLength > 1), display queueIndex does not reflect PlayQueue's
+  // shuffled playOrder, so both directions stay enabled and PlayQueue.step() authoritatively
+  // handles boundaries.
+  pub fn canSkipPrev() -> bool = playback.queueLength > 0 && (((playback.repeatMode != "off" || playback.shuffle) && playback.queueLength > 1) || playback.queueIndex > 0)
+  pub fn canSkipNext() -> bool = playback.queueLength > 0 && (((playback.repeatMode != "off" || playback.shuffle) && playback.queueLength > 1) || (playback.queueIndex >= 0 && playback.queueIndex < playback.queueLength - 1))
+
+  /// Display-order position of the currently playing queue entry, or -1 if unknown.
+  pub fn currentQueuePos() -> int =
+    findCurrentQueuePos(playback.currentItemId, playback.queueIndex, playback.pluginId, playback.trackId, queue)
+
+  /// Resolves the queue entry at offset `delta` (+1 next, -1 prev) from `pos`.
+  pub fn queueTrackAtOffset(pos: int, delta: int) -> mygo_core.QueueTrack? =
+    resolveQueueTrackAtOffset(playback.shuffle, playback.repeatMode, playback.queueVersion, queue, queueVersion, pos, delta)
+
+  /// Predicts the adjacent queue entry relative to the currently playing track.
+  pub fn neighborQueueTrack(delta: int) -> mygo_core.QueueTrack? = queueTrackAtOffset(currentQueuePos(), delta)
+
+  /// Predicts the adjacent queue entry relative to a specific queued itemId.
+  pub fn neighborQueueTrackFrom(itemId: string, delta: int) -> mygo_core.QueueTrack? {
+    if playback.shuffle || queue.isEmpty() || itemId.isEmpty() { return none }
+    let idx = queue.index(i => i.itemId == itemId) else { return none }
+    return queueTrackAtOffset(idx, delta)
+  }
+
+  pub async fn insertIntoQueue(track: mygo_core.QueueTrack, index: int) -> mygo_core.CallResult {
+    let res = await playerInsertIntoQueue(track, index)
+    if res.ok { await syncQueue() }
+    return res
+  }
+
+  /// Stable key identifying the currently loaded (pluginId, trackId) pair.
+  pub fn trackKey() -> string {
+    if playback.pluginId.isEmpty() || playback.trackId.isEmpty() { return "" }
+    return "{playback.pluginId}|{playback.trackId}"
+  }
+
+  /// Whether there is an active or resumable track to display in MiniPlayer.
+  pub fn hasTrack() -> bool = !playback.trackId.isEmpty() || !playback.title.isEmpty()
+
+  /// Starts observing MediaSessionService state snapshots on the main thread.
+  pub async fn watchStateLoop() {
+    do {
+      let player = try mygo_core.MyGoPlayer()
+      applyPlaybackSnapshot(try player.currentState())
+      await syncQueue()
+      try await player.watchState(st => { applyPlaybackSnapshot(st) })
+    } catch _ {}
+  }
+
+  /// Synchronizes the service-owned queue whenever playback.queueVersion changes.
+  pub async fn syncQueue() {
+    do {
+      let player = try mygo_core.MyGoPlayer()
+      let snap = try await player.getQueue()
+      queue = snap.tracks; queueVersion = snap.version
+    } catch _ {}
+  }
+
+  /// Loads lyrics and liked status for the current track (fenced by trackKey).
+  pub async fn loadTrackExtras(app: AppStore) {
+    await loadLyrics(app)
+    await loadLiked(app)
+  }
+
+  /// Loads lyrics and liked status sequentially (lyrics first) using the supplied invoker.
+  pub async fn loadTrackExtrasWith(
+    app: AppStore,
+    invoke: async fn(string, string, string) -> mygo_core.CallResult,
+  ) {
+    await loadLyricsWith(app, invoke)
+    await loadLikedWith(app, invoke)
+  }
+
+  /// Loads lyrics independently so a slow like-status RPC can never delay lyrics.
+  pub async fn loadLyrics(app: AppStore) {
+    await loadLyricsWith(app, (pid, method, params) => await app.callPlugin(pid, method, params))
+  }
+
+  pub async fn loadLyricsWith(
+    app: AppStore,
+    invoke: async fn(string, string, string) -> mygo_core.CallResult,
+  ) {
+    let key = trackKey()
+    if key.isEmpty() {
+      lyricsSeq += 1; lyrics = []; lyricsJson = "[]"; lyricsTrackKey = ""; lyricsLoading = false; lyricsSignInTick = -1
+      return
+    }
+    let pid = playback.pluginId
+    let tid = playback.trackId
+    let snap = app.pluginById(pid)
+    if pid != offlinePluginId() && snap.isNone() {
+      if lyricsTrackKey != key {
+        lyricsSeq += 1; lyrics = []; lyricsJson = "[]"; lyricsTrackKey = ""; lyricsLoading = false; lyricsSignInTick = -1
+      }
+      return
+    }
+    let needLyrics = lyricsTrackKey != key || (lyrics.isEmpty() && lyricsSignInTick != app.signInSuccessTick)
+    if !needLyrics { return }
+    lyricsSeq += 1
+    let reqLyricsSeq = lyricsSeq
+    if lyricsTrackKey != key { lyrics = []; lyricsJson = "[]" }
+    lyricsTrackKey = key
+    lyricsSignInTick = app.signInSuccessTick
+    if pid == offlinePluginId() {
+      lyricsLoading = true
+      let raw = await app.offlineLyrics(tid)
+      if trackKey() == key && lyricsSeq == reqLyricsSeq {
+        lyricsLoading = false
+        if let lines = decodeLyricsLines(raw) { lyrics = lines; lyricsJson = json.encode(lines) }
+      }
+    } else if let s = snap, s.can("lyrics") {
+      lyricsLoading = true
+      let res = await invoke(pid, "lyrics", json.encode(IdParam(id: tid)))
+      if trackKey() == key && lyricsSeq == reqLyricsSeq {
+        lyricsLoading = false
+        if res.ok, let lines = decodeLyricsLines(res.data) { lyrics = lines; lyricsJson = json.encode(lines) }
+      }
+    } else {
+      lyricsLoading = false
+    }
+  }
+
+  /// Loads liked status independently and refreshes across sign-in transitions even when
+  /// the signed-out response returned a known `false`.
+  pub async fn loadLiked(app: AppStore) {
+    await loadLikedWith(app, (pid, method, params) => await app.callPlugin(pid, method, params))
+  }
+
+  pub async fn loadLikedWith(
+    app: AppStore,
+    invoke: async fn(string, string, string) -> mygo_core.CallResult,
+  ) {
+    let key = trackKey()
+    if key.isEmpty() { bindLikeTrack(""); return }
+    let pid = playback.pluginId
+    let tid = playback.trackId
+    let snap = app.pluginById(pid)
+    if pid != offlinePluginId() && snap.isNone() {
+      if likedTrackKey != key { bindLikeTrack("") }
+      return
+    }
+    if pid == offlinePluginId() {
+      if likedTrackKey != key { bindLikeTrack(key) }
+      return
+    }
+    let needBindLike = likedTrackKey != key
+    if needBindLike { bindLikeTrack(key) }
+    let signInChanged = likedSignInTick != app.signInSuccessTick
+    let lookupLike = needBindLike || (!likePending && (!likedKnown || signInChanged))
+    if !lookupLike { return }
+    let querySeq = likeSeq
+    let queryTick = app.signInSuccessTick
+    if let s = snap, s.can("isLiked") {
+      let res = await invoke(pid, "isLiked", json.encode(IdsParam(ids: [tid])))
+      if trackKey() == key && likeSeq == querySeq && res.ok && !res.data.isEmpty() && res.data != "null" {
+        if let m = try? json.decode<[string: bool]>(res.data) {
+          liked = m[tid] ?? false; likedKnown = true; likedSignInTick = queryTick
+        }
+      }
+    } else {
+      likedSignInTick = queryTick
+    }
+  }
+
+  /// Replaces the service-owned queue with offline downloaded tracks and starts playback.
+  pub async fn playOfflineDownloads(items: [mygo_core.DownloadItem], startIndex: int, quality: string = "high") -> mygo_core.CallResult {
+    if items.isEmpty() { return failResult("notFound", "") }
+    let qTracks = items.map(i => toOfflineQueueTrack(i))
+    let res = await playerSetQueueAndPlay(qTracks, max(0, min(startIndex, qTracks.count() - 1)), quality)
+    if res.ok { await syncQueue() }
+    return res
+  }
+
+  pub async fn enqueueOfflineNext(item: mygo_core.DownloadItem) -> mygo_core.CallResult {
+    let res = await playerEnqueueNext(toOfflineQueueTrack(item))
+    if res.ok { await syncQueue() }
+    return res
+  }
+
+  pub async fn appendOfflineDownloads(items: [mygo_core.DownloadItem]) -> mygo_core.CallResult {
+    if items.isEmpty() { return failResult("notFound", "") }
+    let res = await playerAppendToQueue(items.map(i => toOfflineQueueTrack(i)))
+    if res.ok { await syncQueue() }
+    return res
+  }
+
+  /// Replaces the service-owned queue and begins playback at startIndex.
+  pub async fn playTracks(pluginId: string, tracks: [models.Track], startIndex: int, remoteMode: bool, quality: string = "high") -> mygo_core.CallResult {
+    if tracks.isEmpty() { return failResult("notFound", "") }
+    rememberTracks(pluginId, tracks)
+    let qTracks = tracks.map(t => toQueueTrack(pluginId, t, remoteMode))
+    let res = await playerSetQueueAndPlay(qTracks, max(0, min(startIndex, qTracks.count() - 1)), quality)
+    if res.ok { await syncQueue() }
+    return res
+  }
+
+  pub async fn enqueueNext(pluginId: string, track: models.Track, remoteMode: bool) -> mygo_core.CallResult {
+    rememberTracks(pluginId, [track])
+    let res = await playerEnqueueNext(toQueueTrack(pluginId, track, remoteMode))
+    if res.ok { await syncQueue() }
+    return res
+  }
+
+  pub async fn appendTracks(pluginId: string, tracks: [models.Track], remoteMode: bool) -> mygo_core.CallResult {
+    if tracks.isEmpty() { return failResult("notFound", "") }
+    rememberTracks(pluginId, tracks)
+    let res = await playerAppendToQueue(tracks.map(t => toQueueTrack(pluginId, t, remoteMode)))
+    if res.ok { await syncQueue() }
+    return res
+  }
+
+  pub async fn removeFromQueue(itemId: string) -> mygo_core.CallResult {
+    let res = await playerRemoveFromQueue(itemId)
+    if res.ok { await syncQueue() }
+    return res
+  }
+
+  pub async fn playItem(itemId: string) -> mygo_core.CallResult = await playerPlayItem(itemId)
+  pub fn togglePlayPause() { playerTogglePlayPause(playback.playing) }
+  pub fn seekTo(positionMs: int) { playerSeekTo(positionMs) }
+  pub async fn stepQueue(delta: int, itemId: string = "") -> mygo_core.CallResult = await playerStepQueue(delta, itemId)
+  pub async fn skipNext() -> mygo_core.CallResult = await playerSkipNext()
+  pub async fn skipPrev() -> mygo_core.CallResult = await playerSkipPrev()
+
+  /// Unified mutually-exclusive playback mode: "sequence" | "repeatAll" | "repeatOne" | "shuffle".
+  pub fn playMode() -> string = currentPlayMode(playback.shuffle, playback.repeatMode)
+  pub fn setPlayMode(mode: string) { playerApplyPlayMode(mode) }
+  pub fn cyclePlayMode() -> string { let next = nextPlayMode(playMode()); setPlayMode(next); return next }
+  pub fn setShuffle(enabled: bool) { playerSetShuffle(enabled) }
+  pub fn setQuality(quality: string) { playerSetQuality(quality) }
+
+  fn bindLikeTrack(key: string) {
+    likeSeq += 1; likedTrackKey = key; likePending = false
+    liked = false; likedKnown = false; likedSignInTick = -1
+  }
+
+  /// Toggles liked status for the currently playing track via plugin.like(id, on).
+  pub async fn toggleLike(app: AppStore) -> mygo_core.CallResult {
+    let pid = playback.pluginId
+    let tid = playback.trackId
+    return await commitLike(app, on => await app.callPlugin(pid, "like", json.encode(LikeParam(id: tid, on: on))))
+  }
+
+  /// Keep the optimistic state and its rollback scoped to the track that started the write.
+  pub async fn commitLike(app: AppStore, write: async fn(bool) -> mygo_core.CallResult) -> mygo_core.CallResult {
+    let pid = playback.pluginId
+    let tid = playback.trackId
+    if pid.isEmpty() || tid.isEmpty() { return failResult("notFound", "") }
+    let key = trackKey()
+    if likedTrackKey != key { bindLikeTrack(key) }
+    if likePending { return failResult("busy", "") }
+    likePending = true
+    likeSeq += 1
+    let seq = likeSeq
+    let prev = liked
+    let known = likedKnown
+    let target = !prev
+    animate(theme.effectsFast) { liked = target; likedKnown = true }
+    let res = await write(target)
+    if likeSeq != seq || likedTrackKey != key { return res }
+    likePending = false
+    if res.ok && trackKey() == key { likedSignInTick = app.signInSuccessTick }
+    if !res.ok && trackKey() == key {
+      animate(theme.effectsFast) { liked = prev; likedKnown = known }
+      app.haptic("reject")
+    }
+    return res
+  }
+}

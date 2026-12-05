@@ -1,0 +1,177 @@
+import std/json
+
+test "install deep links extract only repo parameter and ignore auth-complete" {
+  expect(repoFromLink("mygo-music://install-plugin?repo=owner/repo") == "owner/repo")
+  expect(repoFromLink("mygo-music://install-plugin?a=1&repo=org%2Fmy-plugin&x=1#frag") == "org/my-plugin")
+  expect(repoFromLink("mygo-music://install-plugin?a=repo=wrong#repo=no") == "")
+  expect(repoFromLink("mygo-music://other?repo=org/repo") == "")
+  expect(repoFromLink("mygo-music://auth-complete?state=abc") == "")
+  expect(isAuthCompleteLink("mygo-music://auth-complete"))
+  expect(isAuthCompleteLink("MYGO-MUSIC://auth-complete?ok=1"))
+  expect(!isAuthCompleteLink("mygo-music://auth-completed"))
+  expect(!isAuthCompleteLink("mygo-music://install-plugin?repo=a/b"))
+}
+
+test "SectionList keeps tracks individually keyed across mixed sections" {
+  var tracks: [Track] = []
+  for i in 0..<500 { tracks.push(Track(id: "same", name: "Track {i}")) }
+  let sections = [
+    Section(title: "Songs", tracks: tracks),
+    Section(albums: [Album(id: "same", name: "Record")]),
+  ]
+  let rows = sectionRows("demo", sections, true)
+  expect(rows.count() == 506)
+  expect(rows[3].key != rows[502].key)
+  expect(rows[502].key == "0-track-499-same")
+  expect(rows[504].key == "1-albums-0-same")
+}
+
+test "normalizeRepoInput handles bare owner/repo and full GitHub URLs" {
+  expect(normalizeRepoInput("  alice/mygo-music-demo  ") == "alice/mygo-music-demo")
+  expect(normalizeRepoInput("https://github.com/alice/mygo-music-demo/tree/main") == "alice/mygo-music-demo")
+  expect(normalizeRepoInput("https://github.com/alice/mygo-music-demo.git") == "alice/mygo-music-demo")
+}
+
+test "parseLrc handles multi-tag timestamps, offset, and translation alignment" {
+  let lrc = "[ti:Haruhikage]\n[offset:100]\n[00:01.50]First line\n[00:05.000][00:12:50]Chorus line\n"
+  let trans = "[00:01.60]第一句\n[00:05.10]副歌\n[00:12.60]副歌\n"
+  let lines = parseLrc(lrc, translation: trans)
+  expect(lines.count() == 3)
+  expect(lines[0].startMs == 1600)
+  expect(lines[0].text == "First line")
+  expect(lines[0].translation == "第一句")
+  expect(lines[1].startMs == 5100)
+  expect(lines[1].text == "Chorus line")
+  expect(lines[1].translation == "副歌")
+  expect(lines[2].startMs == 12600)
+  expect(lines[2].text == "Chorus line")
+  expect(lines[2].translation == "副歌")
+
+  expect(activeLyricIndex(lines, 1000) == -1)
+  expect(activeLyricIndex(lines, 1600) == 0)
+  expect(activeLyricIndex(lines, 6000) == 1)
+  expect(activeLyricIndex(lines, 99999) == 2)
+}
+
+test "parseLrc parses NetEase JSON credit lines into clean text" {
+  let lrc = "\{\"t\":0,\"c\":[\{\"tx\":\"作词: \"\},\{\"tx\":\"織田あすか\"\}]\}\n[00:02.00]Lyrics\n"
+  let lines = parseLrc(lrc)
+  expect(lines.count() == 2)
+  expect(lines[0].startMs == 0 && lines[0].text == "作词: 織田あすか")
+  expect(lines[1].startMs == 2000 && lines[1].text == "Lyrics")
+}
+
+test "resolveLyricLines prefers structured lines over raw LRC" {
+  let payload = Lyrics(
+    lrc: "[00:01.00]Fallback",
+    lines: [
+      LyricLine(start: 3000, words: [LyricWord(start: 3000, end: 3500, text: "Hello "), LyricWord(start: 3500, end: 4000, text: "world")]),
+      LyricLine(start: 1000, text: "Intro", translation: "前奏"),
+    ],
+  )
+  let lines = resolveLyricLines(payload)
+  expect(lines.count() == 2)
+  expect(lines[0].startMs == 1000 && lines[0].text == "Intro" && lines[0].translation == "前奏")
+  expect(lines[1].startMs == 3000 && lines[1].text == "Hello world")
+}
+
+test "formatDuration renders minutes and hours" {
+  expect(formatDuration(0) == "0:00")
+  expect(formatDuration(-500) == "0:00")
+  expect(formatDuration(65000) == "1:05")
+  expect(formatDuration(257800) == "4:17")
+  expect(formatDuration(3661000) == "1:01:01")
+}
+
+test "parseCommunityPage decodes Go PascalCase wire payload" {
+  let raw = "\{\"Listings\":[\{\"Repo\":\"alice/mygo-music-demo\",\"Name\":\"demo\",\"Owner\":\"alice\",\"Avatar\":\"https://ex/a.png\",\"Description\":\"Demo source\",\"URL\":\"https://github.com/alice/mygo-music-demo\",\"Stars\":42\}],\"More\":true\}"
+  let page = parseCommunityPage(raw)
+  expect(page.more)
+  expect(page.listings.count() == 1)
+  expect(page.listings[0].repo == "alice/mygo-music-demo")
+  expect(page.listings[0].name == "demo")
+  expect(page.listings[0].stars == 42)
+}
+
+test "wire JSON models decode PluginSnapshot, PendingSnapshot, and Browse cleanly" {
+  let snapJson = "\{\"id\":\"demo\",\"info\":\{\"id\":\"demo\",\"name\":\"Demo Music\",\"version\":\"1.2.0\",\"playback\":\"stream\",\"settings\":[\{\"key\":\"loginMethod\",\"label\":\"Login Method\",\"type\":\"select\",\"options\":[\{\"value\":\"web\",\"label\":\"Web\"\},\{\"value\":\"qr\",\"label\":\"QR\"\}]\}]\},\"exports\":[\"home\",\"search\",\"stream\"],\"permissions\":\{\"network\":[\"api.example.com\"]\},\"granted\":false,\"dir\":\"/data/plugins/demo\"\}"
+  let snap: PluginSnapshot = try json.decode(snapJson)
+  expect(snap.id == "demo")
+  expect(snap.displayName() == "Demo Music")
+  expect(snap.can("search"))
+  expect(!snap.can("remotePlay"))
+  expect(!snap.isRemote())
+  expect(snap.origin.isNone())
+  expect(snap.meta().settings.count() == 1)
+  expect(snap.meta().settings[0].options.count() == 2)
+
+  let pendingJson = "\{\"pendingId\":\"p1\",\"id\":\"demo\",\"name\":\"Demo\",\"version\":\"2.0.0\",\"repo\":\"bob/demo\",\"originConflict\":true,\"previousRepo\":\"alice/demo\"\}"
+  let pending: PendingSnapshot = try json.decode(pendingJson)
+  expect(pending.originConflict)
+  expect(pending.previousRepo == "alice/demo")
+  expect(!pending.localUpdate)
+}
+
+test "parseError maps every stable error code" {
+  let e1 = parseError("signIn", "login needed")
+  let ok1 = match e1 { .signIn(m) => m == "login needed", _ => false }
+  expect(ok1)
+  let e2 = parseError("cancelled", "")
+  let ok2 = match e2 { .cancelled => true, _ => false }
+  expect(ok2)
+  let e3 = parseError("originConflict", "conflict")
+  let ok3 = match e3 { .originConflict(m) => m == "conflict", _ => false }
+  expect(ok3)
+}
+
+test "permission labels show program names without changing the grant" {
+  expect(displayProgramName("/opt/homebrew/bin/ffmpeg") == "ffmpeg")
+  expect(displayProgramName("ffmpeg") == "ffmpeg")
+  expect(displayProgramName("C:\\Tools\\ffmpeg.exe") == "ffmpeg.exe")
+  expect(displayProgramName("") == "")
+}
+
+test "Discover groups adjacent editorial items but leaves tracks and artists as rows" {
+  let section = Section(tracks: [Track(id: "t")], albums: [Album(id: "a", imageUrl: "cover")], artists: [Artist(id: "b")], playlists: [Playlist(id: "p")], shows: [Show(id: "s")])
+  let flat = sectionRows("demo", [section], false)
+  let feed = sectionRows("demo", [section], false, carouselMode: true)
+  expect(flat.count() == 8 && feed.count() == 7)
+  expect(feed[2].key == "0-track-0-t" && feed[4].key == "0-artists-0-b")
+  expect(match feed[3].item { .carousel(items) => items.count() == 1 && items[0].key == "0-albums-0-a", _ => false })
+  expect(match feed[5].item { .featureTiles(items) => items.count() == 2 && items[1].key == "0-shows-0-s", _ => false })
+}
+
+test "a single station gets one title; mixed-cover strips retain artwork" {
+  let station = Section(title: "Radio", stations: [Station(name: "Radio")])
+  let cards = Section(links: [Link(title: "One", imageUrl: "one.jpg"), Link(title: "Two")])
+  let rows = sectionRows("demo", [station, cards], false, carouselMode: true)
+  expect(rows.count() == 4 && rows[1].key == "0-station-0-")
+  expect(match rows[2].item { .carousel(items) => items.count() == 2, _ => false })
+}
+
+test "Discover navigation requires both a nonblank label and supported target" {
+  let p = PluginSnapshot(exports: ["browse", "liked"])
+  expect(navigationTarget(p, NavItem(title: " ", page: "new")).isNone())
+  expect(navigationTarget(p, NavItem(title: "Recent", builtin: "recent")).isNone())
+  expect(navigationTarget(p, NavItem(title: "New", page: "new")).isSome())
+  expect(navigationTarget(p, NavItem(title: "Favorites", builtin: "liked")).isSome())
+}
+
+test "discoverNavItems drops library builtins and home-duplicated pages while keeping unique pages" {
+  let nav = [
+    NavItem(title: "Roam", builtin: "stations"),
+    NavItem(title: "Liked", builtin: "liked"),
+    NavItem(title: "Charts", page: "charts"),
+    NavItem(title: "Genres", page: "genres"),
+    NavItem(title: "Moods", page: "moods"),
+  ]
+  let p = PluginSnapshot(id: "src", info: PluginInfo(id: "src", name: "Src", navigation: nav), exports: ["browse", "liked", "stations"])
+  let sections = [
+    Section(title: "Charts", morePage: "charts"),
+    Section(title: "Explore", links: [Link(title: "Genres", page: "genres")]),
+  ]
+  let kept = discoverNavItems(p, sections)
+  expect(kept.count() == 1 && kept[0].page == "moods")
+  let folded = sectionsWithNav(p, sections)
+  expect(folded.count() == 3 && folded[2].links.count() == 1 && folded[2].links[0].page == "moods")
+}

@@ -1,0 +1,13 @@
+name = "mygo_core"
+version = "0.1.0"
+description = "Unified Android native core for AsukaMujica (Go moejs bridge, Media3 MediaSessionService, WebView ProfileStore auth, plugin marketplace)"
+
+[android]
+permissions = [
+  "android.permission.INTERNET",
+  "android.permission.ACCESS_NETWORK_STATE",
+  "android.permission.FOREGROUND_SERVICE",
+  "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+  "android.permission.POST_NOTIFICATIONS",
+  "android.permission.WAKE_LOCK"
+]

@@ -1,0 +1,27 @@
+name = "Asuka Mujica"
+id = "dev.asukamujica.app"
+version = "0.1.0"
+build = 1
+accent = "#7c3aed"
+scheme = "mygo-music"
+
+[android]
+dynamicColor = true
+
+[android.manifest]
+applicationAttributes = { "android:networkSecurityConfig" = "@xml/mygo_network_security", "android:largeHeap" = "true" }
+
+[icon]
+image = "icons/vinyl_light.png"
+foreground = "icons/vinyl_light_fg.png"
+background = "icons/vinyl_light_bg.png"
+monochrome = "icons/vinyl_mono.png"
+dark = "icons/vinyl_dark.png"
+
+[alternateIcons]
+vinylLight = "icons/vinyl_light.png"
+vinylDark = "icons/vinyl_dark.png"
+stageMic = "icons/stage_mic.png"
+
+[dependencies]
+mygo_core = "./packages/mygo-core"

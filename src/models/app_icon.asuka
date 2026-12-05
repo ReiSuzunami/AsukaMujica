@@ -1,0 +1,38 @@
+/// Pure descriptor for one selectable app launcher icon option.
+pub struct AppIconOption {
+  /// Stable option ID: "auto" (default adaptive night-aware icon) or an alternateIcons key.
+  id: string
+  /// Bundled preview thumbnail path relative to assets/.
+  previewAsset: string
+}
+
+/// Ordered catalog of app icon choices supported by AsukaMujica.
+pub fn appIconOptions() -> [AppIconOption] = [
+  AppIconOption(id: "auto", previewAsset: "icons/preview_vinyl_auto.jpg"),
+  AppIconOption(id: "vinylLight", previewAsset: "icons/preview_vinyl_light.jpg"),
+  AppIconOption(id: "vinylDark", previewAsset: "icons/preview_vinyl_dark.jpg"),
+  AppIconOption(id: "stageMic", previewAsset: "icons/preview_stage_mic.jpg"),
+]
+
+/// Normalizes a platform/appicon current() return value into a known option ID.
+pub fn normalizeAppIconId(raw: string?) -> string = match raw {
+  "vinylLight" => "vinylLight"
+  "vinylDark" => "vinylDark"
+  "stageMic" => "stageMic"
+  _ => "auto"
+}
+
+/// Maps an option ID to the platform/appicon.set() alias name (none = default icon).
+pub fn appIconAliasName(id: string) -> string? = match id {
+  "vinylLight" => "vinylLight"
+  "vinylDark" => "vinylDark"
+  "stageMic" => "stageMic"
+  _ => none
+}
+
+/// Filters the catalog to options backed by the current build's registered aliases.
+/// Returns empty when the host platform does not expose alternate icons.
+pub fn visibleAppIconOptions(availableAliases: [string]) -> [AppIconOption] {
+  if availableAliases.isEmpty() { return [] }
+  return appIconOptions().filter(opt => opt.id == "auto" || availableAliases.contains(opt.id))
+}

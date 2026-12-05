@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  AsukaMujica's network security config (overrides @xml/asuka_network_security
+  through asuka.toml's [android.manifest]).
+
+  Keeps the ISRG Root X1/X2 anchors Asuka ships (from the :asuka host module's
+  res/raw) so Let's Encrypt HTTPS keeps working on Android 7.0 (API 24), and
+  permits cleartext HTTP for loopback and self-hosted music servers
+  (Navidrome / Subsonic / NAS on a LAN).
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="@raw/asuka_isrg_root_x1" />
+            <certificates src="@raw/asuka_isrg_root_x2" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

@@ -1,0 +1,235 @@
+import mygo_core
+import platform/clock
+import ../theme
+import ../models
+import ../stores
+import ../components
+
+fn offlineCountText(n: int) -> string = tr.offlineTrackCount(count: "{n}")
+
+component OfflineTrackRow(item: mygo_core.DownloadItem, active: bool, sideInset: float) {
+  event play
+  event playNext
+  event addToQueue
+  event deleteFile
+  event removeRecord
+  use app: stores.AppStore
+  use player: stores.PlayerStore
+  let t = app.themeTokens
+  let menuRef = Ref()
+  let rowRef = Ref()
+  let rowPressed = rowRef.pressed
+  let menuPressed = menuRef.pressed
+  let isPressed = rowPressed || menuPressed
+  let title = if !item.title.isEmpty() { item.title } else { item.trackId }
+  let sizeLabel = if item.bytesRead > 0 { formatBytes(item.bytesRead) } else if item.totalBytes > 0 { formatBytes(item.totalBytes) } else { "" }
+  let subtitle = [item.artist, downloadQualityLabel(item.quality), sizeLabel].filter(s => !s.isEmpty()).joined(separator: " · ")
+  fn actions() -> [Action] = [
+    .button(title: tr.trackPlayNext(), icon: "play.fill", run: () => { emit playNext }),
+    .button(title: tr.trackAddToQueue(), icon: "plus", run: () => { emit addToQueue }),
+    .button(title: tr.downloadsDeleteFile(), icon: "trash", role: .destructive, run: () => { emit deleteFile }),
+    .button(title: tr.downloadsRemoveRecord(), icon: "xmark", run: () => { emit removeRecord }),
+  ]
+  Row {
+    minHeight: 64; margin: [0, sideInset - 8.0]; padding: [6, 0, 6, 8]; gap: 12; align: .center; radius: 12; clip: true
+    background: if active { theme.hexColor(t.secondaryContainer, .secondaryBackground).opacity(0.45) } else { #00000000 }
+    opacity: if isPressed { 0.72 } else { 1.0 }
+    label: title
+    Menu {
+      ref: menuRef
+      grow: 1; minWidth: 0; radius: 12; clip: true; longPress: true; actions: actions()
+      Row {
+        ref: rowRef
+        align: .center; gap: 10; radius: 12; clip: true
+        on press { emit play }
+        View {
+          width: 48; height: 48
+          components.Artwork("", "") { resolvedPath: item.artworkPath; size: 48; cornerRadius: 8; seedKey: item.id; monogram: title.slice(0, 1) }
+          if active {
+            Row {
+              absolute: true; bottom: 0; right: 0; width: 20; height: 20; radius: 10; align: .center; justify: .center
+              background: theme.hexColor(t.primary, .accent)
+              Symbol(if player.playback.playing { "waveform" } else { "pause.fill" }) { width: 12; height: 12; color: theme.hexColor(t.onPrimary, .label) }
+            }
+          }
+        }
+        Column {
+          grow: 1; minWidth: 0; gap: 2
+          Text(title) { lines: 1; font: Font(style: .headline, weight: .medium); color: theme.hexColor(if active { t.primary } else { t.onSurface }, .label) }
+          if !subtitle.isEmpty() {
+            Text(subtitle) { font: .footnote; lines: 1; color: theme.hexColor(t.onSurfaceVariant, .secondaryLabel) }
+          }
+        }
+        if item.durationMs > 0 {
+          Text(models.formatDuration(item.durationMs)) { minWidth: 44; textAlign: .end; shrink: 0; font: theme.tabularTimeFont; color: theme.hexColor(t.onSurfaceVariant, .secondaryLabel) }
+        }
+      }
+    }
+    Button("") { margin: [0, -4, 0, 0]; style: theme.iconButton; variant: .plain; label: tr.sourceMore(); icon: "ellipsis"; menu: actions() }
+  }
+}
+
+/// Persistent entry card displayed at the top of the Library tab (works offline and signed out).
+pub component OfflineLibraryCard {
+  use app: stores.AppStore
+  use player: stores.PlayerStore
+  let env = environment()
+  let side = theme.contentSideInset(env.width, env.safeLeft, env.safeRight)
+  let t = app.themeTokens
+  let cardRef = Ref()
+  let items = app.completedDownloads()
+  let count = items.count()
+  async fn playAll() {
+    if items.isEmpty() { return }
+    if player.playback.shuffle { player.setShuffle(false) }
+    report(await player.playOfflineDownloads(items, 0, app.preferredQuality))
+  }
+  Row {
+    ref: cardRef
+    style: theme.card; margin: [12, side, 0, side]; gap: 12; align: .center
+    background: theme.hexColor(t.surfaceContainer, .secondaryBackground)
+    opacity: if cardRef.pressed { 0.80 } else { 1.0 }
+    role: .button; label: tr.offlineTitle()
+    on press { push(OfflineLibrary()) }
+    Row {
+      width: 44; height: 44; radius: 14; shrink: 0; align: .center; justify: .center
+      background: theme.hexColor(t.secondaryContainer, .secondaryBackground)
+      Symbol("square.and.arrow.down") { width: 20; height: 20; color: theme.hexColor(t.onSecondaryContainer, .label) }
+    }
+    Column {
+      grow: 1; minWidth: 0; gap: 2
+      Text(tr.offlineTitle()) { style: theme.cardTitle; lines: 1; color: theme.hexColor(t.onSurface, .label) }
+      Text(if count > 0 { offlineCountText(count) } else { tr.offlineEmptyLabel() }) {
+        font: .footnote; lines: 1; color: theme.hexColor(t.onSurfaceVariant, .secondaryLabel)
+      }
+    }
+    if count > 0 {
+      components.CircleAction("play.fill", tr.sourcePlayAll()) {
+        emphasized: true
+        on activate { app.haptic("tick"); await playAll() }
+      }
+    }
+    Symbol("chevron.right") { width: 16; height: 16; color: theme.hexColor(t.onSurfaceVariant, .secondaryLabel) }
+  }
+}
+
+/// Dedicated offline playback screen for all downloaded tracks (zero network required).
+pub screen OfflineLibrary {
+  use app: stores.AppStore
+  use player: stores.PlayerStore
+  effect() {
+    let ownerTab = app.activeTabIndex
+    app.pushTabScreen(ownerTab)
+    cleanup { app.popTabScreen(ownerTab) }
+  }
+  let env = environment()
+  let side = theme.contentSideInset(env.width, env.safeLeft, env.safeRight)
+  let t = app.themeTokens
+  let items = app.completedDownloads()
+  let queuedNextMsg = tr.trackQueuedNext()
+  let addedQueueMsg = tr.trackAddedToQueue()
+  let deleteFileTitle = tr.downloadsDeleteFileTitle()
+  let deleteFileAction = tr.downloadsDeleteFile()
+  let cancelAction = tr.actionCancel()
+  let deletedMsg = tr.downloadsFileDeleted()
+  let missingMsg = tr.downloadsFileAlreadyGone()
+  let removedMsg = tr.downloadsRecordRemoved()
+  let offlinePid = stores.offlinePluginId()
+  let playAllRef = Ref()
+  let shuffleRef = Ref()
+
+  async fn playAll(shuffle: bool) {
+    if items.isEmpty() { return }
+    let start = if shuffle { clock.now().unixMilli() % items.count() } else { 0 }
+    if shuffle { player.setPlayMode("shuffle") } else if player.playback.shuffle { player.setShuffle(false) }
+    report(await player.playOfflineDownloads(items, start, app.preferredQuality))
+  }
+
+  async fn performDeleteFile(id: string) {
+    let r = await app.deleteDownload(id, true)
+    if r.ok {
+      snackbar(if r.data == "deleted" { deletedMsg } else if r.data == "missing" { missingMsg } else { removedMsg })
+    } else {
+      snackbar(stores.formatError(r.code, r.message))
+    }
+  }
+
+  fn confirmDeleteFile(item: mygo_core.DownloadItem) {
+    let display = if !item.fileName.isEmpty() { item.fileName } else if !item.title.isEmpty() { item.title } else { item.trackId }
+    alert(deleteFileTitle, message: deleteFileBody(display), actions: [
+      .button(title: cancelAction, role: .cancel),
+      .button(title: deleteFileAction, role: .destructive, run: () => { await performDeleteFile(item.id) }),
+    ])
+  }
+
+  async fn removeRecord(item: mygo_core.DownloadItem) {
+    let r = await app.deleteDownload(item.id, false)
+    if r.ok { snackbar(removedMsg) }
+    else { snackbar(stores.formatError(r.code, r.message)) }
+  }
+
+  title: tr.offlineTitle()
+  toolbar {
+    Button(tr.offlineOpenDownloads()) { style: theme.iconButton; icon: "square.and.arrow.down"; on press { app.openDownloads() } }
+  }
+
+  if items.isEmpty() {
+    Column {
+      grow: 1; justify: .center; align: .center; padding: [0, max(32.0, side), 48, max(32.0, side)]; gap: 12
+      Row {
+        width: 72; height: 72; radius: 24; align: .center; justify: .center
+        background: theme.hexColor(t.secondaryContainer, .secondaryBackground)
+        Symbol("square.and.arrow.down") { width: 28; height: 28; color: theme.hexColor(t.onSecondaryContainer, .label) }
+      }
+      Text(tr.offlineEmptyLabel()) { font: Font(style: .title3, weight: .semibold); textAlign: .center }
+      Text(tr.offlineEmptyHint()) { font: .callout; textAlign: .center; color: theme.hexColor(t.onSurfaceVariant, .secondaryLabel) }
+      Button(tr.offlineOpenDownloads()) { variant: .tinted; icon: "folder"; minHeight: 48; on press { app.openDownloads() } }
+    }
+  } else {
+    Scroll {
+      grow: 1
+      Column {
+        gap: 4
+        Row {
+          padding: [12, side, 12, side]; gap: 12
+          Row {
+            ref: playAllRef
+            grow: 1; basis: 0; height: 48; radius: 24; clip: true; gap: 8; align: .center; justify: .center
+            role: .button; label: tr.sourcePlayAll(); background: theme.hexColor(t.primary, .accent)
+            opacity: if playAllRef.pressed { 0.82 } else { 1.0 }
+            transform: Transform(scale: if playAllRef.pressed && !env.reduceMotion { 0.97 } else { 1.0 })
+            Symbol("play.fill") { width: 18; height: 18; color: theme.hexColor(t.onPrimary, .label) }
+            Text(tr.sourcePlayAll()) { font: Font(style: .subheadline, weight: .semibold); color: theme.hexColor(t.onPrimary, .label) }
+            on press { await playAll(false) }
+          }
+          Row {
+            ref: shuffleRef
+            grow: 1; basis: 0; height: 48; radius: 24; clip: true; gap: 8; align: .center; justify: .center
+            role: .button; label: tr.detailShuffle(); background: theme.hexColor(t.secondaryContainer, .secondaryBackground)
+            opacity: if shuffleRef.pressed { 0.82 } else { 1.0 }
+            transform: Transform(scale: if shuffleRef.pressed && !env.reduceMotion { 0.97 } else { 1.0 })
+            on press { await playAll(true) }
+            mygo_core.MyGoIcon { name: "shuffle"; sizeDp: 18; width: 18; height: 18; color: t.onSecondaryContainer; label: "" }
+            Text(tr.detailShuffle()) { font: Font(style: .subheadline, weight: .semibold); color: theme.hexColor(t.onSecondaryContainer, .label) }
+          }
+        }
+        for (i, item) in items.enumerated() key item.id {
+          OfflineTrackRow(item, player.playback.pluginId == offlinePid && player.playback.trackId == item.id, side) {
+            on play { report(await player.playOfflineDownloads(items, i, app.preferredQuality)) }
+            on playNext {
+              let r = await player.enqueueOfflineNext(item)
+              snackbar(if r.ok { queuedNextMsg } else { stores.formatError(r.code, r.message) })
+            }
+            on addToQueue {
+              let r = await player.appendOfflineDownloads([item])
+              snackbar(if r.ok { addedQueueMsg } else { stores.formatError(r.code, r.message) })
+            }
+            on deleteFile { confirmDeleteFile(item) }
+            on removeRecord { await removeRecord(item) }
+          }
+        }
+        components.MiniPlayerClearance()
+      }
+    }
+  }
+}
