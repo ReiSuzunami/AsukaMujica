@@ -9,8 +9,8 @@
 <h1>Asuka Mujica</h1>
 
 <p>
-  面向 Android 的开源 <a href="https://github.com/egoist/mygo-music">MyGoMusic</a> 音乐播放器客户端<br>
-  <sub>An open-source Android client for MyGoMusic with pluggable sources, synced lyrics, offline downloads &amp; native Material 3 motion.</sub>
+  面向移动平台的开源 <a href="https://github.com/egoist/mygo-music">MyGoMusic</a> 音乐播放器客户端（当前仅支持 Android）<br>
+  <sub>An open-source mobile client for MyGoMusic (currently Android only) with pluggable sources, synced lyrics, offline downloads &amp; native Material 3 motion.</sub>
 </p>
 
 <p>
