@@ -7,6 +7,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application>
         <!-- Owns the queue, stream() resolution, played() reports and
@@ -57,5 +58,16 @@
             android:excludeFromRecents="false"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density"
             android:theme="@style/Theme.AppCompat.DayNight.NoActionBar" />
+
+        <!-- Scopes read-only content:// URIs for verified in-app APK updates under cacheDir/app-updates/. -->
+        <provider
+            android:name="mygo_core.runtime.AppUpdateFileProvider"
+            android:authorities="${applicationId}.update_provider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/mygo_update_paths" />
+        </provider>
     </application>
 </manifest>

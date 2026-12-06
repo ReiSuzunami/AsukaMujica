@@ -9,7 +9,7 @@ component ChangelogVersionCard(version: string, date: string, current: bool, not
   let primaryColor = theme.hexColor(app.themeTokens.primary, .accent)
   let secondaryBg = theme.hexColor(app.themeTokens.secondaryContainer, .secondaryBackground)
   let secondaryFg = theme.hexColor(app.themeTokens.onSecondaryContainer, .label)
-  let items = notes.split("\n").map(line => stores.cleanReleaseNoteLine(line)).filter(line => !line.isEmpty())
+  let items = stores.parseReleaseNoteItems(notes)
   Column {
     padding: [12, 14]; gap: 8; radius: 14; background: cardBg
     Row {
@@ -112,6 +112,8 @@ pub component AboutAppDialog {
     }
   }
   let currentTag = stores.formatVersionTag(app.appVersion)
+  let remoteTag = if let info = app.updateInfo { stores.formatVersionTag(info.latestVersion) } else { "" }
+  let showRemoteCard = remoteTag != "" && remoteTag != "v0.1.3" && remoteTag != "v0.1.2" && remoteTag != "v0.1.1" && remoteTag != "v0.1.0"
   let remoteDateRaw = if let info = app.updateInfo { stores.formatChangelogDate(info.publishedAt) } else { "" }
   let remoteDate = if !remoteDateRaw.isEmpty() { remoteDateRaw } else { tr.updateSheetTitle() }
   Overlay {
@@ -164,9 +166,10 @@ pub component AboutAppDialog {
             height: changelogMaxH
             Column {
               gap: 10; padding: [0, 0, 4, 0]
-              if let info = app.updateInfo, info.hasUpdate && !info.releaseNotes.isEmpty() {
-                ChangelogVersionCard(stores.formatVersionTag(info.latestVersion), remoteDate, false, info.releaseNotes)
+              if let info = app.updateInfo, info.hasUpdate && !info.releaseNotes.isEmpty() && showRemoteCard {
+                ChangelogVersionCard(remoteTag, remoteDate, false, info.releaseNotes)
               }
+              ChangelogVersionCard("v0.1.3", "2026-12-06", currentTag == "v0.1.3", tr.changelogV013())
               ChangelogVersionCard("v0.1.2", "2026-12-06", currentTag == "v0.1.2", tr.changelogV012())
               ChangelogVersionCard("v0.1.1", "2026-12-06", currentTag == "v0.1.1", tr.changelogV011())
               ChangelogVersionCard("v0.1.0", "2026-12-05", currentTag == "v0.1.0", tr.changelogV010())

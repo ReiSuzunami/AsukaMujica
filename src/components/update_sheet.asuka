@@ -1,69 +1,473 @@
+import mygo_core
+import ../models
 import ../theme
 import ../stores
 
-/// Non-blocking release update sheet showing version diff, changelog summary,
-/// ABI-matched APK download action, release page link, and skip-version choice.
+/// Centered Material 3 Expressive modal dialog shown when a newer GitHub Release is available.
+/// Choreographed two-slot footer: hero button morphs into the progress card while the progress
+/// track unfolds left-to-right, and secondary buttons part outward symmetrically as Cancel rises in.
 pub component UpdateAvailableSheet {
   use app: stores.AppStore
-  let variantColor = theme.hexColor(app.themeTokens.onSurfaceVariant, .secondaryLabel)
+  let env = environment()
+  let open = app.updateSheetOpen && app.updateInfo.isSome()
+  let surfaceBg = theme.hexColor(app.themeTokens.surfaceContainerHigh, .secondaryBackground)
   let cardBg = theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
-  let primaryBg = theme.hexColor(app.themeTokens.primaryContainer, .accent)
-  let primaryFg = theme.hexColor(app.themeTokens.onPrimaryContainer, .label)
-  if let info = app.updateInfo {
-    Scroll {
+  let trackBg = theme.hexColor(app.themeTokens.surfaceContainerHighest, .secondaryBackground)
+  let borderCol = theme.hexColor(app.themeTokens.outlineVariant, .separator).opacity(0.35)
+  let variantColor = theme.hexColor(app.themeTokens.onSurfaceVariant, .secondaryLabel)
+  let primaryColor = theme.hexColor(app.themeTokens.primary, .accent)
+  let secondaryBg = theme.hexColor(app.themeTokens.secondaryContainer, .secondaryBackground)
+  let secondaryFg = theme.hexColor(app.themeTokens.onSecondaryContainer, .label)
+  let errorColor = theme.hexColor(app.themeTokens.error, .red)
+  let notesFade = Gradient(
+    stops: [
+      Stop(color: cardBg.opacity(0.0), at: 0),
+      Stop(color: cardBg, at: 1),
+    ],
+    startX: 0, startY: 0, endX: 0, endY: 1,
+  )
+  let availW = max(240.0, env.width - env.safeLeft - env.safeRight - 32.0)
+  let dialogW = min(352.0, availW)
+  let barTrackW = max(120.0, dialogW - 60.0)
+  let notesMaxH = min(260.0, max(120.0, env.height - env.safeTop - env.safeBottom - 336.0))
+  let scrimRef = Ref()
+  let dlFailMsg = tr.updateSheetDownloadFailed()
+  let installFailMsg = tr.updateSheetInstallFailed()
+  let releaseDate = if let info = app.updateInfo { stores.formatChangelogDate(info.publishedAt) } else { "" }
+  let noteItems = if let info = app.updateInfo { stores.parseReleaseNoteItems(info.releaseNotes) } else { [] }
+  let useScrollNotes = noteItems.count() > 3 || (if let info = app.updateInfo { info.releaseNotes.count() > 180 } else { false })
+  let dl = app.updateDownload
+  let latestTag = if let info = app.updateInfo { stores.formatVersionTag(info.latestVersion) } else { "" }
+  let dlMatches = !dl.version.isEmpty() && (dl.version == latestTag || (if let info = app.updateInfo { dl.version == info.latestVersion } else { false }))
+  let dlStatus = if dlMatches { dl.status } else { "idle" }
+  let isActiveDl = dlStatus == "downloading" || dlStatus == "verifying"
+  let inAppCapable = if let info = app.updateInfo { stores.canDownloadUpdateInApp(info) } else { false }
+  let totalBytes = if dlMatches && dl.totalBytes > 0 { dl.totalBytes } else if let info = app.updateInfo { info.apkSizeBytes } else { 0 }
+  let targetFrac = if dlStatus == "verifying" || dlStatus == "ready" { 1.0 } else { stores.updateProgressFraction(dl.bytesRead, totalBytes) }
+  state mounted = peek(open)
+  state laidOut = peek(open)
+  state shown = peek(open)
+  state footerStage = peek(dlStatus)
+  state actionsMounted = !peek(isActiveDl)
+  state actionsShown = !peek(isActiveDl)
+  state progressMounted = peek(isActiveDl)
+  state progressShown = peek(isActiveDl)
+  state barExpanded = peek(isActiveDl)
+  state animFrac = peek(targetFrac)
+  state pulseHigh = false
+
+  task((open, laidOut, env.reduceMotion)) {
+    if open {
+      mounted = true
+      if !laidOut {
+        let waitLayout = models.scaledMotionWaitMs(48, app.animatorDurationScale(), env.reduceMotion)
+        if waitLayout > 0 { await sleep(waitLayout * 1ms) }
+      }
+      if open && !shown {
+        let settleWait = models.scaledMotionWaitMs(16, app.animatorDurationScale(), env.reduceMotion)
+        if settleWait > 0 { await sleep(settleWait * 1ms) }
+        if open {
+          animate(theme.motion(theme.menuOpen, env.reduceMotion)) { shown = true }
+        }
+      }
+    } else if mounted {
+      animate(theme.motion(theme.menuClose, env.reduceMotion)) { shown = false }
+      let closeWait = models.scaledMotionWaitMs(160, app.animatorDurationScale(), env.reduceMotion)
+      if closeWait > 0 { await sleep(closeWait * 1ms) }
+      if !open { mounted = false; laidOut = false }
+    }
+  }
+
+  // Choreographed footer transition:
+  // - Entering download: hero button yields & secondary buttons part outward (-24dp / +24dp),
+  //   then progress card + Cancel settle in, then progress bar track unfolds left-to-right.
+  // - Leaving download: bar retracts & progress card yields, then new hero blooms & secondary
+  //   buttons glide back inward symmetrically.
+  task((dlStatus, env.reduceMotion)) {
+    let enteringDl = dlStatus == "downloading" || dlStatus == "verifying"
+    let scale = app.animatorDurationScale()
+    if enteringDl {
+      let alreadyDl = progressMounted && progressShown
+      progressMounted = true
+      if footerStage != dlStatus {
+        animate(theme.motion(theme.stageSmooth, env.reduceMotion)) { footerStage = dlStatus }
+      }
+      if !alreadyDl {
+        barExpanded = false
+        progressShown = false
+        animate(theme.motion(theme.effectsDefault, env.reduceMotion)) { actionsShown = false }
+        let stagger1 = models.scaledMotionWaitMs(70, scale, env.reduceMotion)
+        if stagger1 > 0 { await sleep(stagger1 * 1ms) }
+        animate(theme.motion(theme.stageSmooth, env.reduceMotion)) { progressShown = true }
+        let stagger2 = models.scaledMotionWaitMs(55, scale, env.reduceMotion)
+        if stagger2 > 0 { await sleep(stagger2 * 1ms) }
+        animate(theme.motion(theme.stageSmooth, env.reduceMotion)) { barExpanded = true }
+        let cleanupWait = models.scaledMotionWaitMs(160, scale, env.reduceMotion)
+        if cleanupWait > 0 { await sleep(cleanupWait * 1ms) }
+        actionsMounted = false
+      } else if !barExpanded {
+        animate(theme.motion(theme.stageSmooth, env.reduceMotion)) { barExpanded = true }
+      }
+    } else {
+      let wasDl = progressMounted || progressShown
+      actionsMounted = true
+      if footerStage != dlStatus {
+        animate(theme.motion(theme.stageSmooth, env.reduceMotion)) { footerStage = dlStatus }
+      }
+      if wasDl {
+        animate(theme.motion(theme.effectsDefault, env.reduceMotion)) {
+          barExpanded = false
+          progressShown = false
+        }
+        let stagger = models.scaledMotionWaitMs(70, scale, env.reduceMotion)
+        if stagger > 0 { await sleep(stagger * 1ms) }
+        animate(theme.motion(theme.stageSmooth, env.reduceMotion)) { actionsShown = true }
+        let cleanupWait = models.scaledMotionWaitMs(160, scale, env.reduceMotion)
+        if cleanupWait > 0 { await sleep(cleanupWait * 1ms) }
+        progressMounted = false
+      } else if !actionsShown {
+        animate(theme.motion(theme.stageSmooth, env.reduceMotion)) { actionsShown = true }
+      }
+    }
+  }
+
+  // Smoothly interpolate progress fill at display refresh rate between 100ms native chunks.
+  task((targetFrac, dlStatus, env.reduceMotion)) {
+    if dlStatus == "idle" || dlStatus == "cancelled" || dlStatus == "failed" || targetFrac < animFrac {
+      animFrac = targetFrac
+    } else if targetFrac != animFrac {
+      animate(theme.motion(theme.effectsDefault, env.reduceMotion)) { animFrac = targetFrac }
+    }
+  }
+
+  // Gentle breathing pulse while verifying SHA-256 or waiting for initial Content-Length.
+  task((open, footerStage, totalBytes, env.reduceMotion)) {
+    let pulsing = open && (footerStage == "verifying" || (footerStage == "downloading" && totalBytes <= 0)) && !env.reduceMotion
+    if !pulsing { pulseHigh = false; return }
+    while open {
+      animate(theme.effectsSlow) { pulseHigh = !pulseHigh }
+      await sleep(520ms)
+    }
+  }
+
+  fn openLink(url: string) {
+    if app.openExternalUrl(url) { app.updateSheetOpen = false }
+    else { snackbar(stores.formatError("unavailable", "")) }
+  }
+  async fn startInAppDownload(info: mygo_core.AppUpdateInfo) {
+    let r = await app.startUpdateDownload(info)
+    if !r.ok { snackbar(dlFailMsg) }
+  }
+  fn triggerInstall(openSettings: bool) {
+    let r = app.installDownloadedUpdate(openSettings)
+    if !r.ok && r.code != "setup" { snackbar(installFailMsg) }
+  }
+
+  let pct = int(targetFrac * 100.0)
+  let shownFillW = if !barExpanded {
+    0.0
+  } else if footerStage == "verifying" {
+    barTrackW
+  } else if totalBytes > 0 {
+    max(6.0, barTrackW * animFrac)
+  } else {
+    barTrackW * (if pulseHigh { 0.42 } else { 0.22 })
+  }
+  let fillShiftX = shownFillW - barTrackW
+  let bannerEnter = if env.reduceMotion { Transition(fade: true) } else { Transition(fade: true, y: 6, scale: 0.97) }
+  let progressText = if footerStage == "verifying" {
+    "100%"
+  } else if totalBytes > 0 {
+    "{pct}% · {stores.formatApkBytes(dl.bytesRead)} / {stores.formatApkBytes(totalBytes)}"
+  } else if dl.bytesRead > 0 {
+    stores.formatApkBytes(dl.bytesRead)
+  } else {
+    ""
+  }
+  let downloadBtnLabel = if let info = app.updateInfo, info.apkSizeBytes > 0 {
+    tr.updateSheetDownloadWithSize(size: stores.formatApkBytes(info.apkSizeBytes))
+  } else {
+    tr.updateSheetDownload()
+  }
+  let showLeftSecondary = if let info = app.updateInfo {
+    footerStage == "failed" || (!info.releaseUrl.isEmpty() && (footerStage == "ready" || footerStage == "permissionRequired" || inAppCapable))
+  } else {
+    false
+  }
+
+  Overlay {
+    open: mounted; side: .center; offset: 0; edgeGap: 0; modal: open
+    dismissOn: [.outsidePress, .escape, .back]
+    on change(o) { if !o && open { app.updateSheetOpen = false } }
+    backdrop {
+      View {
+        ref: scrimRef
+        absolute: true; left: 0; right: 0; top: 0; bottom: 0
+        background: if env.dark { #00000072 } else { #00000032 }
+        opacity: if scrimRef.pressed { if shown { 1.0 } else { 0.0 } } else if shown { 1.0 } else { 0.0 }
+        on press { if open { app.updateSheetOpen = false } }
+      }
+    }
+    if let info = app.updateInfo {
       Column {
-        padding: [4, 16, 16, 16]; gap: 12
+        width: dialogW; padding: [18, 18, 16, 18]; gap: 14; radius: 24; clip: true
+        on layout(frame) { if frame.width > 0.0 && frame.height > 0.0 && !laidOut { laidOut = true } }
+        background: surfaceBg; border: 0.75; borderColor: borderCol
+        shadow: Shadow(color: if env.dark { #00000078 } else { #00000024 }, radius: 24, x: 0, y: 12)
+        label: tr.updateSheetTitle(); a11yHidden: !open; disabled: !open
+        opacity: if shown { 1.0 } else { 0.0 }
+        transform: Transform(scale: if shown || env.reduceMotion { 1.0 } else { 0.92 })
+
+        // Header: title + version leap pill + date + close icon
         Row {
-          gap: 10; align: .center
-          Row {
-            width: 40; height: 40; radius: 20; align: .center; justify: .center
-            background: primaryBg
-            Symbol("square.and.arrow.down") { width: 22; height: 22; color: primaryFg }
-          }
+          gap: 8; align: .start
           Column {
-            grow: 1; minWidth: 0; gap: 2
-            Text(tr.updateSheetTitle()) { font: Font(style: .title3, weight: .semibold) }
-            Text(tr.updateSheetVersionCompare(current: stores.formatVersionTag(info.currentVersion), latest: stores.formatVersionTag(info.latestVersion))) { font: .footnote; color: variantColor }
+            grow: 1; minWidth: 0; gap: 7; padding: [2, 2, 0, 2]
+            Text(tr.updateSheetTitle()) { font: Font(size: 18, weight: .semibold) }
+            Row {
+              gap: 8; align: .center
+              Row {
+                shrink: 1; minWidth: 0; radius: 999; padding: [3, 10]; background: secondaryBg
+                Text(tr.updateSheetVersionCompare(current: stores.formatVersionTag(info.currentVersion), latest: latestTag)) {
+                  lines: 1; font: Font(size: 12, weight: .semibold); color: secondaryFg
+                }
+              }
+              if !releaseDate.isEmpty() {
+                Text(releaseDate) { lines: 1; font: Font(size: 12); color: variantColor }
+              }
+            }
+          }
+          IconControl("xmark", tr.actionClose()) {
+            size: 44; glyphSize: 15; fg: variantColor
+            on activate { app.updateSheetOpen = false }
           }
         }
+
+        // Structured release notes card (gently recedes while download progress takes focus)
         Column {
-          style: theme.card; background: cardBg; gap: 6
-          Text(tr.updateSheetNotes()) { font: Font(style: .subheadline, weight: .semibold) }
-          if !info.releaseNotes.isEmpty() {
-            Scroll {
-              maxHeight: 200
-              Text(info.releaseNotes) { font: .callout; color: variantColor }
+          padding: [12, 14]; gap: 8; radius: 16; background: cardBg
+          opacity: if progressShown { 0.76 } else { 1.0 }
+          Text(tr.updateSheetNotes()) { font: Font(size: 12.5, weight: .semibold); color: variantColor }
+          if !noteItems.isEmpty() {
+            if useScrollNotes {
+              View {
+                height: notesMaxH
+                Scroll {
+                  height: notesMaxH
+                  Column {
+                    gap: 8; padding: [0, 0, 22, 0]
+                    for (i, line) in noteItems.enumerated() key "note-{i}" {
+                      Row {
+                        gap: 8; align: .start
+                        View { width: 4; height: 4; radius: 2; margin: [7, 0, 0, 0]; shrink: 0; background: primaryColor }
+                        Text(line) { grow: 1; minWidth: 0; font: Font(size: 13); color: variantColor }
+                      }
+                    }
+                  }
+                }
+                View {
+                  a11yHidden: true
+                  absolute: true; left: 0; right: 0; bottom: 0; height: 28
+                  gradient: notesFade
+                }
+              }
+            } else {
+              Column {
+                gap: 7
+                for (i, line) in noteItems.enumerated() key "note-{i}" {
+                  Row {
+                    gap: 8; align: .start
+                    View { width: 4; height: 4; radius: 2; margin: [7, 0, 0, 0]; shrink: 0; background: primaryColor }
+                    Text(line) { grow: 1; minWidth: 0; font: Font(size: 13); color: variantColor }
+                  }
+                }
+              }
             }
           } else {
-            Text(tr.updateSheetNoNotes()) { font: .callout; color: variantColor }
+            Text(tr.updateSheetNoNotes()) { font: Font(size: 13); color: variantColor }
           }
         }
-        Button(tr.updateSheetDownload()) {
-          radius: 14; icon: "square.and.arrow.down"; variant: .filled; minHeight: 48
-          on press {
-            let target = if !info.downloadUrl.isEmpty() { info.downloadUrl } else { info.releaseUrl }
-            if app.openExternalUrl(target) { app.updateSheetOpen = false }
-            else { snackbar(stores.formatError("unavailable", "")) }
-          }
-        }
-        if !info.releaseUrl.isEmpty() && info.releaseUrl != info.downloadUrl {
-          Button(tr.updateSheetOpenRelease()) {
-            radius: 14; icon: "globe"; variant: .tinted; minHeight: 44
-            on press {
-              if app.openExternalUrl(info.releaseUrl) { app.updateSheetOpen = false }
-              else { snackbar(stores.formatError("unavailable", "")) }
+
+        // Persistent two-slot action footer (zero vertical jump between announcement & downloading)
+        Column {
+          gap: 8
+          // Optional contextual status banner for ready / permission / error states
+          if footerStage == "ready" {
+            Row {
+              gap: 6; align: .center; padding: [0, 2]; transition: bannerEnter
+              Symbol("checkmark.circle.fill") { width: 15; height: 15; color: primaryColor }
+              Text(tr.updateSheetReady()) { grow: 1; minWidth: 0; lines: 1; font: Font(size: 12.5, weight: .medium); color: variantColor }
+              if totalBytes > 0 {
+                Text(stores.formatApkBytes(totalBytes)) { lines: 1; font: Font(size: 12, monospacedDigits: true); color: variantColor }
+              }
+            }
+          } else if footerStage == "permissionRequired" {
+            Row {
+              padding: [10, 12]; radius: 12; background: secondaryBg; transition: bannerEnter
+              Text(tr.updateSheetPermissionHint()) { grow: 1; minWidth: 0; font: Font(size: 12.5); color: secondaryFg }
+            }
+          } else if footerStage == "failed" {
+            Text(if dl.errorCode == "checksum" { tr.updateSheetChecksumFailed() } else { tr.updateSheetDownloadFailed() }) {
+              padding: [0, 2]; font: Font(size: 12.5); color: errorColor; transition: bannerEnter
             }
           }
-        }
-        Row {
-          gap: 8; justify: .spaceBetween
-          Button(tr.updateSheetSkipVersion()) {
-            grow: 1; variant: .plain; minHeight: 44
-            on press { app.skipUpdateVersion(info.latestVersion) }
+
+          // Slot 1 (54dp): Hero button <-> Progress card with left-to-right unfolding track
+          View {
+            height: 54; clip: true
+            if actionsMounted {
+              Row {
+                absolute: true; left: 0; right: 0; top: 0; bottom: 0; align: .center
+                a11yHidden: isActiveDl; disabled: isActiveDl
+                opacity: if actionsShown { 1.0 } else { 0.0 }
+                transform: Transform(
+                  y: if actionsShown || env.reduceMotion { 0.0 } else { -6.0 },
+                  scale: if actionsShown || env.reduceMotion { 1.0 } else { 0.95 },
+                )
+                if footerStage == "ready" {
+                  Button(tr.updateSheetInstallNow()) {
+                    grow: 1; radius: 14; icon: "square.and.arrow.down"; variant: .filled; minHeight: 48
+                    on press { app.haptic("tick"); triggerInstall(true) }
+                  }
+                } else if footerStage == "permissionRequired" {
+                  Button(tr.updateSheetGrantPermission()) {
+                    grow: 1; radius: 14; icon: "gearshape"; variant: .filled; minHeight: 48
+                    on press { app.haptic("tick"); triggerInstall(true) }
+                  }
+                } else if footerStage == "failed" {
+                  Button(tr.updateSheetRetryDownload()) {
+                    grow: 1; radius: 14; icon: "arrow.clockwise"; variant: .filled; minHeight: 48
+                    on press { app.haptic("tick"); await startInAppDownload(info) }
+                  }
+                } else if inAppCapable {
+                  Button(downloadBtnLabel) {
+                    grow: 1; radius: 14; icon: "square.and.arrow.down"; variant: .filled; minHeight: 48
+                    on press { app.haptic("tick"); await startInAppDownload(info) }
+                  }
+                } else {
+                  Button(tr.updateSheetOpenRelease()) {
+                    grow: 1; radius: 14; icon: "globe"; variant: .filled; minHeight: 48
+                    on press {
+                      app.haptic("tick")
+                      let target = if !info.releaseUrl.isEmpty() { info.releaseUrl } else { info.downloadUrl }
+                      openLink(target)
+                    }
+                  }
+                }
+              }
+            }
+            if progressMounted {
+              Column {
+                absolute: true; left: 0; right: 0; top: 0; bottom: 0
+                padding: [10, 12]; gap: 8; radius: 14; justify: .center; background: cardBg
+                a11yHidden: !isActiveDl; disabled: !isActiveDl
+                opacity: if progressShown { 1.0 } else { 0.0 }
+                transform: Transform(
+                  y: if progressShown || env.reduceMotion { 0.0 } else { 6.0 },
+                  scale: if progressShown || env.reduceMotion { 1.0 } else { 0.96 },
+                )
+                Row {
+                  gap: 8; align: .center
+                  Text(if footerStage == "verifying" { tr.updateSheetVerifying() } else { tr.updateSheetDownloading() }) {
+                    grow: 1; minWidth: 0; lines: 1; font: Font(size: 12.5, weight: .medium); color: variantColor
+                  }
+                  if !progressText.isEmpty() {
+                    Text(progressText) {
+                      lines: 1
+                      font: Font(size: 12, weight: .semibold, monospacedDigits: true)
+                      color: primaryColor
+                    }
+                  }
+                }
+                // GPU-clipped left -> right sweep unfold (zero relayout, crisp rounded end-caps)
+                View {
+                  height: 6; width: barTrackW; radius: 999; clip: true
+                  View {
+                    absolute: true; left: 0; top: 0; height: 6; width: barTrackW; radius: 999
+                    background: trackBg
+                    opacity: if barExpanded { 1.0 } else { 0.0 }
+                    transform: Transform(x: if barExpanded || env.reduceMotion { 0.0 } else { -barTrackW })
+                  }
+                  View {
+                    absolute: true; left: 0; top: 0; height: 6; width: barTrackW; radius: 999
+                    background: primaryColor
+                    opacity: if !barExpanded { 0.0 } else if footerStage == "verifying" && pulseHigh { 0.62 } else { 1.0 }
+                    transform: Transform(x: if env.reduceMotion && !barExpanded { -barTrackW } else { fillShiftX })
+                  }
+                }
+              }
+            }
           }
-          Button(tr.updateSheetLater()) {
-            grow: 1; variant: .plain; minHeight: 44
-            on press { app.updateSheetOpen = false }
+
+          // Slot 2 (44dp): Secondary buttons part outward like curtains <-> Cancel rises cleanly into center
+          View {
+            height: 44; clip: true
+            if actionsMounted {
+              Row {
+                absolute: true; left: 0; right: 0; top: 0; bottom: 0; gap: 8; align: .center
+                a11yHidden: isActiveDl; disabled: isActiveDl
+                if showLeftSecondary {
+                  Row {
+                    grow: 1; minWidth: 0
+                    opacity: if actionsShown { 1.0 } else { 0.0 }
+                    transform: Transform(
+                      x: if actionsShown || env.reduceMotion { 0.0 } else { -28.0 },
+                      scale: if actionsShown || env.reduceMotion { 1.0 } else { 0.90 },
+                    )
+                    if footerStage == "failed" {
+                      Button(tr.updateSheetOpenBrowserDownload()) {
+                        grow: 1; minWidth: 0; radius: 12; icon: "globe"; variant: .tinted; minHeight: 42
+                        on press {
+                          app.haptic("tick")
+                          let target = if !info.downloadUrl.isEmpty() { info.downloadUrl } else { info.releaseUrl }
+                          openLink(target)
+                        }
+                      }
+                    } else {
+                      Button(tr.updateSheetOpenRelease()) {
+                        grow: 1; minWidth: 0; radius: 12; icon: "globe"; variant: .tinted; minHeight: 42
+                        on press { app.haptic("tick"); openLink(info.releaseUrl) }
+                      }
+                    }
+                  }
+                }
+                Row {
+                  grow: 1; minWidth: 0
+                  opacity: if actionsShown { 1.0 } else { 0.0 }
+                  transform: Transform(
+                    x: if actionsShown || env.reduceMotion { 0.0 } else if showLeftSecondary { 28.0 } else { 0.0 },
+                    y: if actionsShown || env.reduceMotion || showLeftSecondary { 0.0 } else { 8.0 },
+                    scale: if actionsShown || env.reduceMotion { 1.0 } else { 0.90 },
+                  )
+                  if footerStage == "permissionRequired" {
+                    Button(tr.updateSheetLater()) {
+                      grow: 1; minWidth: 0; radius: 12; variant: .plain; minHeight: 42
+                      on press { app.haptic("tick"); app.updateSheetOpen = false }
+                    }
+                  } else {
+                    Button(tr.updateSheetSkipVersion()) {
+                      grow: 1; minWidth: 0; radius: 12; variant: .plain; minHeight: 42
+                      on press { app.haptic("tick"); app.skipUpdateVersion(info.latestVersion) }
+                    }
+                  }
+                }
+              }
+            }
+            if progressMounted {
+              Row {
+                absolute: true; left: 0; right: 0; top: 0; bottom: 0; align: .center
+                a11yHidden: !isActiveDl; disabled: !isActiveDl
+                opacity: if progressShown { 1.0 } else { 0.0 }
+                transform: Transform(
+                  y: if progressShown || env.reduceMotion { 0.0 } else { 10.0 },
+                  scale: if progressShown || env.reduceMotion { 1.0 } else { 0.92 },
+                )
+                Button(tr.updateSheetCancelDownload()) {
+                  grow: 1; radius: 12; variant: .tinted; minHeight: 42
+                  on press { app.haptic("tick"); app.cancelUpdateDownload() }
+                }
+              }
+            }
           }
         }
       }

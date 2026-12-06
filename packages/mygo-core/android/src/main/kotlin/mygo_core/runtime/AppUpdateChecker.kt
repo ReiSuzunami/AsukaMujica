@@ -205,12 +205,25 @@ object AppUpdateChecker {
         val tag = obj.optString("tag_name").trim()
         if (tag.isEmpty()) return null
         val htmlUrl = obj.optString("html_url").trim().takeIf(::isAllowedUpdateUrl) ?: "$RELEASES_URL/tag/$tag"
-        val downloadUrl = pickApkDownloadUrl(obj.optJSONArray("assets"), supportedAbis).ifEmpty { htmlUrl }
+        val assets = obj.optJSONArray("assets")
+        val apkAsset = pickApkAsset(assets, supportedAbis)
+        val downloadUrl = apkAsset?.downloadUrl?.ifEmpty { htmlUrl } ?: htmlUrl
+        val checksumUrl = pickChecksumUrl(assets)
         val notes = obj.optString("body").trim().let {
             if (it.length > MAX_NOTES_CHARS) it.substring(0, MAX_NOTES_CHARS) + "…" else it
         }
         val publishedAt = obj.optString("published_at").trim()
-        buildInfoJson(currentVersion, tag, htmlUrl, downloadUrl, notes, publishedAt)
+        buildInfoJson(
+            currentVersion = currentVersion,
+            latestVersion = tag,
+            releaseUrl = htmlUrl,
+            downloadUrl = downloadUrl,
+            releaseNotes = notes,
+            publishedAt = publishedAt,
+            apkAssetName = apkAsset?.name.orEmpty(),
+            apkSizeBytes = apkAsset?.sizeBytes ?: 0L,
+            checksumUrl = checksumUrl,
+        )
     }.getOrNull()
 
     private fun buildInfoJson(
@@ -220,6 +233,9 @@ object AppUpdateChecker {
         downloadUrl: String,
         releaseNotes: String,
         publishedAt: String,
+        apkAssetName: String = "",
+        apkSizeBytes: Long = 0L,
+        checksumUrl: String = "",
     ): JSONObject = JSONObject()
         .put("currentVersion", normalizeTag(currentVersion))
         .put("latestVersion", normalizeTag(latestVersion))
@@ -228,6 +244,9 @@ object AppUpdateChecker {
         .put("downloadUrl", downloadUrl)
         .put("releaseNotes", releaseNotes)
         .put("publishedAt", publishedAt)
+        .put("apkAssetName", apkAssetName)
+        .put("apkSizeBytes", apkSizeBytes)
+        .put("checksumUrl", checksumUrl)
 
     internal fun normalizeTag(raw: String): String {
         val s = raw.trim().removePrefix("v").removePrefix("V")
@@ -261,6 +280,15 @@ object AppUpdateChecker {
     /** Strictly allows official Asuka Mujica GitHub release/download HTTPS links only. */
     fun isAllowedUpdateUrl(raw: String): Boolean = canonicalAllowedUpdateUrl(raw) != null
 
+    /** Strictly allows official GitHub release asset `.apk` download HTTPS links. */
+    fun isAllowedApkDownloadUrl(raw: String): Boolean {
+        val canonical = canonicalAllowedUpdateUrl(raw) ?: return false
+        val path = canonical.toHttpUrlOrNull()?.encodedPath?.lowercase() ?: return false
+        return path.contains("/releases/download/") && path.endsWith(".apk")
+    }
+
+    internal data class ApkAsset(val name: String, val downloadUrl: String, val sizeBytes: Long)
+
     private fun matchesAbiToken(assetLower: String, abiLower: String): Boolean {
         if (abiLower.isEmpty()) return false
         fun isIdent(c: Char): Boolean = c.isLetterOrDigit() || c == '_'
@@ -275,27 +303,48 @@ object AppUpdateChecker {
         return false
     }
 
-    /** Picks the best ABI-matched `.apk` download URL from a GitHub release `assets` array. */
-    fun pickApkDownloadUrl(assets: JSONArray?, supportedAbis: Array<String>): String {
-        if (assets == null || assets.length() == 0) return ""
-        val apks = ArrayList<Pair<String, String>>()
+    /** Picks the best ABI-matched `.apk` asset from a GitHub release `assets` array. */
+    internal fun pickApkAsset(assets: JSONArray?, supportedAbis: Array<String>): ApkAsset? {
+        if (assets == null || assets.length() == 0) return null
+        val apks = ArrayList<Pair<String, ApkAsset>>()
         for (i in 0 until assets.length()) {
             val a = assets.optJSONObject(i) ?: continue
             val name = a.optString("name").trim()
             val url = a.optString("browser_download_url").trim()
-            if (name.endsWith(".apk", ignoreCase = true) && isAllowedUpdateUrl(url)) {
-                apks += name.lowercase() to url
+            val size = a.optLong("size", 0L).coerceAtLeast(0L)
+            if (name.endsWith(".apk", ignoreCase = true) && isAllowedApkDownloadUrl(url)) {
+                apks += name.lowercase() to ApkAsset(name = name, downloadUrl = url, sizeBytes = size)
             }
         }
-        if (apks.isEmpty()) return ""
+        if (apks.isEmpty()) return null
         for (abi in supportedAbis) {
             val needle = abi.trim().lowercase()
             if (needle.isEmpty()) continue
-            apks.firstOrNull { (name, _) -> matchesAbiToken(name, needle) }?.let { return it.second }
+            apks.firstOrNull { (lower, _) -> matchesAbiToken(lower, needle) }?.let { return it.second }
         }
-        apks.firstOrNull { (name, _) -> matchesAbiToken(name, "universal") }?.let { return it.second }
+        apks.firstOrNull { (lower, _) -> matchesAbiToken(lower, "universal") }?.let { return it.second }
+        return null
+    }
+
+    /** Picks an allowlisted SHA-256 checksum manifest asset (e.g. `SHA256SUMS.txt`) from release assets. */
+    internal fun pickChecksumUrl(assets: JSONArray?): String {
+        if (assets == null || assets.length() == 0) return ""
+        for (i in 0 until assets.length()) {
+            val a = assets.optJSONObject(i) ?: continue
+            val name = a.optString("name").trim().lowercase()
+            val url = a.optString("browser_download_url").trim()
+            if ((name == "sha256sums.txt" || name == "sha256sum.txt" || name == "checksums.txt") &&
+                isAllowedUpdateUrl(url)
+            ) {
+                return url
+            }
+        }
         return ""
     }
+
+    /** Picks the best ABI-matched `.apk` download URL from a GitHub release `assets` array. */
+    fun pickApkDownloadUrl(assets: JSONArray?, supportedAbis: Array<String>): String =
+        pickApkAsset(assets, supportedAbis)?.downloadUrl.orEmpty()
 
     private data class SemVer(val major: Int, val minor: Int, val patch: Int, val prerelease: String)
 

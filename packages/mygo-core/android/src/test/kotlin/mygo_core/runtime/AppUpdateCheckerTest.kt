@@ -94,7 +94,13 @@ class AppUpdateCheckerTest {
               "assets": [
                 {
                   "name": "AsukaMujica-v0.2.0-arm64-v8a.apk",
+                  "size": 15000000,
                   "browser_download_url": "https://github.com/ReiSuzunami/AsukaMujica/releases/download/v0.2.0/AsukaMujica-v0.2.0-arm64-v8a.apk"
+                },
+                {
+                  "name": "SHA256SUMS.txt",
+                  "size": 128,
+                  "browser_download_url": "https://github.com/ReiSuzunami/AsukaMujica/releases/download/v0.2.0/SHA256SUMS.txt"
                 }
               ]
             }
@@ -105,6 +111,11 @@ class AppUpdateCheckerTest {
         assertEquals("v0.2.0", parsed.getString("latestVersion"))
         assertTrue(parsed.getBoolean("hasUpdate"))
         assertTrue(parsed.getString("downloadUrl").endsWith("arm64-v8a.apk"))
+        assertEquals("AsukaMujica-v0.2.0-arm64-v8a.apk", parsed.getString("apkAssetName"))
+        assertEquals(15_000_000L, parsed.getLong("apkSizeBytes"))
+        assertTrue(parsed.getString("checksumUrl").endsWith("SHA256SUMS.txt"))
         assertTrue(parsed.getString("releaseNotes").contains("Crossfade"))
+        assertTrue(AppUpdateChecker.isAllowedApkDownloadUrl(parsed.getString("downloadUrl")))
+        assertFalse(AppUpdateChecker.isAllowedApkDownloadUrl(parsed.getString("releaseUrl")))
     }
 }

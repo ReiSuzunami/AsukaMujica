@@ -1,7 +1,7 @@
 name = "Asuka Mujica"
 id = "dev.asukamujica.app"
-version = "0.1.2"
-build = 3
+version = "0.1.3"
+build = 4
 accent = "#7c3aed"
 scheme = "mygo-music"
 
@@ -9,7 +9,7 @@ scheme = "mygo-music"
 dynamicColor = true
 
 [android.manifest]
-applicationAttributes = { "android:networkSecurityConfig" = "@xml/mygo_network_security", "android:largeHeap" = "true" }
+applicationAttributes = { "android:networkSecurityConfig" = "@xml/mygo_network_security", "android:largeHeap" = "true", "android:extractNativeLibs" = "true" }
 
 [icon]
 image = "icons/vinyl_light.png"

@@ -311,6 +311,19 @@ object BridgeCoordinator {
 
     suspend fun checkAppUpdate(force: Boolean): CallResult = AppUpdateChecker.checkForUpdate(context, force)
 
+    fun startAppUpdateDownload(version: String, downloadUrl: String, checksumUrl: String, assetName: String): CallResult =
+        AppUpdateDownloader.startDownload(context, version, downloadUrl, checksumUrl, assetName)
+
+    fun cancelAppUpdateDownload(): Unit = AppUpdateDownloader.cancelDownload()
+
+    fun installDownloadedAppUpdate(openSettingsIfDenied: Boolean): CallResult =
+        AppUpdateDownloader.installReadyApk(context, openSettingsIfDenied)
+
+    fun currentAppUpdateDownload(): mygo_core.AppUpdateDownloadState = AppUpdateDownloader.currentState()
+
+    suspend fun watchAppUpdateDownload(onState: (mygo_core.AppUpdateDownloadState) -> Unit): Unit =
+        AppUpdateDownloader.watchDownload(onState)
+
     fun openExternalUrl(url: String): Boolean = AppUpdateChecker.openExternalUrl(context, url)
 
     suspend fun checkUpdate(pluginId: String): CallResult = market.checkUpdate(pluginId)

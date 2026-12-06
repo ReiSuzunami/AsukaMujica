@@ -111,17 +111,25 @@ jobs:
           RAW_APK="dist/Asuka Mujica.apk"
           OUT_DIR="$RUNNER_TEMP/release-assets"
           mkdir -p "$OUT_DIR"
-          FINAL_APK="$OUT_DIR/AsukaMujica-v${RELEASE_VERSION}-universal.apk"
-          cp "$RAW_APK" "$FINAL_APK"
 
           SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           BUILD_TOOLS="$(ls -d "$SDK"/build-tools/* | sort -V | tail -n 1)"
-          "$BUILD_TOOLS/zipalign" -c -P 16 4 "$FINAL_APK"
-          "$BUILD_TOOLS/apksigner" verify --print-certs "$FINAL_APK"
+
+          python3 scripts/split_release_apks.py \
+            --input "$RAW_APK" \
+            --out-dir "$OUT_DIR" \
+            --version "${RELEASE_VERSION}" \
+            --abis "arm64-v8a,armeabi-v7a" \
+            --build-tools "$BUILD_TOOLS" \
+            --keystore "$KEYSTORE_PATH" \
+            --key-alias "$ANDROID_KEY_ALIAS" \
+            --compress-native
+
+          UNIVERSAL_APK="$OUT_DIR/AsukaMujica-v${RELEASE_VERSION}-universal.apk"
 
           # Verify 16 KB ELF LOAD alignment on every packaged .so across all ABIs.
           UNZIP_DIR="$RUNNER_TEMP/apk-libs"
-          unzip -q "$FINAL_APK" "lib/*" -d "$UNZIP_DIR"
+          unzip -q "$UNIVERSAL_APK" "lib/*" -d "$UNZIP_DIR"
           READELF="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
           while IFS= read -r so; do
             BAD="$("$READELF" -lW "$so" | awk '/^[[:space:]]*LOAD[[:space:]]/ && $NF != "0x4000" { print }')"
@@ -131,9 +139,6 @@ jobs:
               exit 1
             fi
           done < <(find "$UNZIP_DIR/lib" -name "*.so" | sort)
-
-          (cd "$OUT_DIR" && sha256sum "$(basename "$FINAL_APK")" > SHA256SUMS.txt)
-          cat "$OUT_DIR/SHA256SUMS.txt"
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
@@ -151,6 +156,8 @@ jobs:
         run: |
           OUT_DIR="$RUNNER_TEMP/release-assets"
           gh release create "$TAG" \
+            "$OUT_DIR/AsukaMujica-v${VERSION}-arm64-v8a.apk" \
+            "$OUT_DIR/AsukaMujica-v${VERSION}-armeabi-v7a.apk" \
             "$OUT_DIR/AsukaMujica-v${VERSION}-universal.apk" \
             "$OUT_DIR/SHA256SUMS.txt" \
             --title "Asuka Mujica ${TAG}" \

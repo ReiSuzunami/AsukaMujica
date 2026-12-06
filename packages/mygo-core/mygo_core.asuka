@@ -171,6 +171,22 @@ pub struct AppUpdateInfo {
   downloadUrl: string = ""
   releaseNotes: string = ""
   publishedAt: string = ""
+  apkAssetName: string = ""
+  apkSizeBytes: int = 0
+  checksumUrl: string = ""
+}
+
+/// Live state of an in-app APK update download & system-installer handoff.
+pub struct AppUpdateDownloadState {
+  /// "idle" | "downloading" | "verifying" | "ready" | "permissionRequired" | "failed" | "cancelled"
+  status: string = "idle"
+  version: string = ""
+  fileName: string = ""
+  bytesRead: int = 0
+  totalBytes: int = 0
+  sha256: string = ""
+  errorCode: string = ""
+  errorMessage: string = ""
 }
 
 /// Active Android audio output route (live-updated via AudioDeviceCallback / MediaRouter2).
@@ -221,6 +237,18 @@ pub platform interface MyGoHost {
   fn appVersion() -> string
   /// Checks GitHub Releases for a newer Asuka Mujica release (data = JSON AppUpdateInfo).
   async fn checkAppUpdate(force: bool) -> CallResult
+  /// Starts (or reuses a verified cached copy of) an in-app APK update download.
+  async fn startAppUpdateDownload(version: string, downloadUrl: string, checksumUrl: string, assetName: string) -> CallResult
+  /// Cancels an active in-app APK download and removes any partial file.
+  fn cancelAppUpdateDownload()
+  /// Launches Android's system package installer for the verified update APK.
+  /// When unknown-app install permission is missing on Android 8+, emits "permissionRequired"
+  /// (and opens per-app install permission settings when openSettingsIfDenied is true).
+  fn installDownloadedAppUpdate(openSettingsIfDenied: bool) -> CallResult
+  /// Returns the latest in-app APK download state snapshot immediately.
+  fn currentAppUpdateDownload() -> AppUpdateDownloadState
+  /// Replays current state and streams every subsequent update download change on the main thread.
+  async fn watchAppUpdateDownload(onState: fn(AppUpdateDownloadState))
   /// Opens an allowlisted external HTTPS URL in the browser; false if rejected or unhandled.
   fn openExternalUrl(url: string) -> bool
 }

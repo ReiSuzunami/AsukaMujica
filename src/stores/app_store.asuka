@@ -89,9 +89,10 @@ pub store AppStore {
   pub state seekbarStyle = normalizeSeekbarStyle(savedSeekbarStyle.value)
   pub state autoCheckUpdates = savedAutoUpdate.value
   pub state skippedUpdateVersion = savedSkippedUpdate.value
-  pub state appVersion = "0.1.2"
+  pub state appVersion = "0.1.3"
   pub state updateChecking = false
   pub state updateInfo: mygo_core.AppUpdateInfo? = none
+  pub state updateDownload: mygo_core.AppUpdateDownloadState = idleAppUpdateDownloadState()
   pub state updateSheetOpen = false
   pub state aboutSheetOpen = false
   state autoUpdateChecked = false
@@ -104,20 +105,12 @@ pub store AppStore {
   pub state contentGeneration = 0
   state enqueuedDownloadIds: [string] = []
 
-  /// Currently selected plugin snapshot (or first installed plugin if selection empty).
   pub fn activePlugin() -> models.PluginSnapshot? {
     if let found = plugins.find(p => p.id == selectedPluginId) { return found }
     return plugins.first()
   }
-
-  /// Looks up a loaded plugin snapshot by ID.
   pub fn pluginById(pluginId: string) -> models.PluginSnapshot? = plugins.find(p => p.id == pluginId)
-
-  /// Latest native-owned sign-in state for pluginId.
-  pub fn signInState(pluginId: string) -> mygo_core.SignInSessionState =
-    signInSessions[pluginId] ?? idleSignInState(pluginId)
-
-  /// Returns cached Account for pluginId, if signed in.
+  pub fn signInState(pluginId: string) -> mygo_core.SignInSessionState = signInSessions[pluginId] ?? idleSignInState(pluginId)
   pub fn accountFor(pluginId: string) -> models.Account? = accounts[pluginId]
 
   /// Initializes the Go bridge, probes MULTI_PROFILE support, and discovers plugins.
@@ -125,21 +118,15 @@ pub store AppStore {
     do {
       let host = try mygo_core.MyGoHost()
       let res = try await host.init("0.1.25", effectiveBridgeLanguage(), 0)
-      if !res.ok {
-        initError = formatError(res.code, res.message)
-        initStatus = initError
-        return
-      }
+      if !res.ok { initError = formatError(res.code, res.message); initStatus = initError; return }
       initialized = true; initError = ""; initStatus = "OK"
       appVersion = bridgeAppVersion()
       isolatedWebSignIn = try host.supportsIsolatedWebSignIn()
-      refreshDownloadDir()
-      await refreshPlugins()
+      refreshDownloadDir(); await refreshPlugins()
       if let active = activePlugin() { await refreshAccount(active.id) }
     } catch e { initError = e.message; initStatus = e.message }
   }
 
-  /// Refreshes the configured native download directory label & custom flag.
   pub fn refreshDownloadDir() {
     do {
       let dl = try mygo_core.MyGoDownload()
@@ -150,14 +137,12 @@ pub store AppStore {
     } catch _ {}
   }
 
-  /// Opens the Android folder picker (SAF) to choose a custom download directory.
   pub async fn pickDownloadDir() -> mygo_core.CallResult {
     let r = await bridgePickDownloadDir()
     if r.ok { if !r.data.isEmpty() { downloadDirLabel = r.data }; downloadDirCustom = true }
     return r
   }
 
-  /// Resets the download location back to the default Music/AsukaMujica directory.
   pub fn resetDownloadDir() -> string { downloadDirLabel = bridgeResetDownloadDir(); downloadDirCustom = false; return downloadDirLabel }
 
   /// Enqueues a track download via the plugin's stream() method in preferred quality.
@@ -336,6 +321,24 @@ pub store AppStore {
   pub fn setAutoCheckUpdates(enabled: bool) { autoCheckUpdates = enabled; savedAutoUpdate.value = enabled }
   pub fn skipUpdateVersion(version: string) { skippedUpdateVersion = version; savedSkippedUpdate.value = version; updateSheetOpen = false }
   pub fn openExternalUrl(url: string) -> bool = bridgeOpenExternalUrl(url)
+  pub async fn startUpdateDownload(info: mygo_core.AppUpdateInfo) -> mygo_core.CallResult =
+    await bridgeStartAppUpdateDownload(info.latestVersion, info.downloadUrl, info.checksumUrl, info.apkAssetName)
+  pub fn cancelUpdateDownload() { bridgeCancelAppUpdateDownload() }
+  pub fn installDownloadedUpdate(openSettingsIfDenied: bool = false) -> mygo_core.CallResult =
+    bridgeInstallDownloadedAppUpdate(openSettingsIfDenied)
+
+  pub async fn watchAppUpdateDownloadLoop() {
+    var prevStatus = updateDownload.status
+    do {
+      let host = try mygo_core.MyGoHost()
+      try await host.watchAppUpdateDownload(st => {
+        let justFinished = (prevStatus == "downloading" || prevStatus == "verifying") && st.status == "ready"
+        prevStatus = st.status
+        updateDownload = st
+        if justFinished && updateSheetOpen { let _ = bridgeInstallDownloadedAppUpdate(false) }
+      })
+    } catch _ {}
+  }
 
   /// Checks GitHub Releases for app updates. When `force` is false, native ETag/24h cache avoids redundant traffic.
   pub async fn checkAppUpdate(force: bool) -> mygo_core.CallResult {

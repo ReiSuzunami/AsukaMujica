@@ -197,6 +197,7 @@ component RootShell {
   task { await app.watchSignInLoop() }
   task { await app.watchReloadsLoop() }
   task { await app.watchDownloadsLoop() }
+  task { await app.watchAppUpdateDownloadLoop() }
   task { await player.watchStateLoop() }
   task(player.nowPlayingOpen) { if player.nowPlayingOpen { await player.watchAudioOutputLoop() } }
   task(player.playback.queueVersion) { await player.syncQueue() }
@@ -207,7 +208,12 @@ component RootShell {
   task(app.themeMode) { app.applyThemeMode() }
   let env = environment()
   task(app.initialized) { if app.initialized { app.refreshThemeTokens(env.dark) } }
-  onLifecycle(l => { if l == .foreground { app.refreshThemeTokens(env.dark) } })
+  onLifecycle(l => {
+    if l == .foreground {
+      app.refreshThemeTokens(env.dark)
+      if app.updateDownload.status == "permissionRequired" { let _ = app.installDownloadedUpdate(false) }
+    }
+  })
   task(env.dark) { app.refreshThemeTokens(env.dark) }
   task("{player.artworkKey()}|{player.playback.artworkPath}|{app.contentGeneration}|{app.downloads.count()}") { await player.resolveFallbackArtwork(app) }
   task((player.effectiveArtworkPath(), env.dark, app.themeTokens)) { await player.refreshAlbumPalette(env.dark, app.themeTokens) }
@@ -308,7 +314,7 @@ component RootShell {
     Sheet { detents: [.fit]; grabber: true; open: app.addSourceOpen; on dismiss { app.addSourceOpen = false }; screens.AddSourceSheet() }
     Sheet { detents: [.fit]; grabber: true; open: !app.signInSheetPluginId.isEmpty(); on dismiss { app.dismissSignInSheet() }; components.SignInSheet() }
     Sheet { detents: [.fit]; grabber: true; open: app.pendingInstall.isSome(); dismissible: !app.pendingBusy; on dismiss { if !app.pendingBusy { app.discardPending() } }; screens.InstallConfirmation() }
-    Sheet { detents: [.fit]; grabber: true; open: app.updateSheetOpen; on dismiss { app.updateSheetOpen = false }; components.UpdateAvailableSheet() }
+    components.UpdateAvailableSheet()
     components.AboutAppDialog()
   }
 }

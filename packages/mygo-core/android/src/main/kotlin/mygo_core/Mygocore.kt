@@ -97,6 +97,23 @@ private class KotlinMyGoHost : MyGoHost {
 
     override suspend fun checkAppUpdate(force: Boolean): CallResult = BridgeCoordinator.checkAppUpdate(force)
 
+    override suspend fun startAppUpdateDownload(
+        version: String,
+        downloadUrl: String,
+        checksumUrl: String,
+        assetName: String,
+    ): CallResult = BridgeCoordinator.startAppUpdateDownload(version, downloadUrl, checksumUrl, assetName)
+
+    override fun cancelAppUpdateDownload() = BridgeCoordinator.cancelAppUpdateDownload()
+
+    override fun installDownloadedAppUpdate(openSettingsIfDenied: Boolean): CallResult =
+        BridgeCoordinator.installDownloadedAppUpdate(openSettingsIfDenied)
+
+    override fun currentAppUpdateDownload(): AppUpdateDownloadState = BridgeCoordinator.currentAppUpdateDownload()
+
+    override suspend fun watchAppUpdateDownload(onState: (AppUpdateDownloadState) -> kotlin.Unit) =
+        BridgeCoordinator.watchAppUpdateDownload(onState)
+
     override fun openExternalUrl(url: String): Boolean = BridgeCoordinator.openExternalUrl(url)
 }
 
