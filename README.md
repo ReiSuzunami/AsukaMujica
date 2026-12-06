@@ -1,23 +1,31 @@
 <div align="center">
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/icon-vinyl-dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/icon-vinyl-light.png">
-  <img alt="Asuka Mujica" src="docs/assets/icon-vinyl-light.png" width="112" height="112">
-</picture>
-
-<h1>Asuka Mujica</h1>
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/icon-vinyl-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/icon-vinyl-light.png">
+    <img alt="Asuka Mujica" src="docs/assets/icon-vinyl-light.png" width="112" height="112">
+  </picture>
+</p>
 
 <p>
-  面向移动平台的开源 <a href="https://github.com/egoist/mygo-music">MyGoMusic</a> 音乐播放器客户端（当前仅支持 Android）<br>
-  <sub>An open-source mobile client for MyGoMusic (currently Android only) with pluggable sources, synced lyrics, offline downloads &amp; native Material 3 motion.</sub>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/wordmark-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/wordmark-light.svg">
+    <img alt="Asuka Mujica" src="docs/assets/wordmark-light.svg" width="262" height="54">
+  </picture>
+</p>
+
+<p>
+  面向移动平台的开源 <a href="https://github.com/egoist/mygo-music">MyGo Music</a> 音乐播放器客户端（当前仅支持 Android）<br>
+  <sub>An open-source mobile client for MyGo Music (currently Android only) with pluggable sources, synced lyrics, offline downloads &amp; native Material 3 motion.</sub>
 </p>
 
 <p>
   <a href="https://github.com/ReiSuzunami/AsukaMujica/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/ReiSuzunami/AsukaMujica/actions/workflows/ci.yml/badge.svg"></a>
   <a href="https://github.com/ReiSuzunami/AsukaMujica/releases"><img alt="Download APK" src="https://img.shields.io/badge/Download-APK-2B2538?style=flat&logo=github&logoColor=white"></a>
   <a href="https://github.com/ReiSuzunami/AsukaMujica/releases"><img alt="Android 7.0+" src="https://img.shields.io/badge/Android-7.0%2B-3DDC84?style=flat&logo=android&logoColor=white"></a>
-  <a href="https://github.com/egoist/mygo-music"><img alt="MyGoMusic Plugins" src="https://img.shields.io/badge/Plugins-MyGoMusic-5B4B8A?style=flat"></a>
+  <a href="https://github.com/egoist/mygo-music"><img alt="MyGo Music Plugins" src="https://img.shields.io/badge/Plugins-MyGo%20Music-5B4B8A?style=flat"></a>
   <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/License-AGPL--3.0-E6324B?style=flat"></a>
 </p>
 
@@ -33,7 +41,7 @@
 
 ## 功能亮点 / Highlights
 
-- **插件化音源**：兼容 MyGoMusic 插件生态，可从社区目录一键安装或导入本地 `.zip` 插件，自由切换多个音乐源。
+- **插件化音源**：兼容 MyGo Music 插件生态，可从社区目录一键安装或导入本地 `.zip` 插件，自由切换多个音乐源。
 - **原生质感与动效**：支持 Android 莫奈动态取色、随专辑封面流动的氛围背景、紧凑 / 舒展双风格同步歌词、MiniPlayer 跟手横滑切歌与多款可选桌面图标（默认黑胶图标随系统深浅色自动切换）。
 - **后台播放与离线下载**：支持锁屏与通知栏媒体控制、歌单与队列管理、自定义目录离线下载与离线音乐库。
 - **本地优先与隔离**：纯本地运行，无追踪统计；不同音源插件的登录会话与缓存彼此隔离，切换账号或卸载插件不残留历史数据。
@@ -44,7 +52,7 @@
 
 1. 前往 [Releases](https://github.com/ReiSuzunami/AsukaMujica/releases) 下载最新版 `.apk` 安装包（要求 Android 7.0 及以上）。
 2. 打开应用，点击首页 **添加音乐源**（或进入 **应用设置 → 音乐音源**）。
-3. 从社区目录安装或本地导入兼容的 MyGoMusic 音源插件，即可开始发现与播放音乐。
+3. 从社区目录安装或本地导入兼容的 MyGo Music 音源插件，即可开始发现与播放音乐。
 
 > 本应用本身不内置或提供任何音乐内容，所有音源能力均由用户自行安装的插件提供。
 
