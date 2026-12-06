@@ -397,20 +397,10 @@ pub platform component MyGoLyricsView {
   prop emptyLabel: string = ""
   /// "spotify" (crisp, flat) or "apple" (depth of field: blur + scale); anything else is "spotify".
   prop lyricsStyle: string = "spotify"
-  /// Track duration (ms) used to compute outro and instrumental quiet spans for hot comments.
-  prop durationMs: int = 0
-  /// JSON array of [{id, author, text, likes}] hot comments eligible during quiet spans.
-  prop hotCommentsJson: string = "[]"
-  /// Whether to dim lyrics and show clickable hot comments during quiet spans (>= 8s).
-  prop showHotComments: bool = false
-  /// Localized badge label shown above the floating interlude hot comment card.
-  prop hotCommentLabel: string = "Top Comment"
   event seekTo(positionMs: int)
   event seekRejected()
   /// Tap on the empty message, on blank space around the lyrics, or on unsynced lyrics (synced lyric text seeks instead).
   event tapEmpty()
-  /// Tap on the floating interlude hot comment card to open the Comments pane.
-  event tapHotComment()
 }
 
 /// Material 3 Expressive loading indicator (static ring under reduce motion).

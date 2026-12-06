@@ -67,7 +67,6 @@ pub fn toQueueTrack(pluginId: string, track: models.Track, remoteMode: bool) -> 
 struct IdParam { id: string }
 struct IdsParam { ids: [string] }
 struct LikeParam { id: string; on: bool }
-struct CommentsPageParam { trackId: string; offset: int }
 
 /// Derives the single mutually-exclusive UI playback mode from service state.
 pub fn currentPlayMode(shuffle: bool, repeatMode: string) -> string {

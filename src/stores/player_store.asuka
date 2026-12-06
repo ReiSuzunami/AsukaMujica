@@ -29,9 +29,6 @@ pub store PlayerStore {
   pub state sheetPullDelta = 0.0
   pub state sheetPullGen = 0
   pub state lyricsJson = "[]"
-  pub state hotCommentsJson = "[]"
-  state hotCommentsTrackKey = ""
-  state hotCommentsSeq = 0
   state trackUrls: [string: string] = [:]
   pub state fallbackArtworkPath = ""
   state fallbackKey = ""
@@ -335,47 +332,6 @@ pub store PlayerStore {
       }
     } else {
       likedSignInTick = queryTick
-    }
-  }
-
-  /// Loads page-0 hot comments once per track for interlude display when enabled and supported.
-  pub async fn loadHotComments(app: AppStore) {
-    await loadHotCommentsWith(app, (pid, method, params) => await app.callPlugin(pid, method, params))
-  }
-
-  pub async fn loadHotCommentsWith(
-    app: AppStore,
-    invoke: async fn(string, string, string) -> mygo_core.CallResult,
-  ) {
-    let key = trackKey()
-    if !app.interludeHotComments || key.isEmpty() {
-      hotCommentsSeq += 1; hotCommentsJson = "[]"; hotCommentsTrackKey = ""
-      return
-    }
-    let pid = playback.pluginId
-    let tid = playback.trackId
-    if pid == offlinePluginId() {
-      hotCommentsSeq += 1; hotCommentsJson = "[]"; hotCommentsTrackKey = key
-      return
-    }
-    let snap = app.pluginById(pid)
-    if snap.isNone() || !snap!.can("comments") {
-      if hotCommentsTrackKey != key { hotCommentsSeq += 1; hotCommentsJson = "[]"; hotCommentsTrackKey = "" }
-      return
-    }
-    if hotCommentsTrackKey == key { return }
-    hotCommentsSeq += 1
-    let seq = hotCommentsSeq
-    hotCommentsTrackKey = key
-    hotCommentsJson = "[]"
-    let res = await invoke(pid, "comments", json.encode(CommentsPageParam(trackId: tid, offset: 0)))
-    if trackKey() != key || hotCommentsSeq != seq { return }
-    if !res.ok {
-      hotCommentsTrackKey = ""
-      return
-    }
-    if let page = try? json.decode<models.CommentPage>(res.data), !page.comments.isEmpty() {
-      hotCommentsJson = json.encode(page.comments)
     }
   }
 

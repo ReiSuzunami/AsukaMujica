@@ -1,7 +1,7 @@
 name = "Asuka Mujica"
 id = "dev.asukamujica.app"
-version = "0.1.1"
-build = 2
+version = "0.1.2"
+build = 3
 accent = "#7c3aed"
 scheme = "mygo-music"
 

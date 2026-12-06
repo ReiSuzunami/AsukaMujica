@@ -10,6 +10,19 @@
         <item name="android:popupElevation">6dp</item>
     </style>
 
+    <style name="ShapeAppearanceOverlay.MyGo.Snackbar" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">16dp</item>
+    </style>
+
+    <!-- Also styles BottomSheetDialog-hosted Snackbars that live outside the Activity decor tree. -->
+    <style name="Widget.MyGo.Snackbar" parent="Widget.Material3.Snackbar">
+        <item name="shapeAppearanceOverlay">@style/ShapeAppearanceOverlay.MyGo.Snackbar</item>
+        <item name="android:layout_marginStart">16dp</item>
+        <item name="android:layout_marginEnd">16dp</item>
+        <item name="android:layout_marginBottom">16dp</item>
+    </style>
+
     <style name="ThemeOverlay.MyGo.RoundedPopupMenu" parent="">
         <item name="popupMenuBackground">@drawable/mygo_popup_menu_bg</item>
         <item name="android:popupBackground">@drawable/mygo_popup_menu_bg</item>
@@ -18,5 +31,6 @@
         <item name="android:contextPopupMenuStyle">@style/Widget.MyGo.PopupMenu</item>
         <item name="listPopupWindowStyle">@style/Widget.MyGo.PopupMenu.ListPopupWindow</item>
         <item name="android:listPopupWindowStyle">@style/Widget.MyGo.PopupMenu.ListPopupWindow</item>
+        <item name="snackbarStyle">@style/Widget.MyGo.Snackbar</item>
     </style>
 </resources>

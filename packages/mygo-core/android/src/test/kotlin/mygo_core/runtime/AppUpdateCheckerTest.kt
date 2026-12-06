@@ -26,7 +26,9 @@ class AppUpdateCheckerTest {
     }
 
     @Test
-    fun updateUrlAllowlistAcceptsOnlyOfficialGitHubReleases() {
+    fun updateUrlAllowlistAcceptsOnlyOfficialGitHubRepoAndReleases() {
+        assertTrue(AppUpdateChecker.isAllowedUpdateUrl("https://github.com/ReiSuzunami/AsukaMujica"))
+        assertTrue(AppUpdateChecker.isAllowedUpdateUrl("https://github.com/ReiSuzunami/AsukaMujica/"))
         assertTrue(AppUpdateChecker.isAllowedUpdateUrl("https://github.com/ReiSuzunami/AsukaMujica/releases"))
         assertTrue(AppUpdateChecker.isAllowedUpdateUrl("https://github.com/ReiSuzunami/AsukaMujica/releases/tag/v0.2.0"))
         assertTrue(
@@ -35,6 +37,7 @@ class AppUpdateCheckerTest {
             ),
         )
 
+        assertFalse(AppUpdateChecker.isAllowedUpdateUrl("https://github.com/ReiSuzunami/AsukaMujica/issues"))
         assertFalse(AppUpdateChecker.isAllowedUpdateUrl("http://github.com/ReiSuzunami/AsukaMujica/releases/tag/v0.2.0"))
         assertFalse(AppUpdateChecker.isAllowedUpdateUrl("https://github.com:8443/ReiSuzunami/AsukaMujica/releases/tag/v0.2.0"))
         assertFalse(AppUpdateChecker.isAllowedUpdateUrl("https://user:pass@github.com/ReiSuzunami/AsukaMujica/releases/tag/v0.2.0"))

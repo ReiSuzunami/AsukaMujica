@@ -5,7 +5,7 @@ import ../theme
 /// - "Asuka" in Shippori Mincho B1 ExtraBold (matching asuka.egoist.dev's EVA-inspired display serif)
 /// - Crimson accent separator dot (harmonized with semantic like-heart red & Ave Mujica motif)
 /// - "Mujica" in UnifrakturMaguntia German Blackletter
-pub component BrandWordmark(size: float = 18.5) {
+pub component BrandWordmark(size: float = 18.5, a11y: bool = true) {
   use app: stores.AppStore
   let env = environment()
   let ink = theme.hexColor(app.themeTokens.onSurface, .label)
@@ -13,7 +13,7 @@ pub component BrandWordmark(size: float = 18.5) {
   let mujicaSize = size * 1.2
   let dotSize = max(4.0, size * 0.21)
   Row {
-    align: .center; gap: max(5.0, size * 0.28); label: "Asuka Mujica"
+    align: .center; gap: max(5.0, size * 0.28); label: if a11y { "Asuka Mujica" } else { "" }; a11yHidden: !a11y
     Text("Asuka") {
       lines: 1; color: ink; a11yHidden: true
       font: Font(size: size, weight: .heavy, family: "AsukaMujicaMincho")

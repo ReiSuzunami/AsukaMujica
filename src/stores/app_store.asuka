@@ -76,7 +76,6 @@ pub store AppStore {
   let savedCrossfadeMs = storage.Value("crossfadeMs", 0)
   let savedNormalizeEnabled = storage.Value("normalizeEnabled", false)
   let savedSeekbarStyle = storage.Value("seekbarStyle", "wavy")
-  let savedInterludeComments = storage.Value("interludeHotComments", true)
   let savedAutoUpdate = storage.Value("autoCheckUpdates", true)
   let savedSkippedUpdate = storage.Value("skippedUpdateVersion", "")
   pub state lastDeepLink = ""
@@ -88,13 +87,13 @@ pub store AppStore {
   pub state crossfadeMs = normalizeCrossfadeMs(savedCrossfadeMs.value)
   pub state normalizeEnabled = savedNormalizeEnabled.value
   pub state seekbarStyle = normalizeSeekbarStyle(savedSeekbarStyle.value)
-  pub state interludeHotComments = savedInterludeComments.value
   pub state autoCheckUpdates = savedAutoUpdate.value
   pub state skippedUpdateVersion = savedSkippedUpdate.value
-  pub state appVersion = "0.1.1"
+  pub state appVersion = "0.1.2"
   pub state updateChecking = false
   pub state updateInfo: mygo_core.AppUpdateInfo? = none
   pub state updateSheetOpen = false
+  pub state aboutSheetOpen = false
   state autoUpdateChecked = false
   pub state communityListings: [models.CommunityListing] = []
   pub state communityMore = false
@@ -334,7 +333,6 @@ pub store AppStore {
   pub fn setCrossfadeMs(ms: int) { let next = normalizeCrossfadeMs(ms); crossfadeMs = next; savedCrossfadeMs.value = next }
   pub fn setNormalizeEnabled(enabled: bool) { normalizeEnabled = enabled; savedNormalizeEnabled.value = enabled }
   pub fn setSeekbarStyle(style: string) { let next = normalizeSeekbarStyle(style); seekbarStyle = next; savedSeekbarStyle.value = next }
-  pub fn setInterludeHotComments(enabled: bool) { interludeHotComments = enabled; savedInterludeComments.value = enabled }
   pub fn setAutoCheckUpdates(enabled: bool) { autoCheckUpdates = enabled; savedAutoUpdate.value = enabled }
   pub fn skipUpdateVersion(version: string) { skippedUpdateVersion = version; savedSkippedUpdate.value = version; updateSheetOpen = false }
   pub fn openExternalUrl(url: string) -> bool = bridgeOpenExternalUrl(url)

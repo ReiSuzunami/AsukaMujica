@@ -246,6 +246,17 @@ class UiComponentsLogicTest {
         assertEquals(Triple(280, 42, 56), WindowPolish.bottomNavMetricsPx(3.5f))
         // Non-positive density clamps cleanly to 0.5x floor
         assertEquals(Triple(40, 6, 8), WindowPolish.bottomNavMetricsPx(0f))
+        // Floating rounded snackbar metrics: 16dp radius, 16dp side margin, 16dp bottom margin.
+        assertEquals(Triple(56f, 56, 56), WindowPolish.snackbarMetricsPx(3.5f))
+        assertEquals(Triple(8f, 8, 8), WindowPolish.snackbarMetricsPx(0f))
+        // Root tab with uncovered BottomNavigationView (280px tall above safe inset) lifts snackbar 16dp above the bar.
+        assertEquals(336, WindowPolish.snackbarBottomMarginPx(56, coveredByModalOverlay = false, overlayUsableBottomPx = 2688, bottomNavTopPx = 2408))
+        // IME open above BottomNavigationView clamps clearance to 0 so snackbar sits 16dp above keyboard.
+        assertEquals(56, WindowPolish.snackbarBottomMarginPx(56, coveredByModalOverlay = false, overlayUsableBottomPx = 1872, bottomNavTopPx = 2408))
+        // Modal overlay (Settings / Now Playing / About) covers BottomNavigationView -> ignore phantom anchor.
+        assertEquals(56, WindowPolish.snackbarBottomMarginPx(56, coveredByModalOverlay = true, overlayUsableBottomPx = 2688, bottomNavTopPx = 2408))
+        // Wide/tablet layout without BottomNavigationView -> base 16dp bottom margin.
+        assertEquals(56, WindowPolish.snackbarBottomMarginPx(56, coveredByModalOverlay = false, overlayUsableBottomPx = 2688, bottomNavTopPx = null))
     }
 
     @Test

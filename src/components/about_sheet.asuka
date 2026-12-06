@@ -1,0 +1,244 @@
+import ../models
+import ../theme
+import ../stores
+
+component ChangelogVersionCard(version: string, date: string, current: bool, notes: string) {
+  use app: stores.AppStore
+  let cardBg = theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
+  let variantColor = theme.hexColor(app.themeTokens.onSurfaceVariant, .secondaryLabel)
+  let primaryColor = theme.hexColor(app.themeTokens.primary, .accent)
+  let secondaryBg = theme.hexColor(app.themeTokens.secondaryContainer, .secondaryBackground)
+  let secondaryFg = theme.hexColor(app.themeTokens.onSecondaryContainer, .label)
+  let items = notes.split("\n").map(line => stores.cleanReleaseNoteLine(line)).filter(line => !line.isEmpty())
+  Column {
+    padding: [12, 14]; gap: 8; radius: 14; background: cardBg
+    Row {
+      gap: 8; align: .center
+      Text(version) { font: Font(size: 14, weight: .semibold) }
+      if current {
+        Row {
+          radius: 999; padding: [2, 8]; background: secondaryBg
+          Text(tr.changelogCurrentBadge()) { font: Font(size: 11, weight: .semibold); color: secondaryFg }
+        }
+      }
+      View { grow: 1 }
+      Text(date) { font: Font(size: 11.5); color: variantColor }
+    }
+    Column {
+      gap: 5
+      for (i, line) in items.enumerated() key "{version}-{i}" {
+        Row {
+          gap: 8; align: .start
+          View { width: 4; height: 4; radius: 2; margin: [7, 0, 0, 0]; shrink: 0; background: primaryColor }
+          Text(line) { grow: 1; minWidth: 0; font: Font(size: 12.5); color: variantColor }
+        }
+      }
+    }
+  }
+}
+
+/// Compact centered modal dialog opened from the top-left BrandWordmark:
+/// shows app identity, update status/check, built-in offline changelog, and GitHub home.
+/// Animates in-place (pure center scale + opacity) without vertical drop.
+pub component AboutAppDialog {
+  use app: stores.AppStore
+  let env = environment()
+  let open = app.aboutSheetOpen
+  let variantColor = theme.hexColor(app.themeTokens.onSurfaceVariant, .secondaryLabel)
+  let surfaceBg = theme.hexColor(app.themeTokens.surfaceContainerHigh, .secondaryBackground)
+  let cardBg = theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
+  let borderCol = theme.hexColor(app.themeTokens.outlineVariant, .separator).opacity(0.35)
+  let primaryColor = theme.hexColor(app.themeTokens.primary, .accent)
+  let onPrimaryColor = theme.hexColor(app.themeTokens.onPrimary, .label)
+  let secondaryBg = theme.hexColor(app.themeTokens.secondaryContainer, .secondaryBackground)
+  let secondaryFg = theme.hexColor(app.themeTokens.onSecondaryContainer, .label)
+  let availW = max(220.0, env.width - env.safeLeft - env.safeRight - 32.0)
+  let dialogW = min(340.0, availW)
+  let changelogMaxH = min(420.0, max(140.0, env.height - env.safeTop - env.safeBottom - 190.0))
+  let scrimRef = Ref()
+  let updateRowRef = Ref()
+  let releasesRowRef = Ref()
+  state mounted = peek(open)
+  state laidOut = peek(open)
+  state shown = peek(open)
+  state showChangelog = false
+  state checkedUpToDate = false
+  task((open, laidOut, env.reduceMotion)) {
+    if open {
+      if !shown { showChangelog = false; checkedUpToDate = false }
+      mounted = true
+      if !laidOut {
+        let waitLayout = models.scaledMotionWaitMs(48, app.animatorDurationScale(), env.reduceMotion)
+        if waitLayout > 0 { await sleep(waitLayout * 1ms) }
+      }
+      if open && !shown {
+        let settleWait = models.scaledMotionWaitMs(16, app.animatorDurationScale(), env.reduceMotion)
+        if settleWait > 0 { await sleep(settleWait * 1ms) }
+        if open {
+          animate(theme.motion(theme.menuOpen, env.reduceMotion)) { shown = true }
+        }
+      }
+    } else if mounted {
+      animate(theme.motion(theme.menuClose, env.reduceMotion)) { shown = false }
+      let closeWait = models.scaledMotionWaitMs(160, app.animatorDurationScale(), env.reduceMotion)
+      if closeWait > 0 { await sleep(closeWait * 1ms) }
+      if !open { mounted = false; laidOut = false; showChangelog = false; checkedUpToDate = false }
+    }
+  }
+  fn openLink(url: string) {
+    if app.openExternalUrl(url) { app.aboutSheetOpen = false }
+    else { snackbar(stores.formatError("unavailable", "")) }
+  }
+  async fn onUpdatePress() {
+    if let info = app.updateInfo, info.hasUpdate {
+      app.aboutSheetOpen = false
+      app.updateSheetOpen = true
+      return
+    }
+    if app.updateChecking { return }
+    let r = await app.checkAppUpdate(true)
+    if !r.ok {
+      if r.code != "busy" { snackbar(stores.formatError(r.code, r.message)) }
+      return
+    }
+    if let info = app.updateInfo {
+      if info.hasUpdate {
+        checkedUpToDate = false
+        app.aboutSheetOpen = false
+        app.updateSheetOpen = true
+      } else {
+        checkedUpToDate = true
+      }
+    }
+  }
+  let currentTag = stores.formatVersionTag(app.appVersion)
+  let remoteDateRaw = if let info = app.updateInfo { stores.formatChangelogDate(info.publishedAt) } else { "" }
+  let remoteDate = if !remoteDateRaw.isEmpty() { remoteDateRaw } else { tr.updateSheetTitle() }
+  Overlay {
+    open: mounted; side: .center; offset: 0; edgeGap: 0; modal: open
+    dismissOn: [.outsidePress, .escape, .back]
+    on change(o) {
+      if !o && open {
+        if showChangelog {
+          animate(theme.motion(theme.effectsFast, env.reduceMotion)) { showChangelog = false }
+        } else {
+          app.aboutSheetOpen = false
+        }
+      }
+    }
+    backdrop {
+      View {
+        ref: scrimRef
+        absolute: true; left: 0; right: 0; top: 0; bottom: 0
+        background: if env.dark { #00000072 } else { #00000032 }
+        // Reading `.pressed` suppresses Asuka's default selectableItemBackground ripple flash.
+        opacity: if scrimRef.pressed { if shown { 1.0 } else { 0.0 } } else if shown { 1.0 } else { 0.0 }
+        on press { if open { app.aboutSheetOpen = false } }
+      }
+    }
+    Column {
+      width: dialogW; padding: [18, 18, 16, 18]; gap: 14; radius: 24; clip: true
+      on layout(frame) { if frame.width > 0.0 && frame.height > 0.0 && !laidOut { laidOut = true } }
+      background: surfaceBg; border: 0.75; borderColor: borderCol
+      shadow: Shadow(color: if env.dark { #00000078 } else { #00000024 }, radius: 24, x: 0, y: 12)
+      label: tr.aboutAppTitle(); a11yHidden: !open; disabled: !open
+      opacity: if shown { 1.0 } else { 0.0 }
+      transform: Transform(scale: if shown || env.reduceMotion { 1.0 } else { 0.92 })
+      if showChangelog {
+        Column {
+          gap: 12
+          transition: Transition(fade: true)
+          Row {
+            gap: 2; align: .center
+            IconControl("arrow.backward", tr.actionBack()) {
+              size: 44; glyphSize: 17; fg: variantColor
+              on activate { animate(theme.motion(theme.effectsFast, env.reduceMotion)) { showChangelog = false } }
+            }
+            Text(tr.aboutViewReleases()) { grow: 1; minWidth: 0; lines: 1; font: Font(size: 16, weight: .semibold) }
+            IconControl("xmark", tr.actionClose()) {
+              size: 44; glyphSize: 15; fg: variantColor
+              on activate { app.aboutSheetOpen = false }
+            }
+          }
+          Scroll {
+            height: changelogMaxH
+            Column {
+              gap: 10; padding: [0, 0, 4, 0]
+              if let info = app.updateInfo, info.hasUpdate && !info.releaseNotes.isEmpty() {
+                ChangelogVersionCard(stores.formatVersionTag(info.latestVersion), remoteDate, false, info.releaseNotes)
+              }
+              ChangelogVersionCard("v0.1.2", "2026-12-06", currentTag == "v0.1.2", tr.changelogV012())
+              ChangelogVersionCard("v0.1.1", "2026-12-06", currentTag == "v0.1.1", tr.changelogV011())
+              ChangelogVersionCard("v0.1.0", "2026-12-05", currentTag == "v0.1.0", tr.changelogV010())
+            }
+          }
+        }
+      } else {
+        Column {
+          gap: 14
+          transition: Transition(fade: true)
+          Column {
+            gap: 6; padding: [0, 2]
+            Row {
+              gap: 8; align: .center
+              BrandWordmark(20.0, false)
+              Row {
+                shrink: 1; minWidth: 0; radius: 999; padding: [2, 8]; background: secondaryBg
+                Text(currentTag) { lines: 1; font: Font(size: 11.5, weight: .semibold); color: secondaryFg }
+              }
+              View { grow: 1 }
+              IconControl("xmark", tr.actionClose()) {
+                size: 44; glyphSize: 15; fg: variantColor
+                on activate { app.aboutSheetOpen = false }
+              }
+            }
+            Text(tr.aboutAppTagline()) { font: Font(size: 13); color: variantColor }
+            Text(tr.aboutStarNote()) { font: Font(size: 12.5); color: variantColor }
+          }
+          Column {
+            radius: 16; clip: true; background: cardBg
+            Row {
+              ref: updateRowRef
+              minHeight: 48; padding: [6, 14]; gap: 10; align: .center
+              opacity: if app.updateChecking { 0.65 } else if updateRowRef.pressed { 0.74 } else { 1.0 }
+              role: .button; label: tr.settingsCheckUpdate()
+              on press { app.haptic("tick"); await onUpdatePress() }
+              Symbol("arrow.clockwise") { width: 17; height: 17; color: primaryColor }
+              Text(tr.settingsCheckUpdate()) { grow: 1; font: Font(size: 14, weight: .medium) }
+              if app.updateChecking {
+                Text(tr.settingsCheckingUpdate()) { font: Font(size: 12); color: variantColor }
+              } else if let info = app.updateInfo, info.hasUpdate {
+                Row {
+                  radius: 999; padding: [3, 9]; background: primaryColor
+                  Text(tr.settingsUpdateAvailableBadge(version: stores.formatVersionTag(info.latestVersion))) {
+                    font: Font(size: 11.5, weight: .semibold); color: onPrimaryColor
+                  }
+                }
+              } else if checkedUpToDate {
+                Text(tr.aboutUpToDateShort()) { font: Font(size: 12); color: primaryColor }
+              }
+            }
+            View { margin: [0, 14]; height: 1; background: borderCol }
+            Row {
+              ref: releasesRowRef
+              minHeight: 48; padding: [6, 14]; gap: 10; align: .center
+              opacity: if releasesRowRef.pressed { 0.74 } else { 1.0 }
+              role: .button; label: tr.aboutViewReleases()
+              on press {
+                app.haptic("tick")
+                animate(theme.motion(theme.effectsFast, env.reduceMotion)) { showChangelog = true }
+              }
+              Symbol("list.bullet") { width: 17; height: 17; color: variantColor }
+              Text(tr.aboutViewReleases()) { grow: 1; font: Font(size: 14, weight: .medium) }
+              Symbol("chevron.right") { width: 14; height: 14; color: variantColor }
+            }
+          }
+          Button(tr.aboutGitHubHome()) {
+            radius: 14; icon: "globe"; variant: .tinted; minHeight: 46
+            on press { app.haptic("tick"); openLink(stores.projectRepoUrl()) }
+          }
+        }
+      }
+    }
+  }
+}

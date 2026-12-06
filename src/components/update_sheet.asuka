@@ -18,7 +18,7 @@ pub component UpdateAvailableSheet {
           Row {
             width: 40; height: 40; radius: 20; align: .center; justify: .center
             background: primaryBg
-            Symbol("arrow.down.circle") { width: 22; height: 22; color: primaryFg }
+            Symbol("square.and.arrow.down") { width: 22; height: 22; color: primaryFg }
           }
           Column {
             grow: 1; minWidth: 0; gap: 2

@@ -243,15 +243,18 @@ object AppUpdateChecker {
         return if (cut >= 0) tail.substring(0, cut) else tail
     }
 
-    /** Returns the canonical URL string iff [raw] is an official GitHub release link on default HTTPS port 443 with no userinfo. */
+    /** Returns the canonical URL string iff [raw] is the official GitHub repository or release link on HTTPS 443 with no userinfo. */
     internal fun canonicalAllowedUpdateUrl(raw: String): String? {
         val u = raw.trim().toHttpUrlOrNull() ?: return null
         if (!u.isHttps || u.port != 443) return null
         if (u.username.isNotEmpty() || u.password.isNotEmpty()) return null
         if (!u.host.equals("github.com", ignoreCase = true)) return null
         val path = u.encodedPath.lowercase()
-        val repoPrefix = "/${REPO.lowercase()}/releases"
-        if (path != repoPrefix && !path.startsWith("$repoPrefix/")) return null
+        val repoRoot = "/${REPO.lowercase()}"
+        val releasesPrefix = "$repoRoot/releases"
+        val allowed = path == repoRoot || path == "$repoRoot/" ||
+            path == releasesPrefix || path.startsWith("$releasesPrefix/")
+        if (!allowed) return null
         return u.toString()
     }
 

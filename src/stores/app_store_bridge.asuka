@@ -160,8 +160,8 @@ fn bridgeAppVersion() -> string {
   do {
     let host = try mygo_core.MyGoHost()
     let v = try host.appVersion()
-    return if !v.isEmpty() { v } else { "0.1.1" }
-  } catch _ { return "0.1.1" }
+    return if !v.isEmpty() { v } else { "0.1.2" }
+  } catch _ { return "0.1.2" }
 }
 
 async fn bridgeCheckAppUpdate(force: bool) -> mygo_core.CallResult {
@@ -184,9 +184,29 @@ pub fn normalizeCrossfadeMs(ms: int) -> int = max(0, min(ms, 10000))
 /// Formats a version string with a single leading "v".
 pub fn formatVersionTag(raw: string) -> string {
   let trimmed = raw.trim()
-  if trimmed.isEmpty() { return "v0.1.1" }
+  if trimmed.isEmpty() { return "v0.1.2" }
   return if trimmed.hasPrefix("v", ignoreCase: true) { trimmed } else { "v{trimmed}" }
 }
+
+/// Strips lightweight Markdown heading/bullet markers and CR characters from a release-note line.
+pub fn cleanReleaseNoteLine(raw: string) -> string {
+  var s = raw.replace("\r", "").trim()
+  if s.isEmpty() || s == "---" || s == "***" { return "" }
+  while s.hasPrefix("#") { s = s.slice(1).trim() }
+  if s.hasPrefix("- ") || s.hasPrefix("* ") || s.hasPrefix("• ") { s = s.slice(2).trim() }
+  return s
+}
+
+/// Extracts YYYY-MM-DD from an ISO-8601 timestamp, returning "" when absent.
+pub fn formatChangelogDate(publishedAt: string) -> string {
+  let trimmed = publishedAt.trim()
+  if trimmed.isEmpty() { return "" }
+  let day = trimmed.split("T")[0].trim()
+  return if day.count() >= 10 { day.slice(0, 10) } else { day }
+}
+
+pub fn projectRepoPath() -> string = "ReiSuzunami/AsukaMujica"
+pub fn projectRepoUrl() -> string = "https://github.com/ReiSuzunami/AsukaMujica"
 
 fn bridgeDiscardPendingSync(pendingId: string) {
   do { let market = try mygo_core.MyGoMarket(); try market.discardPending(pendingId) } catch _ {}

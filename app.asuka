@@ -16,6 +16,7 @@ component TabHost(tabIndex: int) {
   let showBannerSource = app.activePlugin().isSome() && theme.bannerSourceFits(availW, env.fontScale, tabIndex)
   let showBrandHeader = tabIndex == 0 && app.isAtTabRoot(0)
   let brandRightClear = if showBannerSource { max(bannerRight + 8.0, availW - bannerLeft) } else if app.activePlugin().isNone() { 104.0 } else { bannerRight + 8.0 }
+  let brandRef = Ref()
   View {
     grow: 1
     Stack { absolute: true; left: 0; right: 0; top: 0; bottom: 0; children }
@@ -25,7 +26,14 @@ component TabHost(tabIndex: int) {
         absolute: true; left: env.safeLeft + 16.0; right: env.safeRight + brandRightClear; top: env.safeTop; height: topBarH
         align: .center; justify: .start
         transition: if env.reduceMotion { Transition(fade: true) } else { Transition(fade: true, x: -18) }
-        components.BrandWordmark(18.5)
+        Row {
+          ref: brandRef
+          minHeight: 48; padding: [0, 8, 0, 0]; radius: 12; align: .center
+          opacity: if brandRef.pressed { 0.72 } else { 1.0 }
+          role: .button; label: tr.aboutAppTitle()
+          on press { app.haptic("tick"); app.aboutSheetOpen = true }
+          components.BrandWordmark(18.5, false)
+        }
       }
     }
   }
@@ -195,9 +203,6 @@ component RootShell {
   let extrasKey = "{player.trackKey()}|{app.pluginById(player.playback.pluginId).isSome()}|{app.signInSuccessTick}"
   task(extrasKey) { await player.loadLyrics(app) }
   task(extrasKey) { await player.loadLiked(app) }
-  task("{extrasKey}|{app.interludeHotComments}|{player.nowPlayingOpen}") {
-    if player.nowPlayingOpen { await player.loadHotComments(app) }
-  }
   task(app.signInSuccessTick) { if !app.lastSucceededPluginId.isEmpty() { await app.refreshAccount(app.lastSucceededPluginId) } }
   task(app.themeMode) { app.applyThemeMode() }
   let env = environment()
@@ -304,6 +309,7 @@ component RootShell {
     Sheet { detents: [.fit]; grabber: true; open: !app.signInSheetPluginId.isEmpty(); on dismiss { app.dismissSignInSheet() }; components.SignInSheet() }
     Sheet { detents: [.fit]; grabber: true; open: app.pendingInstall.isSome(); dismissible: !app.pendingBusy; on dismiss { if !app.pendingBusy { app.discardPending() } }; screens.InstallConfirmation() }
     Sheet { detents: [.fit]; grabber: true; open: app.updateSheetOpen; on dismiss { app.updateSheetOpen = false }; components.UpdateAvailableSheet() }
+    components.AboutAppDialog()
   }
 }
 app { provide stores.AppStore(); provide stores.PlayerStore(); RootShell() }

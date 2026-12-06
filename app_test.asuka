@@ -293,8 +293,8 @@ test "top banner source capsule follows real stack push/pop and font-scale fallb
   app.plugins = [models.PluginSnapshot(id: "local"), models.PluginSnapshot(id: "other")]
   let ui = mount(RootShell(), provide: [app, stores.PlayerStore()])
   await ui.idle()
-  // Visible in Discover top banner alongside the "Asuka Mujica" brand title at stack root.
-  ui.expect("Asuka Mujica")
+  // Visible in Discover top banner alongside the clickable "About Asuka Mujica" brand button at stack root.
+  ui.expect("About Asuka Mujica")
   ui.expect("local")
   ui.tap("local")
   ui.expect("Switch Source")
@@ -377,17 +377,15 @@ test "UtilityStack keeps lower stack pages alive across push and pop" {
   ui.expect("Isolated WebView")
 }
 
-test "app settings toggles fade, crossfade, loudness, smoke seekbar, interlude comments, and update sheet" {
+test "app settings toggles fade, crossfade, loudness, smoke seekbar, about repo, and update/about sheets" {
   let app = stores.AppStore()
   expect(app.fadeEnabled && app.crossfadeMs == 0 && !app.normalizeEnabled)
-  expect(app.seekbarStyle == "wavy" && app.interludeHotComments && app.autoCheckUpdates)
+  expect(app.seekbarStyle == "wavy" && app.autoCheckUpdates)
   let ui = mount(screens.AppSettingsBody(), provide: [app, stores.PlayerStore()])
   ui.toggle("Smooth Play/Pause Fade")
   expect(!app.fadeEnabled)
   ui.toggle("Loudness Normalization")
   expect(app.normalizeEnabled)
-  ui.toggle("Hot Comments in Interludes")
-  expect(!app.interludeHotComments)
   ui.tap("4s")
   expect(app.crossfadeMs == 4000)
   ui.tap("Smoke Comet")
@@ -396,6 +394,8 @@ test "app settings toggles fade, crossfade, loudness, smoke seekbar, interlude c
   expect(app.seekbarStyle == "wavy")
   ui.toggle("Auto-Check for Updates")
   expect(!app.autoCheckUpdates)
+  ui.expect("GitHub")
+  ui.expect("ReiSuzunami/AsukaMujica")
 
   app.updateInfo = mygo_core.AppUpdateInfo(
     currentVersion: "v0.1.0",
@@ -412,4 +412,58 @@ test "app settings toggles fade, crossfade, loudness, smoke seekbar, interlude c
   sheet.expect("Crossfade and Smoke Comet progress bar")
   sheet.tap("Skip This Version")
   expect(app.skippedUpdateVersion == "v0.2.0" && !app.updateSheetOpen)
+
+  // Remote release-note Markdown sanitizer and ISO date extractor.
+  expect(stores.cleanReleaseNoteLine("  ## What's New\r") == "What's New")
+  expect(stores.cleanReleaseNoteLine("- Smooth crossfade") == "Smooth crossfade")
+  expect(stores.cleanReleaseNoteLine("* Rounded toast") == "Rounded toast")
+  expect(stores.cleanReleaseNoteLine("---") == "")
+  expect(stores.formatChangelogDate("2026-12-06T08:30:00Z") == "2026-12-06")
+  expect(stores.formatChangelogDate("") == "")
+
+  // Tapping top-left brand wordmark opens centered AboutAppDialog with built-in offline changelog.
+  app.updateInfo = mygo_core.AppUpdateInfo(
+    currentVersion: "v0.1.2",
+    latestVersion: "v0.2.0",
+    hasUpdate: true,
+    releaseUrl: "https://github.com/ReiSuzunami/AsukaMujica/releases/tag/v0.2.0",
+    downloadUrl: "https://github.com/ReiSuzunami/AsukaMujica/releases/download/v0.2.0/app-arm64-v8a.apk",
+    releaseNotes: "### Highlights\r\n- Better floating cards",
+    publishedAt: "2026-12-07T00:00:00Z",
+  )
+  let root = mount(RootShell(), provide: [app, stores.PlayerStore()])
+  root.tap("About Asuka Mujica")
+  await root.idle()
+  expect(app.aboutSheetOpen)
+  root.expect("GitHub")
+  root.expect("Changelog")
+  root.expect("Check for Updates")
+  root.tap("Changelog")
+  await root.idle()
+  root.expect("v0.2.0")
+  root.expect("2026-12-07")
+  root.expect("Highlights")
+  root.expect("Better floating cards")
+  root.expect("v0.1.2")
+  root.expect("v0.1.1")
+  root.expect("v0.1.0")
+  // Back button from changelog returns to About main card instead of closing the whole dialog.
+  root.tap("Back")
+  await root.idle()
+  expect(app.aboutSheetOpen)
+  root.expect("GitHub")
+  // Re-opening after closing from changelog resets cleanly to main About card.
+  root.tap("Changelog")
+  await root.idle()
+  root.tap("Close")
+  await root.idle()
+  expect(!app.aboutSheetOpen)
+  root.tap("About Asuka Mujica")
+  await root.idle()
+  expect(app.aboutSheetOpen)
+  root.expect("GitHub")
+  // Tapping Check for Updates when an update is already known closes About and opens UpdateAvailableSheet.
+  root.tap("Check for Updates")
+  await root.idle()
+  expect(!app.aboutSheetOpen && app.updateSheetOpen)
 }

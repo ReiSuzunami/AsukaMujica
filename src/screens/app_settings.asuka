@@ -78,6 +78,7 @@ pub component AppSettingsBody {
   let sourcesRef = Ref()
   let downloadsRef = Ref()
   let resetDirRef = Ref()
+  let repoRowRef = Ref()
   let updateRowRef = Ref()
   let activeDl = app.activeDownloadCount()
   let cardBg = theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
@@ -177,8 +178,6 @@ pub component AppSettingsBody {
       SettingDivider()
       CompactToggle(tr.settingsNormalizeToggle(), tr.settingsNormalizeHint(), app.normalizeEnabled) { on change(v) { updateNormalize(v) } }
       SettingDivider()
-      CompactToggle(tr.settingsInterludeCommentsToggle(), tr.settingsInterludeCommentsHint(), app.interludeHotComments) { on change(v) { app.setInterludeHotComments(v) } }
-      SettingDivider()
       Column { padding: [10, 14]; gap: 6
         ChoiceLabel(tr.settingsLyricsStyle())
         components.SegmentedControl([
@@ -259,6 +258,31 @@ pub component AppSettingsBody {
         Text("{tr.settingsLicense()} · AGPL-3.0") { grow: 1; textAlign: .end; font: Font(size: 12); color: variantColor }
       }
       SettingDivider()
+      Row {
+        ref: repoRowRef
+        minHeight: 50; padding: [8, 14]; gap: 10; align: .center
+        opacity: if repoRowRef.pressed { 0.74 } else { 1.0 }
+        role: .button; label: tr.aboutGitHubHome()
+        on press {
+          app.haptic("tick")
+          if !app.openExternalUrl(stores.projectRepoUrl()) { snackbar(stores.formatError("unavailable", "")) }
+        }
+        Column {
+          grow: 1; minWidth: 0; gap: 2
+          Text(tr.aboutGitHubHome()) { font: Font(size: 14, weight: .medium); lines: 1 }
+          Text(stores.projectRepoPath()) { font: Font(size: 12); color: variantColor; lines: 1 }
+        }
+        Row {
+          radius: 999; padding: [5, 11]; gap: 5; align: .center; shrink: 0
+          background: theme.hexColor(app.themeTokens.secondaryContainer, .secondaryBackground)
+          Symbol("star.fill") { width: 13; height: 13; color: primaryColor }
+          Text(tr.aboutStarAction()) {
+            font: Font(size: 12, weight: .semibold)
+            color: theme.hexColor(app.themeTokens.onSecondaryContainer, .label)
+          }
+        }
+      }
+      SettingDivider()
       CompactToggle(tr.settingsAutoUpdateToggle(), "", app.autoCheckUpdates) { on change(v) { app.setAutoCheckUpdates(v) } }
       SettingDivider()
       Row {
@@ -282,7 +306,6 @@ pub component AppSettingsBody {
           Symbol("chevron.right") { width: 14; height: 14; color: variantColor }
         } else {
           Text("{tr.settingsVersion()} {stores.formatVersionTag(app.appVersion)}") { font: Font(size: 12); color: variantColor }
-          Symbol("chevron.right") { width: 14; height: 14; color: variantColor }
         }
       }
       SettingDivider()
