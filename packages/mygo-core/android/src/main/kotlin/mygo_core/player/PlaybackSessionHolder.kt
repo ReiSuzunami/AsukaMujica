@@ -77,7 +77,9 @@ internal class PlaybackSessionHolder(
      * nothing: the current load (or stop) owns the held session.
      */
     suspend fun switchSession(pluginId: String, gen: Long) {
+        val prev = lastReleaseJob
         withContext(NonCancellable + Dispatchers.IO) {
+            prev?.join()
             BridgeCoordinator.ensureInitialized()
             sessionMutex.withLock {
                 if (gen != loadGen()) return@withLock
@@ -96,12 +98,84 @@ internal class PlaybackSessionHolder(
      */
     fun releaseHeldSession(): Job {
         val gen = loadGen()
+        val prev = lastReleaseJob
         return PlayerController.background.launch {
+            prev?.join()
             sessionMutex.withLock {
                 if (gen != loadGen()) return@withLock
                 retainedPlugin?.let { BridgeCoordinator.releaseSession(it) }
                 retainedPlugin = null
             }
         }.also { lastReleaseJob = it }
+    }
+
+    /**
+     * Retains an independent session reference for a secondary crossfade deck
+     * (standby or retiring) without disturbing [retainedPlugin]. [onRetained] runs
+     * inside [NonCancellable] before returning to the caller so cancellation during
+     * dispatcher resumption cannot leak the native reference.
+     */
+    suspend fun retainAuxiliary(pluginId: String, onRetained: (String) -> Unit = {}): String? {
+        if (pluginId.isEmpty() || pluginId == mygo_core.runtime.TrackDownloader.OFFLINE_PLUGIN_ID) return null
+        return withContext(NonCancellable + Dispatchers.IO) {
+            BridgeCoordinator.ensureInitialized()
+            sessionMutex.withLock {
+                BridgeCoordinator.retainSession(pluginId)
+            }
+            onRetained(pluginId)
+            pluginId
+        }
+    }
+
+    /** Releases a secondary deck's session token on IO (recorded in [lastReleaseJob] for stopPluginPlayback). */
+    fun releaseAuxiliary(pluginId: String?): Job? {
+        if (pluginId.isNullOrEmpty() || pluginId == mygo_core.runtime.TrackDownloader.OFFLINE_PLUGIN_ID) return null
+        val prev = lastReleaseJob
+        return PlayerController.background.launch {
+            prev?.join()
+            sessionMutex.withLock {
+                BridgeCoordinator.releaseSession(pluginId)
+            }
+        }.also { lastReleaseJob = it }
+    }
+
+    /**
+     * Transfers the currently held [retainedPlugin] into a retiring deck's token and
+     * adopts an already-retained [nextPluginId] token (or null for offline) as the new
+     * active [retainedPlugin] with zero drop-to-zero refcount gap.
+     */
+    fun transferAndAdoptForCrossfade(
+        nextPluginId: String?,
+        gen: Long,
+        onDetached: (String?) -> Unit,
+    ) {
+        val prev = lastReleaseJob
+        lastReleaseJob = PlayerController.background.launch {
+            prev?.join()
+            val detached = sessionMutex.withLock {
+                if (gen != loadGen()) {
+                    if (!nextPluginId.isNullOrEmpty()) BridgeCoordinator.releaseSession(nextPluginId)
+                    return@launch
+                }
+                val old = retainedPlugin
+                retainedPlugin = nextPluginId?.takeIf { it.isNotEmpty() }
+                old
+            }
+            onDetached(detached)
+        }
+    }
+
+    /** Detaches [retainedPlugin] into a retiring deck before a manual-skip load calls [switchSession]. */
+    fun detachActiveForRetiring(onDetached: (String?) -> Unit) {
+        val prev = lastReleaseJob
+        lastReleaseJob = PlayerController.background.launch {
+            prev?.join()
+            val detached = sessionMutex.withLock {
+                val old = retainedPlugin
+                retainedPlugin = null
+                old
+            }
+            onDetached(detached)
+        }
     }
 }

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -170,6 +171,7 @@ func (m *Manager) Init(pluginsDir, dataDir, appVersion, lang string, memoryLimit
 	if doColdSweep {
 		plugin.SweepColdStart(pluginsDir)
 	}
+	plugin.SetCatalogCacheDir(filepath.Join(dataDir, "_catalog"))
 	plugin.SetAppVersion(appVersion)
 	i18n.SetLanguage(lang)
 	if memoryLimitBytes <= 0 {

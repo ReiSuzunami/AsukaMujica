@@ -6,8 +6,10 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import java.io.File
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
@@ -21,6 +23,37 @@ import mygo_core.runtime.VirtualSpawnManager
 import org.json.JSONObject
 
 private const val ARTWORK_WAIT_MS = 1_500L
+
+internal enum class LoadReason { USER, AUTO }
+
+/** The current track as handed to the player. Main thread only. */
+internal class Loaded(
+    val track: QueueTrack,
+    val ctx: LoadContext,
+    var artworkPath: String,
+    var playedReported: Boolean,
+    val relayInstanceId: Long? = null,
+    /** It played at some point (a later player error is not a failed load). */
+    var started: Boolean = false,
+    /** SAF folder grant reference held until playback moves off this track. */
+    var offlineTreeUri: String? = null,
+    val gainDb: Double = 0.0,
+    val peak: Double = 0.0,
+) {
+    fun withLoadGen(gen: Long): Loaded = Loaded(
+        track, ctx.copy(loadGen = gen), artworkPath, playedReported, relayInstanceId,
+        started = false, offlineTreeUri = offlineTreeUri, gainDb = gainDb, peak = peak,
+    )
+}
+
+/** Resolved standby track ready to be prepared on a secondary crossfade deck. */
+@OptIn(UnstableApi::class)
+internal class StandbyResolved(
+    val loaded: Loaded,
+    val source: MediaSource,
+    val item: MediaItem,
+    val lateArtwork: Deferred<String?>?,
+)
 
 /** The media metadata a track is shown with (notification, lock screen, controllers). */
 internal fun trackMetadata(track: QueueTrack, artworkPath: String): MediaMetadata =
@@ -122,7 +155,13 @@ internal class PlaybackStreamResolver(
                 .build()
             val source = StreamDataSources.mediaSource(svc, item, stream)
             if (!stillLoading(ctx)) return
-            val loaded = Loaded(track, ctx, artPath, playedReported = false, relayInstanceId = stream.relayInstanceId)
+            val loaded = Loaded(
+                track, ctx, artPath,
+                playedReported = false,
+                relayInstanceId = stream.relayInstanceId,
+                gainDb = stream.gainDb,
+                peak = stream.peak,
+            )
             handedOff = true
             loader.handOff(loaded, source, startPositionMs)
 
@@ -170,6 +209,8 @@ internal class PlaybackStreamResolver(
             url,
             relay?.spec?.finalUrl.orEmpty(),
         )
+        val gainDb = s.optDouble("gain", 0.0).takeIf { it.isFinite() } ?: 0.0
+        val peak = s.optDouble("peak", 0.0).takeIf { it.isFinite() } ?: 0.0
         return TrackStream(
             pluginId = pluginId,
             url = url,
@@ -181,6 +222,91 @@ internal class PlaybackStreamResolver(
             initialWasHttps = url.trim().startsWith("https://", ignoreCase = true),
             mimeType = mime,
             relayInstanceId = relay?.instanceId,
+            gainDb = gainDb,
+            peak = peak,
         )
+    }
+
+    /** Pre-resolves [track] for a standby crossfade deck under a fresh [LoadContext]. */
+    suspend fun resolveStandbyTrack(track: QueueTrack, quality: String, gen: Long): StandbyResolved? {
+        val offline = track.pluginId == TrackDownloader.OFFLINE_PLUGIN_ID
+        val sessionGen = if (offline) 0L else withContext(Dispatchers.IO) { BridgeCoordinator.sessionGen(track.pluginId) }
+        val ctx = LoadContext(
+            pluginId = track.pluginId,
+            trackId = track.trackId,
+            itemId = track.itemId,
+            quality = quality,
+            sessionGen = sessionGen,
+            loadGen = gen,
+        )
+        return resolveStandby(track, ctx)
+    }
+
+    /**
+     * Pre-resolves [track] for a standby crossfade deck without touching the active
+     * player or held session. Any resource allocated before returning is released on error.
+     */
+    suspend fun resolveStandby(track: QueueTrack, ctx: LoadContext): StandbyResolved? {
+        if (track.pluginId == TrackDownloader.OFFLINE_PLUGIN_ID) {
+            var heldTree: String? = null
+            var kept = false
+            return try {
+                val offline = withContext(NonCancellable + Dispatchers.IO) {
+                    TrackDownloader.resolvePlayableOffline(track.trackId).also { heldTree = it.treeUri }
+                }
+                val item = MediaItem.Builder()
+                    .setMediaId(ctx.itemId)
+                    .setUri(offline.uri)
+                    .apply { offline.mimeType?.let { setMimeType(it) } }
+                    .setMediaMetadata(trackMetadata(track, offline.artworkPath))
+                    .build()
+                val source = ProgressiveMediaSource.Factory(DefaultDataSource.Factory(svc)).createMediaSource(item)
+                val loaded = Loaded(
+                    track, ctx, offline.artworkPath,
+                    playedReported = true,
+                    relayInstanceId = null,
+                    offlineTreeUri = offline.treeUri,
+                )
+                kept = true
+                StandbyResolved(loaded, source, item, null)
+            } finally {
+                if (!kept) heldTree?.let { TrackDownloader.releaseTreeRef(it) }
+            }
+        }
+        val artwork = if (track.artworkUrl.isBlank()) null else PlayerController.background.async {
+            runCatching { BridgeCoordinator.resolveArtworkFor(ctx.pluginId, track.artworkUrl, 600L, ctx.sessionGen) }
+                .getOrNull()?.takeIf { it.isNotEmpty() }
+        }
+        var relay: Long? = null
+        var kept = false
+        return try {
+            val stream = withContext(NonCancellable + Dispatchers.IO) {
+                BridgeCoordinator.ensureInitialized()
+                resolveStream(track, ctx).also { relay = it.relayInstanceId }
+            }
+            val artPath = artwork?.let { withTimeoutOrNull(ARTWORK_WAIT_MS) { it.await() } }.orEmpty()
+            val item = MediaItem.Builder()
+                .setMediaId(ctx.itemId)
+                .setUri(stream.url)
+                .setCustomCacheKey(stream.cacheKey)
+                .apply { stream.mimeType?.let { setMimeType(it) } }
+                .setMediaMetadata(trackMetadata(track, artPath))
+                .build()
+            val source = StreamDataSources.mediaSource(svc, item, stream)
+            val loaded = Loaded(
+                track, ctx, artPath,
+                playedReported = false,
+                relayInstanceId = stream.relayInstanceId,
+                gainDb = stream.gainDb,
+                peak = stream.peak,
+            )
+            kept = true
+            StandbyResolved(loaded, source, item, if (artPath.isEmpty()) artwork else null)
+        } finally {
+            if (!kept) {
+                relay?.let { VirtualSpawnManager.releaseRelay(it) }
+                artwork?.cancel()
+            }
+        }
     }
 }

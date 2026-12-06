@@ -17,7 +17,10 @@ object MyGoIconSpec {
     const val DEFAULT_SIZE_DP = 24f
 
     /** The canonical icon names (each a `mygo_ic_<name>` drawable). */
-    val NAMES: List<String> = listOf("lyrics", "shuffle", "repeat", "repeat_one", "queue_add", "album", "music_note")
+    val NAMES: List<String> = listOf(
+        "lyrics", "shuffle", "sequence", "repeat", "repeat_one", "queue_add", "album", "music_note",
+        "headphones", "bluetooth",
+    )
 
     private val ALIASES = mapOf(
         "repeat.1" to "repeat_one",
@@ -114,11 +117,14 @@ class MyGoIconView(context: Context) : View(context) {
         val id = when (name) {
             "lyrics" -> R.drawable.mygo_ic_lyrics
             "shuffle" -> R.drawable.mygo_ic_shuffle
+            "sequence" -> R.drawable.mygo_ic_sequence
             "repeat" -> R.drawable.mygo_ic_repeat
             "repeat_one" -> R.drawable.mygo_ic_repeat_one
             "queue_add" -> R.drawable.mygo_ic_queue_add
             "album" -> R.drawable.mygo_ic_album
             "music_note" -> R.drawable.mygo_ic_music_note
+            "headphones" -> R.drawable.mygo_ic_headphones
+            "bluetooth" -> R.drawable.mygo_ic_bluetooth
             else -> return null
         }
         return ContextCompat.getDrawable(context, id)

@@ -89,7 +89,15 @@ private class KotlinMyGoHost : MyGoHost {
 
     override fun polishWindow() = WindowPolish.polishWindow()
 
+    override fun prepareThemeTransition() = WindowPolish.prepareThemeTransition()
+
     override fun animatorDurationScale(): Double = ThemePalette.animatorDurationScale()
+
+    override fun appVersion(): String = BridgeCoordinator.appVersion()
+
+    override suspend fun checkAppUpdate(force: Boolean): CallResult = BridgeCoordinator.checkAppUpdate(force)
+
+    override fun openExternalUrl(url: String): Boolean = BridgeCoordinator.openExternalUrl(url)
 }
 
 fun makeMyGoHost(): MyGoHost = KotlinMyGoHost()
@@ -97,6 +105,9 @@ fun makeMyGoHost(): MyGoHost = KotlinMyGoHost()
 private class KotlinMyGoMarket : MyGoMarket {
     override suspend fun searchCommunity(query: String, page: Long): CallResult =
         BridgeCoordinator.searchCommunity(query, page)
+
+    override suspend fun refreshCommunity(query: String, page: Long): CallResult =
+        BridgeCoordinator.refreshCommunity(query, page)
 
     override suspend fun checkUpdate(pluginId: String): CallResult = BridgeCoordinator.checkUpdate(pluginId)
     override suspend fun fetchRepo(repo: String): CallResult = BridgeCoordinator.fetchRepo(repo)
@@ -137,6 +148,19 @@ private class KotlinMyGoPlayer : MyGoPlayer {
 
     override suspend fun insertIntoQueue(track: QueueTrack, index: Long): CallResult =
         PlayerController.insertIntoQueue(track, index)
+
+    override fun setFadeEnabled(enabled: Boolean) = PlayerController.setFadeEnabled(enabled)
+    override fun setCrossfadeMs(ms: Long) = PlayerController.setCrossfadeMs(ms)
+    override fun setNormalizeEnabled(enabled: Boolean) = PlayerController.setNormalizeEnabled(enabled)
+    override fun syncLikedState(pluginId: String, trackId: String, liked: Boolean, known: Boolean) =
+        PlayerController.syncLikedState(pluginId, trackId, liked, known)
+
+    override fun currentAudioOutput(): AudioOutputDevice = PlayerController.currentAudioOutput()
+
+    override suspend fun watchAudioOutput(onDevice: (AudioOutputDevice) -> kotlin.Unit) =
+        PlayerController.watchAudioOutput(onDevice)
+
+    override fun openAudioOutputSwitcher(): Boolean = PlayerController.openAudioOutputSwitcher()
 }
 
 fun makeMyGoPlayer(): MyGoPlayer = KotlinMyGoPlayer()

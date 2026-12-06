@@ -35,6 +35,8 @@ class WavySeekbarView(context: Context, private val events: MyGoWavySeekbarEvent
     private val engine = WavySeekbarEngine()
     private val density = resources.displayMetrics.density
     private fun dp(v: Float) = v * density
+    private val smoke = SeekbarSmokeRenderer(::dp)
+    private var smokeMode = false
 
     private var canSeek = true
     private var activeColorProp = ""
@@ -90,6 +92,7 @@ class WavySeekbarView(context: Context, private val events: MyGoWavySeekbarEvent
 
     fun setPlaying(v: Boolean) {
         engine.setPlaying(v, now())
+        syncAudioTap()
         invalidateAndSchedule()
     }
 
@@ -105,7 +108,20 @@ class WavySeekbarView(context: Context, private val events: MyGoWavySeekbarEvent
 
     fun setReduceMotion(v: Boolean) {
         engine.setReduceMotion(v)
+        syncAudioTap()
         invalidateAndSchedule()
+    }
+
+    fun setSeekbarStyle(v: String) {
+        val next = SmokeSeekbarMath.normalizeStyle(v) == SmokeSeekbarMath.STYLE_SMOKE
+        if (smokeMode == next) return
+        smokeMode = next
+        syncAudioTap()
+        invalidateAndSchedule()
+    }
+
+    private fun syncAudioTap() {
+        smoke.setObservingAudio(smokeMode && live && engine.playing && !engine.reduceMotion)
     }
 
     fun setTrackKey(v: String) {
@@ -148,9 +164,15 @@ class WavySeekbarView(context: Context, private val events: MyGoWavySeekbarEvent
      * The frame loop while something animates ([WavySeekbarEngine.needsContinuousFrames]);
      * otherwise, while playing, only [passiveTick]s timed to the thumb's half-pixel steps.
      */
+    private fun needsContinuousFrames(): Boolean = if (smokeMode) {
+        engine.needsContinuousFrames() || smoke.needsContinuousFrames(engine.playing, engine.dragging, engine.reduceMotion)
+    } else {
+        engine.needsContinuousFrames()
+    }
+
     private fun scheduleFrames() {
         if (!live) return
-        if (engine.needsContinuousFrames()) {
+        if (needsContinuousFrames()) {
             removeCallbacks(passiveTick)
             if (framePosted) return
             framePosted = true
@@ -180,8 +202,14 @@ class WavySeekbarView(context: Context, private val events: MyGoWavySeekbarEvent
 
     private fun onFrame(frameTimeNanos: Long) {
         framePosted = false
-        // A steady wave skips frames closer than ~60 Hz; the skipped time is carried into the next step.
-        if (lastFrameNanos != 0L && !WavySeekbarEngine.frameDue(engine.steadyWave(), frameTimeNanos - lastFrameNanos)) {
+        val due = if (lastFrameNanos == 0L) {
+            true
+        } else if (smokeMode) {
+            SmokeSeekbarMath.frameDue(!smoke.steadySmoke(engine.playing, engine.dragging, engine.thickness), frameTimeNanos - lastFrameNanos)
+        } else {
+            WavySeekbarEngine.frameDue(engine.steadyWave(), frameTimeNanos - lastFrameNanos)
+        }
+        if (!due) {
             framePosted = true
             Choreographer.getInstance().postFrameCallback(frameCallback)
             return
@@ -189,8 +217,9 @@ class WavySeekbarView(context: Context, private val events: MyGoWavySeekbarEvent
         val dt = if (lastFrameNanos == 0L) 16f else ((frameTimeNanos - lastFrameNanos) / 1_000_000f).coerceIn(0f, 64f)
         lastFrameNanos = frameTimeNanos
         engine.step(dt)
+        if (smokeMode) smoke.step(dt, engine.playing, engine.dragging, engine.reduceMotion)
         invalidate()
-        if (engine.needsContinuousFrames()) {
+        if (needsContinuousFrames()) {
             scheduleFrames()
         } else {
             lastFrameNanos = 0L
@@ -201,10 +230,12 @@ class WavySeekbarView(context: Context, private val events: MyGoWavySeekbarEvent
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         refreshColors()
+        syncAudioTap()
         invalidateAndSchedule()
     }
 
     override fun onDetachedFromWindow() {
+        smoke.setObservingAudio(false)
         stopFrames()
         removeCallbacks(pendingExpiry)
         if (engine.dragging) {
@@ -227,6 +258,7 @@ class WavySeekbarView(context: Context, private val events: MyGoWavySeekbarEvent
 
     /** Frames and the preview's expiry run only while [live]; shown again, they pick up where things are. */
     private fun syncRunning() {
+        syncAudioTap()
         if (live) {
             invalidateAndSchedule()
         } else {
@@ -280,6 +312,13 @@ class WavySeekbarView(context: Context, private val events: MyGoWavySeekbarEvent
             val end = start + w
             val thumbX = start + w * engine.fractionAt(now())
             val showThumb = canSeek && engine.durationMs > 0
+            if (smokeMode) {
+                smoke.draw(
+                    canvas, start, end, cy, thumbX, stroke, t,
+                    activeColor, inactiveColor, inactivePaint, showThumb, engine.reduceMotion,
+                )
+                return@withSave
+            }
             val halfCap = stroke / 2f
             // Gaps around the thumb (Material 3 Expressive), none without a thumb.
             val gap = dp(SeekbarSpec.gapFromCenterDp(t, showThumb))
@@ -402,7 +441,6 @@ class WavySeekbarView(context: Context, private val events: MyGoWavySeekbarEvent
         super.onInitializeAccessibilityNodeInfo(info)
         val compat = AccessibilityNodeInfoCompat.wrap(info)
         val duration = engine.durationMs.toFloat()
-        // Node-level (not a view property): no announcement on every position snapshot.
         compat.stateDescription = "${formatTime(engine.positionAt(now()))} / ${formatTime(engine.durationMs)}"
         compat.rangeInfo = AccessibilityNodeInfoCompat.RangeInfoCompat(
             AccessibilityNodeInfoCompat.RangeInfoCompat.RANGE_TYPE_INT,
@@ -442,26 +480,3 @@ class WavySeekbarView(context: Context, private val events: MyGoWavySeekbarEvent
 }
 
 private const val PREFERRED_WIDTH_DP = 240f
-
-internal fun formatTime(ms: Long): String {
-    val total = max(0L, ms) / 1000
-    val h = total / 3600
-    val m = (total % 3600) / 60
-    val s = total % 60
-    val ss = if (s < 10) "0$s" else "$s"
-    return if (h > 0) "$h:${if (m < 10) "0$m" else "$m"}:$ss" else "$m:$ss"
-}
-
-internal class MyGoWavySeekbarImpl(events: MyGoWavySeekbarEvents) : MyGoWavySeekbar {
-    private val bar = WavySeekbarView(events.context, events)
-    override val view: View get() = bar
-    override fun setPositionMs(value: Long) = bar.setPositionMs(value)
-    override fun setDurationMs(value: Long) = bar.setDurationMs(value)
-    override fun setPlaying(value: Boolean) = bar.setPlaying(value)
-    override fun setCanSeek(value: Boolean) = bar.setCanSeek(value)
-    override fun setReduceMotion(value: Boolean) = bar.setReduceMotion(value)
-    override fun setActiveColor(value: String) = bar.setColors(active = value)
-    override fun setInactiveColor(value: String) = bar.setColors(inactive = value)
-    override fun setThumbColor(value: String) = bar.setColors(thumb = value)
-    override fun setTrackKey(value: String) = bar.setTrackKey(value)
-}

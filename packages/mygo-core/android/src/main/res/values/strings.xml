@@ -2,4 +2,10 @@
 <resources>
     <!-- The playback notification channel (Settings > Notifications). -->
     <string name="mygo_playback_channel_name">Playback controls</string>
+    <string name="mygo_action_like">Like</string>
+    <string name="mygo_action_unlike">Unlike</string>
+    <string name="mygo_action_mode_sequence">Sequential playback</string>
+    <string name="mygo_action_mode_repeat_all">Repeat all</string>
+    <string name="mygo_action_mode_repeat_one">Repeat one</string>
+    <string name="mygo_action_mode_shuffle">Shuffle</string>
 </resources>

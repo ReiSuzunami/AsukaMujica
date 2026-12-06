@@ -70,6 +70,19 @@ internal class PlaybackStatus {
     fun setError(t: Throwable) = setError(BridgeCoordinator.describeSanitized(t), BridgeCoordinator.codeOf(t))
 
     fun clearError() = setError("", "")
+
+    companion object {
+        /**
+         * Returns true when an ExoPlayer `onPlayWhenReadyChanged` pause must also clear
+         * [desiredPlaying] (unplugged headset / disconnected Bluetooth or permanent focus loss),
+         * so an in-flight stream resolve or subsequent track step never blasts out of the speaker.
+         */
+        fun clearsDesiredPlaying(playWhenReady: Boolean, reason: Int): Boolean =
+            !playWhenReady && (
+                reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS ||
+                    reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY
+                )
+    }
 }
 
 /**
@@ -235,6 +248,9 @@ internal class PlaybackStatePublisher(private val svc: MyGoMediaSessionService) 
         val r = remote
         val cur = current
         val track = cur?.track ?: pq.current()
+        val effectivePluginId = r?.pluginId ?: track?.pluginId.orEmpty()
+        val effectiveTrackId = r?.trackId ?: track?.trackId.orEmpty()
+        svc.likeController.syncTrack(effectivePluginId, effectiveTrackId)
         val common = PlaybackState(
             pluginId = track?.pluginId.orEmpty(),
             trackId = track?.trackId.orEmpty(),
@@ -251,6 +267,9 @@ internal class PlaybackStatePublisher(private val svc: MyGoMediaSessionService) 
             quality = pq.quality,
             errorCode = status.lastErrorCode,
             error = status.lastError,
+            liked = svc.likeController.liked,
+            likeSupported = svc.likeController.likeSupported,
+            likeKnown = svc.likeController.likeKnown,
         )
         val state = if (r != null) {
             common.copy(
@@ -288,6 +307,7 @@ internal class PlaybackStatePublisher(private val svc: MyGoMediaSessionService) 
                 while (isActive) {
                     delay(1_000L)
                     if (remote != null || !exo.isPlaying) break
+                    svc.crossfade.onPlaybackTick()
                     val (persistNow, publishNow) = tickPolicy.tick(AppVisibility.isForeground)
                     if (persistNow) persist(immediate = false)
                     if (publishNow) publish()

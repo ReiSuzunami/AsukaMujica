@@ -189,6 +189,7 @@ component SectionList(snap: models.PluginSnapshot, sections: [models.Section]) {
   prop contentOpacity = 1.0
   prop carouselMode = false
   prop queueAll = false
+  prop menuPalette: mygo_core.AlbumPalette? = none
   use app: stores.AppStore
   use player: stores.PlayerStore
   let removedMessage = tr.libraryRemovedFromPlaylist()
@@ -226,6 +227,7 @@ component SectionList(snap: models.PluginSnapshot, sections: [models.Section]) {
           sideInset: side; hideCover: albumMode; hideAlbumSubtitle: albumName; hideArtistSubtitle: albumArtist
           indexLabel: if numbered { "{i + 1}" } else { "" }; remoteMode: snap.isRemote(); active: player.playback.pluginId == pid && player.playback.trackId == t.id
           showRemoveFromPlaylist: !editableId.isEmpty()
+          palette: menuPalette
           on play { report(await player.playTracks(pid, sections[j].tracks, i, snap.isRemote(), app.preferredQuality)) }
           on addToPlaylist(track) { pickerTrack = track }
           on openAlbum(a) { push(Detail(.album(pluginId: pid, id: a.id, title: a.name))) }
@@ -292,14 +294,8 @@ pub screen Discover {
     }
   }
   let displaySections = if let s = active, !loading && code.isEmpty() { models.sectionsWithNav(s, home.sections) } else { home.sections }
-  // Discover root renders the artistic BrandWordmark in TabHost(0); keep native toolbar title empty.
+  // Discover root renders BrandWordmark in TabHost(0) and global top-right controls in RootTopChrome.
   title: ""
-  toolbar {
-    if active.isNone() {
-      Button(tr.sourcesTitle()) { style: theme.iconButton; icon: "square.grid.2x2"; on press { app.openSources() } }
-    }
-    Button(tr.appSettingsTitle()) { style: theme.iconButton; icon: "gearshape"; on press { app.openSettings() } }
-  }
   if let s = active {
     Column {
       grow: 1

@@ -79,15 +79,36 @@ pub component SourceCapsule {
   event settings(id: string)
   event manageSources
   state choosing = false
+  state popoverMounted = false
+  state popoverLaidOut = false
+  state popoverShown = false
   let env = environment()
   let capsuleBtn = Ref()
+  let scrimRef = Ref()
   let capsulePressed = capsuleBtn.pressed
   let t = app.themeTokens
   let menuW = min(324.0, max(240.0, env.width - env.safeLeft - env.safeRight - 32.0))
   let menuMaxH = min(420.0, max(200.0, env.height - env.safeTop - env.safeBottom - 120.0))
-  fn setChoosing(open: bool) {
-    animate(theme.motion(if open { theme.effectsDefault } else { theme.effectsFast }, env.reduceMotion)) {
-      choosing = open
+  fn setChoosing(open: bool) { choosing = open }
+  task((choosing, popoverLaidOut, env.reduceMotion)) {
+    if choosing {
+      popoverMounted = true
+      if !popoverLaidOut {
+        let waitLayout = models.scaledMotionWaitMs(48, app.animatorDurationScale(), env.reduceMotion)
+        if waitLayout > 0 { await sleep(waitLayout * 1ms) }
+      }
+      if choosing && !popoverShown {
+        let settleWait = models.scaledMotionWaitMs(16, app.animatorDurationScale(), env.reduceMotion)
+        if settleWait > 0 { await sleep(settleWait * 1ms) }
+        if choosing {
+          animate(theme.motion(theme.menuOpen, env.reduceMotion)) { popoverShown = true }
+        }
+      }
+    } else if popoverMounted {
+      animate(theme.motion(theme.menuClose, env.reduceMotion)) { popoverShown = false }
+      let closeWait = models.scaledMotionWaitMs(160, app.animatorDurationScale(), env.reduceMotion)
+      if closeWait > 0 { await sleep(closeWait * 1ms) }
+      if !choosing { popoverMounted = false; popoverLaidOut = false }
     }
   }
   task(app.activeTabIndex) { if choosing { choosing = false } }
@@ -117,23 +138,31 @@ pub component SourceCapsule {
       }
     }
     Overlay {
-      open: choosing; anchor: capsuleBtn; side: .bottom; offset: 4; edgeGap: 16; modal: true
+      open: popoverMounted; anchor: capsuleBtn; side: .bottom; offset: 4; edgeGap: 16; modal: choosing
       dismissOn: [.outsidePress, .escape, .back, .anchorHidden]
-      on change(o) { if !o { setChoosing(false) } }
+      on change(o) { if !o && choosing { setChoosing(false) } }
       backdrop {
         View {
-          transition: Transition(fade: true)
+          ref: scrimRef
           absolute: true; left: 0; right: 0; top: 0; bottom: 0
           background: if env.dark { #00000058 } else { #00000024 }
-          on press { setChoosing(false) }
+          // Reading `.pressed` suppresses Asuka's default selectableItemBackground ripple flash.
+          opacity: if scrimRef.pressed { if popoverShown { 1.0 } else { 0.0 } } else if popoverShown { 1.0 } else { 0.0 }
+          on press { if choosing { setChoosing(false) } }
         }
       }
       Column {
         width: menuW; maxHeight: menuMaxH; padding: 12; gap: 8; radius: 20; clip: true
+        on layout(frame) { if frame.width > 0.0 && frame.height > 0.0 && !popoverLaidOut { popoverLaidOut = true } }
         background: theme.hexColor(t.surfaceContainerHigh, .secondaryBackground)
         border: 0.75; borderColor: theme.hexColor(t.outlineVariant, .separator).opacity(0.42)
         shadow: Shadow(color: if env.dark { #00000066 } else { #00000024 }, radius: 18, x: 0, y: 8)
-        transition: if env.reduceMotion { Transition(fade: true) } else { Transition(fade: true, y: -8, scale: 0.96) }
+        a11yHidden: !choosing; disabled: !choosing
+        opacity: if popoverShown { 1.0 } else { 0.0 }
+        transform: Transform(
+          y: if popoverShown || env.reduceMotion { 0.0 } else { -12.0 },
+          scale: if popoverShown || env.reduceMotion { 1.0 } else { 0.90 },
+        )
         Text(tr.sourceSwitcherTitle()) {
           padding: [2, 6, 0, 6]; font: Font(style: .footnote, weight: .semibold)
           color: theme.hexColor(t.onSurfaceVariant, .secondaryLabel)

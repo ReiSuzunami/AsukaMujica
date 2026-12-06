@@ -25,6 +25,9 @@ pub fn idlePlaybackState() -> mygo_core.PlaybackState = mygo_core.PlaybackState(
   remoteMode: false,
   errorCode: "",
   error: "",
+  liked: false,
+  likeSupported: false,
+  likeKnown: false,
 )
 
 /// Reserved synthetic pluginId for local offline playback via TrackDownloader.
@@ -64,6 +67,7 @@ pub fn toQueueTrack(pluginId: string, track: models.Track, remoteMode: bool) -> 
 struct IdParam { id: string }
 struct IdsParam { ids: [string] }
 struct LikeParam { id: string; on: bool }
+struct CommentsPageParam { trackId: string; offset: int }
 
 /// Derives the single mutually-exclusive UI playback mode from service state.
 pub fn currentPlayMode(shuffle: bool, repeatMode: string) -> string {
@@ -234,4 +238,20 @@ fn playerSetShuffle(enabled: bool) {
 
 fn playerSetQuality(quality: string) {
   do { let player = try mygo_core.MyGoPlayer(); try player.setQuality(quality) } catch _ {}
+}
+
+fn playerSetFadeEnabled(enabled: bool) {
+  do { let player = try mygo_core.MyGoPlayer(); try player.setFadeEnabled(enabled) } catch _ {}
+}
+
+fn playerSetCrossfadeMs(ms: int) {
+  do { let player = try mygo_core.MyGoPlayer(); try player.setCrossfadeMs(ms) } catch _ {}
+}
+
+fn playerSetNormalizeEnabled(enabled: bool) {
+  do { let player = try mygo_core.MyGoPlayer(); try player.setNormalizeEnabled(enabled) } catch _ {}
+}
+
+fn playerSyncLikedState(pluginId: string, trackId: string, liked: bool, known: bool) {
+  do { let player = try mygo_core.MyGoPlayer(); try player.syncLikedState(pluginId, trackId, liked, known) } catch _ {}
 }

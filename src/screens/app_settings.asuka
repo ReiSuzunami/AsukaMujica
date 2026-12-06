@@ -3,21 +3,69 @@ import ../components
 import ../stores
 import mygo_core
 
-component SettingChoice(title: string, checked: bool) {
+component InlineAction(title: string, disabled: bool = false) {
   use app: stores.AppStore
-  event choose
-  let choiceRef = Ref()
+  event activate
+  let btnRef = Ref()
   Row {
-    ref: choiceRef
-    grow: 1; basis: 0; height: 48; padding: [0, 6]; radius: 12; clip: true; align: .center; justify: .center
-    background: if checked { theme.hexColor(app.themeTokens.secondaryContainer, .secondaryBackground) } else { #00000000 }
-    opacity: if choiceRef.pressed { 0.76 } else { 1.0 }
-    role: .button; a11ySelected: checked; label: title; on press { app.haptic("tick"); emit choose }
-    Text(title) { lines: 1; font: Font(style: .subheadline, weight: if checked { .semibold } else { .regular }); color: theme.hexColor(if checked { app.themeTokens.onSecondaryContainer } else { app.themeTokens.onSurfaceVariant }, .label) }
+    ref: btnRef
+    height: 34; padding: [0, 12]; radius: 8; clip: true; shrink: 0; align: .center; justify: .center
+    background: theme.hexColor(app.themeTokens.secondaryContainer, .secondaryBackground)
+    opacity: if disabled { 0.45 } else if btnRef.pressed { 0.74 } else { 1.0 }
+    role: .button; label: title
+    on press {
+      if !disabled {
+        app.haptic("tick")
+        emit activate
+      }
+    }
+    Text(title) {
+      lines: 1
+      font: Font(size: 13, weight: .medium)
+      color: theme.hexColor(app.themeTokens.onSecondaryContainer, .label)
+    }
+  }
+}
+component SectionHeader(title: string) {
+  use app: stores.AppStore
+  Text(title) {
+    margin: [10, 0, 0, 0]; padding: [0, 4]
+    font: Font(size: 12, weight: .semibold)
+    color: theme.hexColor(app.themeTokens.primary, .accent)
+  }
+}
+component ChoiceLabel(title: string) {
+  use app: stores.AppStore
+  Text(title) {
+    font: Font(size: 12, weight: .medium)
+    color: theme.hexColor(app.themeTokens.onSurfaceVariant, .secondaryLabel)
+  }
+}
+component SettingDivider {
+  use app: stores.AppStore
+  View { margin: [0, 14]; height: 1; background: theme.hexColor(app.themeTokens.outlineVariant, .separator).opacity(0.28) }
+}
+component CompactToggle(title: string, subtitle: string, checked: bool) {
+  use app: stores.AppStore
+  event change(v: bool)
+  Row {
+    minHeight: 46; padding: [6, 14]; gap: 12; align: .center
+    Column {
+      grow: 1; minWidth: 0; gap: 2
+      Text(title) { font: Font(size: 14, weight: .medium); a11yHidden: true }
+      if !subtitle.isEmpty() {
+        Text(subtitle) { font: Font(size: 12); lines: 2; color: theme.hexColor(app.themeTokens.onSurfaceVariant, .secondaryLabel) }
+      }
+    }
+    Toggle { on: checked; title: title; on change(next) { app.haptic("tick"); emit change(next) } }
   }
 }
 component InfoRow(title: string, value: string) {
-  Row { gap: 12; align: .center; Text(title) { grow: 1 }; Text(value) { shrink: 1; textAlign: .end; color: .secondaryLabel } }
+  Row {
+    gap: 12; align: .center
+    Text(title) { grow: 1; font: Font(size: 12) }
+    Text(value) { shrink: 1; textAlign: .end; font: Font(size: 12); color: .secondaryLabel }
+  }
 }
 pub component AppSettingsBody {
   let env = environment()
@@ -29,7 +77,13 @@ pub component AppSettingsBody {
   let dirResetToast = tr.settingsDownloadDirReset()
   let sourcesRef = Ref()
   let downloadsRef = Ref()
+  let resetDirRef = Ref()
+  let updateRowRef = Ref()
   let activeDl = app.activeDownloadCount()
+  let cardBg = theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
+  let trackBg = theme.hexColor(app.themeTokens.surfaceContainerHigh, .secondaryBackground)
+  let variantColor = theme.hexColor(app.themeTokens.onSurfaceVariant, .secondaryLabel)
+  let primaryColor = theme.hexColor(app.themeTokens.primary, .accent)
   async fn chooseDownloadDir() {
     let r = await app.pickDownloadDir()
     if r.ok { snackbar(dirSavedToast) }
@@ -39,77 +93,208 @@ pub component AppSettingsBody {
     let _ = app.resetDownloadDir()
     snackbar(dirResetToast)
   }
+  fn updateFade(on: bool) { app.setFadeEnabled(on); player.setFadeEnabled(on) }
+  fn updateCrossfade(ms: int) { app.setCrossfadeMs(ms); player.setCrossfadeMs(ms) }
+  fn updateNormalize(on: bool) { app.setNormalizeEnabled(on); player.setNormalizeEnabled(on) }
+  fn upToDateToast(v: string) -> string = tr.settingsUpdateUpToDate(version: v)
+  async fn checkAppUpdates() {
+    let r = await app.checkAppUpdate(true)
+    if !r.ok {
+      if r.code != "busy" { snackbar(stores.formatError(r.code, r.message)) }
+      return
+    }
+    if let info = app.updateInfo, !info.hasUpdate {
+      let msg = upToDateToast(stores.formatVersionTag(info.currentVersion))
+      snackbar(msg)
+    }
+  }
+  async fn onUpdateRowPress() {
+    if let info = app.updateInfo, info.hasUpdate {
+      app.updateSheetOpen = true
+      return
+    }
+    if !app.updateChecking { await checkAppUpdates() }
+  }
   Scroll { grow: 1; Column {
-    padding: [16, side]; gap: 8
+    padding: [12, side, 20, side]; gap: 6
     Column { gap: 2
-      Row { ref: sourcesRef; style: theme.segmentedItem; radius: theme.segmentedCorners(0, 2); clip: true; background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
+      Row { ref: sourcesRef; minHeight: 46; padding: [6, 14]; align: .center; gap: 12; radius: theme.segmentedCorners(0, 2); clip: true; background: cardBg
         opacity: if sourcesRef.pressed { 0.76 } else { 1.0 }
         role: .button; label: tr.settingsMusicSources(); on press { app.openSources() }
-        Symbol("square.grid.2x2"); Text(tr.settingsMusicSources()) { grow: 1 }
-        Row { radius: 999; padding: [4, 10]; background: theme.hexColor(app.themeTokens.surfaceContainerHigh, .secondaryBackground); Text("{app.plugins.count()}") { font: .footnote } }
-        Symbol("chevron.right")
+        Symbol("square.grid.2x2") { width: 18; height: 18; color: variantColor }
+        Text(tr.settingsMusicSources()) { grow: 1; font: Font(size: 14, weight: .medium) }
+        Row { radius: 999; padding: [2, 8]; background: trackBg; Text("{app.plugins.count()}") { font: Font(size: 12) } }
+        Symbol("chevron.right") { width: 14; height: 14; color: variantColor }
       }
-      Row { ref: downloadsRef; style: theme.segmentedItem; radius: theme.segmentedCorners(1, 2); clip: true; background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
+      Row { ref: downloadsRef; minHeight: 46; padding: [6, 14]; align: .center; gap: 12; radius: theme.segmentedCorners(1, 2); clip: true; background: cardBg
         opacity: if downloadsRef.pressed { 0.76 } else { 1.0 }
         role: .button; label: tr.downloadsTitle(); on press { app.openDownloads() }
-        Symbol("square.and.arrow.down"); Text(tr.downloadsTitle()) { grow: 1 }
+        Symbol("square.and.arrow.down") { width: 18; height: 18; color: variantColor }
+        Text(tr.downloadsTitle()) { grow: 1; font: Font(size: 14, weight: .medium) }
         if !app.downloads.isEmpty() {
           Row {
-            radius: 999; padding: [4, 10]
+            radius: 999; padding: [2, 8]
             background: theme.hexColor(if activeDl > 0 { app.themeTokens.secondaryContainer } else { app.themeTokens.surfaceContainerHigh }, .secondaryBackground)
             Text(if activeDl > 0 { "{activeDl}" } else { "{app.downloads.count()}" }) {
-              font: .footnote
+              font: Font(size: 12)
               color: theme.hexColor(if activeDl > 0 { app.themeTokens.onSecondaryContainer } else { app.themeTokens.onSurfaceVariant }, .label)
             }
           }
         }
-        Symbol("chevron.right")
+        Symbol("chevron.right") { width: 14; height: 14; color: variantColor }
       }
     }
-    Text(tr.settingsAudioQuality()) { style: theme.pageSection; margin: [16, 0, 0, 0] }
-    Row { gap: 4; padding: 4; radius: 16; background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
-      SettingChoice(tr.playerQualityStandard(), app.preferredQuality == "standard") { on choose { player.applyQuality(app, "standard") } }
-      SettingChoice(tr.playerQualityHigh(), app.preferredQuality == "high") { on choose { player.applyQuality(app, "high") } }
-      SettingChoice(tr.playerQualityLossless(), app.preferredQuality == "lossless") { on choose { player.applyQuality(app, "lossless") } }
-    }
-    Text(tr.settingsDownloadDir()) { style: theme.pageSection; margin: [16, 0, 0, 0] }
-    Column { style: theme.card; background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
-      Row { gap: 10; align: .center
-        Symbol("folder") { width: 20; height: 20; color: theme.hexColor(app.themeTokens.primary, .accent) }
-        Text(app.downloadDirLabel) { grow: 1; minWidth: 0; font: Font(style: .subheadline, weight: .medium); lines: 2 }
+
+    SectionHeader(tr.settingsPlayback())
+    Column { radius: 16; background: cardBg
+      Column { padding: [10, 14]; gap: 6
+        ChoiceLabel(tr.settingsAudioQuality())
+        components.SegmentedControl([
+          components.SegmentOption(id: "standard", title: tr.playerQualityStandard()),
+          components.SegmentOption(id: "high", title: tr.playerQualityHigh()),
+          components.SegmentOption(id: "lossless", title: tr.playerQualityLossless()),
+        ], app.preferredQuality) {
+          on choose(id) { player.applyQuality(app, id) }
+        }
       }
-      Row { gap: 8; wrap: true
-        Button(tr.settingsDownloadChoose()) { icon: "folder"; variant: .tinted; minHeight: 44; on press { await chooseDownloadDir() } }
-        if app.downloadDirCustom {
-          Button(tr.settingsDownloadReset()) { icon: "arrow.clockwise"; variant: .plain; minHeight: 44; on press { resetDownloadDir() } }
+      SettingDivider()
+      Column { padding: [10, 14]; gap: 6
+        ChoiceLabel(tr.settingsCrossfade())
+        components.SegmentedControl([
+          components.SegmentOption(id: "0", title: tr.settingsCrossfadeOff()),
+          components.SegmentOption(id: "2000", title: tr.settingsCrossfadeSec(sec: "2")),
+          components.SegmentOption(id: "4000", title: tr.settingsCrossfadeSec(sec: "4")),
+          components.SegmentOption(id: "6000", title: tr.settingsCrossfadeSec(sec: "6")),
+        ], "{app.crossfadeMs}") {
+          on choose(id) {
+            let ms = match id { "2000" => 2000, "4000" => 4000, "6000" => 6000, _ => 0 }
+            updateCrossfade(ms)
+          }
+        }
+      }
+      SettingDivider()
+      CompactToggle(tr.settingsFadeToggle(), tr.settingsFadeHint(), app.fadeEnabled) { on change(v) { updateFade(v) } }
+      SettingDivider()
+      CompactToggle(tr.settingsNormalizeToggle(), tr.settingsNormalizeHint(), app.normalizeEnabled) { on change(v) { updateNormalize(v) } }
+      SettingDivider()
+      CompactToggle(tr.settingsInterludeCommentsToggle(), tr.settingsInterludeCommentsHint(), app.interludeHotComments) { on change(v) { app.setInterludeHotComments(v) } }
+      SettingDivider()
+      Column { padding: [10, 14]; gap: 6
+        ChoiceLabel(tr.settingsLyricsStyle())
+        components.SegmentedControl([
+          components.SegmentOption(id: "spotify", title: tr.settingsLyricsSpotify()),
+          components.SegmentOption(id: "apple", title: tr.settingsLyricsApple()),
+        ], if app.lyricsStyle == "apple" { "apple" } else { "spotify" }) {
+          on choose(id) { app.setLyricsStyle(id) }
+        }
+      }
+      SettingDivider()
+      Column { padding: [10, 14]; gap: 6
+        ChoiceLabel(tr.settingsSeekbarStyle())
+        components.SegmentedControl([
+          components.SegmentOption(id: "wavy", title: tr.settingsSeekbarWavy()),
+          components.SegmentOption(id: "smoke", title: tr.settingsSeekbarSmoke()),
+        ], if app.seekbarStyle == "smoke" { "smoke" } else { "wavy" }) {
+          on choose(id) { app.setSeekbarStyle(id) }
         }
       }
     }
-    Text(tr.settingsDownloadDirHint()) { padding: [0, 4]; font: .footnote; color: theme.hexColor(app.themeTokens.onSurfaceVariant, .secondaryLabel) }
-    Text(tr.settingsLyricsStyle()) { style: theme.pageSection; margin: [16, 0, 0, 0] }
-    Row { gap: 4; padding: 4; radius: 16; background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
-      SettingChoice(tr.settingsLyricsSpotify(), app.lyricsStyle != "apple") { on choose { app.setLyricsStyle("spotify") } }
-      SettingChoice(tr.settingsLyricsApple(), app.lyricsStyle == "apple") { on choose { app.setLyricsStyle("apple") } }
+
+    SectionHeader(tr.settingsDownloadDir())
+    Column { radius: 16; background: cardBg
+      Row { padding: [10, 14]; gap: 10; align: .center; minHeight: 54
+        Symbol("folder") { width: 18; height: 18; color: primaryColor }
+        Column { grow: 1; minWidth: 0; gap: 2
+          Text(app.downloadDirLabel) { font: Font(size: 14, weight: .medium); lines: 2 }
+          Text(tr.settingsDownloadDirHint()) { font: Font(size: 12); color: variantColor }
+        }
+        InlineAction(tr.settingsDownloadChoose()) { on activate { await chooseDownloadDir() } }
+      }
+      if app.downloadDirCustom {
+        Column {
+          transition: if env.reduceMotion { Transition(fade: true) } else { Transition(fade: true, y: -4) }
+          SettingDivider()
+          Row {
+            ref: resetDirRef
+            minHeight: 42; padding: [6, 14]; align: .center; gap: 8
+            opacity: if resetDirRef.pressed { 0.72 } else { 1.0 }
+            role: .button; label: tr.settingsDownloadReset()
+            on press { app.haptic("tick"); animate(theme.motion(theme.effectsDefault, env.reduceMotion)) { resetDownloadDir() } }
+            Text(tr.settingsDownloadReset()) { grow: 1; font: Font(size: 13, weight: .medium); color: primaryColor }
+          }
+        }
+      }
     }
-    Text(tr.settingsAppearance()) { style: theme.pageSection; margin: [16, 0, 0, 0] }
-    Row { gap: 4; padding: 4; radius: 16; background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
-      SettingChoice(tr.settingsThemeSystem(), app.themeMode == "system") { on choose { app.setThemeMode("system") } }
-      SettingChoice(tr.settingsThemeLight(), app.themeMode == "light") { on choose { app.setThemeMode("light") } }
-      SettingChoice(tr.settingsThemeDark(), app.themeMode == "dark") { on choose { app.setThemeMode("dark") } }
+
+    SectionHeader(tr.settingsAppearance())
+    Column { radius: 16; background: cardBg
+      Column { padding: [10, 14]; gap: 6
+        ChoiceLabel(tr.settingsThemeMode())
+        components.SegmentedControl([
+          components.SegmentOption(id: "system", title: tr.settingsThemeSystem()),
+          components.SegmentOption(id: "light", title: tr.settingsThemeLight()),
+          components.SegmentOption(id: "dark", title: tr.settingsThemeDark()),
+        ], app.themeMode) {
+          on choose(id) { app.setThemeMode(id) }
+        }
+      }
+      SettingDivider()
+      Column { padding: [10, 14]; gap: 6
+        ChoiceLabel(tr.settingsAppLanguage())
+        components.SegmentedControl([
+          components.SegmentOption(id: "", title: tr.settingsLangSystem()),
+          components.SegmentOption(id: "zh-CN", title: tr.settingsLangZhCN()),
+          components.SegmentOption(id: "en", title: tr.settingsLangEn()),
+        ], app.appLanguage) {
+          on choose(id) { app.setAppLanguage(id) }
+        }
+      }
+      components.AppIconPicker(true)
     }
-    components.AppIconPicker()
-    Text(tr.settingsAppLanguage()) { style: theme.pageSection; margin: [16, 0, 0, 0] }
-    Row { gap: 4; padding: 4; radius: 16; background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
-      SettingChoice(tr.settingsLangSystem(), app.appLanguage == "") { on choose { app.setAppLanguage("") } }
-      SettingChoice(tr.settingsLangZhCN(), app.appLanguage == "zh-CN") { on choose { app.setAppLanguage("zh-CN") } }
-      SettingChoice(tr.settingsLangEn(), app.appLanguage == "en") { on choose { app.setAppLanguage("en") } }
-    }
-    Text(tr.settingsDiagnostics()) { style: theme.pageSection; margin: [16, 0, 0, 0] }
-    Column { radius: 16; background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
-      ToggleLine(tr.settingsDiagnosticsToggle(), showDiag) { on change(v) { showDiag = v } }
+
+    SectionHeader(tr.settingsAbout())
+    Column { radius: 16; background: cardBg
+      Row { padding: [12, 14]; gap: 8; align: .center
+        components.BrandWordmark(16.0)
+        Text("{tr.settingsLicense()} · AGPL-3.0") { grow: 1; textAlign: .end; font: Font(size: 12); color: variantColor }
+      }
+      SettingDivider()
+      CompactToggle(tr.settingsAutoUpdateToggle(), "", app.autoCheckUpdates) { on change(v) { app.setAutoCheckUpdates(v) } }
+      SettingDivider()
+      Row {
+        ref: updateRowRef
+        minHeight: 46; padding: [6, 14]; gap: 10; align: .center
+        opacity: if app.updateChecking { 0.65 } else if updateRowRef.pressed { 0.74 } else { 1.0 }
+        role: .button; label: tr.settingsCheckUpdate()
+        on press { app.haptic("tick"); await onUpdateRowPress() }
+        Text(tr.settingsCheckUpdate()) { grow: 1; font: Font(size: 14, weight: .medium) }
+        if app.updateChecking {
+          Text(tr.settingsCheckingUpdate()) { font: Font(size: 12); color: variantColor }
+        } else if let info = app.updateInfo, info.hasUpdate {
+          Row {
+            radius: 999; padding: [3, 9]
+            background: primaryColor
+            Text(tr.settingsUpdateAvailableBadge(version: stores.formatVersionTag(info.latestVersion))) {
+              font: Font(size: 12, weight: .semibold)
+              color: theme.hexColor(app.themeTokens.onPrimary, .label)
+            }
+          }
+          Symbol("chevron.right") { width: 14; height: 14; color: variantColor }
+        } else {
+          Text("{tr.settingsVersion()} {stores.formatVersionTag(app.appVersion)}") { font: Font(size: 12); color: variantColor }
+          Symbol("chevron.right") { width: 14; height: 14; color: variantColor }
+        }
+      }
+      SettingDivider()
+      CompactToggle(tr.settingsDiagnosticsToggle(), "", showDiag) {
+        on change(v) {
+          animate(theme.motion(theme.effectsDefault, env.reduceMotion)) { showDiag = v }
+        }
+      }
       if showDiag {
-        View { margin: [0, 16]; height: 1; background: theme.hexColor(app.themeTokens.outlineVariant, .separator).opacity(0.35) }
-        Column { padding: [12, 16, 16, 16]; gap: 10
+        Column {
+          padding: [0, 14, 12, 14]; gap: 6
+          transition: if env.reduceMotion { Transition(fade: true) } else { Transition(fade: true, y: -4) }
           if app.initialized || !app.initStatus.isEmpty() { InfoRow(tr.settingsEngine(), if app.initialized { tr.actionOk() } else { app.initStatus }) }
           InfoRow(tr.settingsWebView(), if app.isolatedWebSignIn { tr.actionYes() } else { tr.actionNo() })
           InfoRow(tr.sourcesInstalled(), "{app.plugins.count()}")
@@ -117,13 +302,6 @@ pub component AppSettingsBody {
           if !app.lastDeepLink.isEmpty() { InfoRow(tr.settingsLastLink(), app.lastDeepLink) }
         }
       }
-    }
-    Text(tr.settingsAbout()) { style: theme.pageSection; margin: [16, 0, 0, 0] }
-    Column { style: theme.card; background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
-      components.BrandWordmark(18.0)
-      View { height: 1; background: theme.hexColor(app.themeTokens.outlineVariant, .separator).opacity(0.35) }
-      InfoRow(tr.settingsVersion(), "v0.1.0")
-      InfoRow(tr.settingsLicense(), "AGPL-3.0")
     }
   } }
 }

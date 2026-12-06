@@ -7,23 +7,96 @@ import std/json
 pub screen Search {
   use app: stores.AppStore
   title: tr.tabSearch()
-  toolbar {
-    Button(tr.appSettingsTitle()) { style: theme.iconButton; icon: "gearshape"; on press { app.openSettings() } }
-  }
   SearchBody((pid, params) => await app.callPlugin(pid, "search", params))
 }
-component SearchTab(title: string, icon: string, selected: bool) {
+component SearchTab(title: string, icon: string, selected: bool, showFallbackBar: bool) {
   use app: stores.AppStore
   event choose
+  event measured(x: float, width: float)
   let tabRef = Ref()
   let ink = theme.hexColor(if selected { app.themeTokens.primary } else { app.themeTokens.onSurfaceVariant }, .label)
-  Column { ref: tabRef; height: 48; padding: [0, 8]; radius: 12; clip: true; role: .button; label: title; a11ySelected: selected; opacity: if tabRef.pressed { 0.72 } else { 1.0 }; on press { emit choose }; justify: .center
+  Column {
+    ref: tabRef; height: 48; padding: [0, 8]; radius: 12; clip: true
+    role: .button; label: title; a11ySelected: selected
+    opacity: if tabRef.pressed { 0.72 } else { 1.0 }
+    on press { app.haptic("tick"); emit choose }
+    on layout(frame) { if frame.width > 0.0 { emit measured(frame.x, frame.width) } }
+    justify: .center
     Row { gap: 4; align: .center
       if icon == "album" { mygo_core.MyGoIcon { name: icon; sizeDp: 16; width: 16; height: 16; color: if selected { app.themeTokens.primary } else { app.themeTokens.onSurfaceVariant }; label: "" } }
       else { Symbol(icon) { width: 16; height: 16; color: ink } }
-      Text(title) { font: Font(style: .subheadline, weight: .medium); color: ink }
+      Text(title) { font: Font(style: .subheadline, weight: if selected { .semibold } else { .medium }); color: ink }
     }
-    if selected { View { absolute: true; left: 0; right: 0; bottom: 0; height: 2.5; radius: 2; background: ink } }
+    if showFallbackBar && selected {
+      View { absolute: true; left: 4; right: 4; bottom: 0; height: 3; radius: 2; background: ink; a11yHidden: true }
+    }
+  }
+}
+
+struct SearchKindSpec { id: string; title: string; icon: string }
+
+component SearchTabBar(kind: string, side: float) {
+  use app: stores.AppStore
+  event selectKind(next: string)
+  let env = environment()
+  let tabs: [SearchKindSpec] = [
+    SearchKindSpec(id: "tracks", title: tr.searchKindTracks(), icon: "music.note.list"),
+    SearchKindSpec(id: "albums", title: tr.searchKindAlbums(), icon: "album"),
+    SearchKindSpec(id: "artists", title: tr.searchKindArtists(), icon: "person"),
+    SearchKindSpec(id: "playlists", title: tr.searchKindPlaylists(), icon: "list.bullet"),
+    SearchKindSpec(id: "shows", title: tr.searchKindShows(), icon: "mic"),
+  ]
+  state tabX: [string: float] = [:]
+  state tabW: [string: float] = [:]
+  state indX = 0.0
+  state indW = 0.0
+  fn moveTo(id: string, animated: bool) {
+    if let x = tabX[id], let w = tabW[id], w > 0.0 {
+      let targetX = x + 4.0
+      let targetW = max(12.0, w - 8.0)
+      if animated && indW > 0.0 {
+        animate(theme.motion(theme.tabSlide, env.reduceMotion)) { indX = targetX; indW = targetW }
+      } else {
+        indX = targetX; indW = targetW
+      }
+    }
+  }
+  task(kind) { moveTo(kind, true) }
+  View {
+    View { absolute: true; left: side; right: side; bottom: 0; height: 1; background: theme.hexColor(app.themeTokens.outlineVariant, .separator).opacity(0.35) }
+    Scroll {
+      horizontal: true
+      View {
+        Row {
+          padding: [0, side]; gap: 20
+          for tab in tabs key tab.id {
+            SearchTab(tab.title, tab.icon, kind == tab.id, indW <= 0.0) {
+              on measured(x, w) {
+                let prevX = tabX[tab.id] ?? -1.0
+                let prevW = tabW[tab.id] ?? -1.0
+                if abs(x - prevX) > 0.5 || abs(w - prevW) > 0.5 {
+                  tabX[tab.id] = x
+                  tabW[tab.id] = w
+                  if tab.id == kind { moveTo(kind, indW > 0.0) }
+                }
+              }
+              on choose {
+                moveTo(tab.id, true)
+                emit selectKind(tab.id)
+              }
+            }
+          }
+        }
+        if indW > 0.0 {
+          View {
+            absolute: true; left: 0; bottom: 0; height: 3; width: indW; radius: 2
+            background: theme.hexColor(app.themeTokens.primary, .accent)
+            transform: Transform(x: indX)
+            a11yHidden: true
+          }
+        }
+      }
+    }
   }
 }
 pub component SearchBody(request: async fn(string, string) -> mygo_core.CallResult) {
@@ -52,11 +125,14 @@ pub component SearchBody(request: async fn(string, string) -> mygo_core.CallResu
   state message = ""
   fn submit(q: string) { submitted = q.trim(); tick += 1 }
   task("{active?.id ?? ""}|{query}") {
-    suggestions = []
+    if !suggestions.isEmpty() { animate(theme.motion(theme.effectsFast, env.reduceMotion)) { suggestions = [] } }
     if let s = active, s.can("suggest") && !query.trim().isEmpty() {
       await sleep(300ms)
       let r = await app.callPlugin(s.id, "suggest", json.encode(["query": query.trim()]))
-      if r.ok { suggestions = try json.decode<[string]?>(r.data) ?? [] }
+      if r.ok {
+        let next = try json.decode<[string]?>(r.data) ?? []
+        animate(theme.motion(theme.effectsFast, env.reduceMotion)) { suggestions = next }
+      }
     }
   }
   async fn fetch(pid: string, q: string, k: string, n: int, t: int, gen: int) throws {
@@ -90,33 +166,37 @@ pub component SearchBody(request: async fn(string, string) -> mygo_core.CallResu
           border: if searchFocused { 1.5 } else { 0.0 }; borderColor: theme.hexColor(app.themeTokens.primary, .accent)
           Symbol("magnifyingglass") { color: theme.hexColor(app.themeTokens.onSurfaceVariant, .secondaryLabel) }
           TextField { ref: searchRef; bind text: query; bind focused: searchFocused; plain: true; grow: 1; returnKey: .search; placeholder: tr.searchPlaceholder(); on submit { searchRef.blur(); submit(query) } }
-          if !query.isEmpty() { components.IconControl("xmark", tr.searchClear()) { on activate { query = ""; suggestions = []; submit("") } } }
-        }
-      }
-      View {
-        View { absolute: true; left: side; right: side; bottom: 0; height: 1; background: theme.hexColor(app.themeTokens.outlineVariant, .separator).opacity(0.35) }
-        Scroll { horizontal: true; Row { padding: [0, side]; gap: 20
-          SearchTab(tr.searchKindTracks(), "music.note.list", kind == "tracks") { on choose { kind = "tracks" } }
-          SearchTab(tr.searchKindAlbums(), "album", kind == "albums") { on choose { kind = "albums" } }
-          SearchTab(tr.searchKindArtists(), "person", kind == "artists") { on choose { kind = "artists" } }
-          SearchTab(tr.searchKindPlaylists(), "list.bullet", kind == "playlists") { on choose { kind = "playlists" } }
-          SearchTab(tr.searchKindShows(), "mic", kind == "shows") { on choose { kind = "shows" } }
-        } }
-      }
-      Column { padding: [0, side]
-        if !suggestions.isEmpty() && query != submitted {
-          Text(tr.searchSuggestions()) { font: .footnote }
-          Scroll { horizontal: true; Row {
-            gap: 8
-            for (i, v) in suggestions.enumerated() key "{i}-{v}" {
-              components.Pill(v) {
+          if !query.isEmpty() {
+            View {
+              transition: if env.reduceMotion { Transition(fade: true) } else { Transition(fade: true, scale: 0.75) }
+              components.IconControl("xmark", tr.searchClear()) {
                 on activate {
-                  query = v
-                  submit(v)
+                  animate(theme.motion(theme.effectsFast, env.reduceMotion)) { query = ""; suggestions = []; submit("") }
                 }
               }
             }
-          } }
+          }
+        }
+      }
+      SearchTabBar(kind, side) { on selectKind(next) { kind = next } }
+      Column { padding: [0, side]
+        if !suggestions.isEmpty() && query != submitted {
+          Column {
+            gap: 4
+            transition: if env.reduceMotion { Transition(fade: true) } else { Transition(fade: true, y: -6) }
+            Text(tr.searchSuggestions()) { font: .footnote }
+            Scroll { horizontal: true; Row {
+              gap: 8
+              for (i, v) in suggestions.enumerated() key "{i}-{v}" {
+                components.Pill(v) {
+                  on activate {
+                    query = v
+                    submit(v)
+                  }
+                }
+              }
+            } }
+          }
         }
       }
       // A new source must also discard the List host’s recycled cells.

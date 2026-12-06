@@ -147,10 +147,11 @@ test "source switcher popover keeps selection, settings, subtitle account, and m
   }, provide: app)
   ui.tap("Local Source"); ui.expect("Switch Source"); ui.expect("v1.2.0 · Rei")
   ui.tap("Source Settings"); expect(settingsId == "local")
-  ui.expectNo("Manage Sources")
+  await sleep(180ms); await ui.idle(); ui.expectNo("Manage Sources")
   app.plugins = [models.PluginSnapshot(id: "local"), models.PluginSnapshot(id: "other")]
-  ui.tap("local"); ui.back(); ui.expectNo("Switch Source")
+  ui.tap("local"); ui.back(); await sleep(180ms); await ui.idle(); ui.expectNo("Switch Source")
   ui.tap("local"); ui.tap("other"); expect(app.activePlugin()?.id == "other")
+  await sleep(180ms); await ui.idle()
   ui.tap("other"); ui.tap("Manage Sources"); expect(manage)
 }
 
@@ -173,4 +174,19 @@ test "PluginSettings exposes account card and Open Library navigation" {
   ui.tap("Open Library")
   await ui.idle()
   expect(app.activeTabIndex == 2 && app.selectedPluginId == "netease" && app.utilityPages.isEmpty())
+}
+
+test "selected music source persists across relaunches and falls back when removed" {
+  let first = models.PluginSnapshot(id: "bilibili")
+  let second = models.PluginSnapshot(id: "netease")
+  let app = stores.AppStore()
+  app.plugins = [first, second]
+  await app.selectPlugin("netease")
+  expect(app.selectedPluginId == "netease" && app.activePlugin()?.id == "netease")
+  // Restored selection stays pinned to the previously selected source when still installed.
+  expect(stores.resolveSelectedPluginId("netease", [first, second]) == "netease")
+  // Empty selection or uninstalled source falls back cleanly to the first installed source (or "" when none).
+  expect(stores.resolveSelectedPluginId("", [first, second]) == "bilibili")
+  expect(stores.resolveSelectedPluginId("netease", [first]) == "bilibili")
+  expect(stores.resolveSelectedPluginId("netease", []) == "")
 }

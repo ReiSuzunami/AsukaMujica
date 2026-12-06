@@ -7,7 +7,6 @@ import android.os.Process
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
-import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
@@ -117,6 +116,7 @@ class MyGoMediaSessionService : MediaSessionService() {
 
     internal lateinit var exo: ExoPlayer
         private set
+    private lateinit var sessionHost: ServiceSessionPlayerHost
     private lateinit var queuePlayer: QueuePlayer
     private var session: MediaSession? = null
 
@@ -130,7 +130,29 @@ class MyGoMediaSessionService : MediaSessionService() {
     internal val publisher = PlaybackStatePublisher(this)
     internal val loader = PlaybackStreamLoader(this)
     internal val remotes = PlaybackRemoteController(this)
+    internal val crossfade = CrossfadeController(this)
+    internal val likeController = NotificationLikeController(this)
     private val queueCommands = PlaybackQueueCommands(this)
+
+    internal fun isPlayerInitialized(): Boolean = this::exo.isInitialized
+    internal fun mediaSession(): MediaSession? = session
+    internal fun mediaAudioAttributes(): AudioAttributes = mygoMediaAudioAttributes()
+
+    internal fun buildExoPlayer(handleAudioFocus: Boolean): ExoPlayer =
+        buildMyGoExoPlayer(this, handleAudioFocus) { it === exo }
+
+    internal fun detachFromActivePlayer(player: ExoPlayer) {
+        player.removeListener(loader.playerListener())
+    }
+
+    internal fun swapActivePlayer(next: ExoPlayer, takeAudioFocus: Boolean) {
+        exo = next
+        next.setAudioAttributes(mediaAudioAttributes(), takeAudioFocus)
+        next.addListener(loader.playerListener())
+        queuePlayer = QueuePlayer(next, sessionHost)
+        session?.setPlayer(queuePlayer)
+        likeController.applySessionButton()
+    }
 
     // ---- lifecycle -------------------------------------------------------------
 
@@ -148,30 +170,22 @@ class MyGoMediaSessionService : MediaSessionService() {
                 .build()
                 .apply { setSmallIcon(R.drawable.ic_mygo_media_notification) },
         )
-        exo = ExoPlayer.Builder(this)
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(C.USAGE_MEDIA)
-                    .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-                    .build(),
-                /* handleAudioFocus = */ true,
-            )
-            .setHandleAudioBecomingNoisy(true)
-            .setWakeMode(C.WAKE_MODE_NETWORK)
-            .build()
-        // The service repeats and shuffles; the single-item ExoPlayer never does.
-        exo.repeatMode = Player.REPEAT_MODE_OFF
-        exo.shuffleModeEnabled = false
+        exo = buildExoPlayer(handleAudioFocus = true)
         exo.addListener(loader.playerListener())
-        val host = ServiceSessionPlayerHost(this)
-        queuePlayer = QueuePlayer(exo, host)
-        val builder = MediaSession.Builder(this, queuePlayer).setCallback(SessionCallback(host))
+        PlayerController.hydrateAudioSettings(this)
+        crossfade.setFadeEnabled(PlayerController.fadeEnabled)
+        crossfade.setCrossfadeMs(PlayerController.crossfadeMs)
+        crossfade.setNormalizeEnabled(PlayerController.normalizeEnabled)
+        sessionHost = ServiceSessionPlayerHost(this)
+        queuePlayer = QueuePlayer(exo, sessionHost)
+        val builder = MediaSession.Builder(this, queuePlayer).setCallback(SessionCallback(sessionHost))
         launchIntent(this)?.let { builder.setSessionActivity(it) }
         session = builder.build()
         instance = this
         // Before the first publish (the MiniPlayer shows the last track) and
         // before any appendToQueue (which must extend it, not replace it).
         publisher.ensureHydrated()
+        likeController.applySessionButton()
         publisher.publish()
     }
 
@@ -222,6 +236,9 @@ class MyGoMediaSessionService : MediaSessionService() {
         instance = null
         publisher.persist(immediate = true)
         publisher.release()
+        crossfade.release()
+        likeController.release()
+        AudioEnergyTap.reset()
         loader.supersede() // an in-flight load must not retain a session after this
         remotes.stopRemotePolling()
         sessions.releaseResolveWakeLock()
@@ -305,10 +322,14 @@ class MyGoMediaSessionService : MediaSessionService() {
             // After the queue's end the session was released: resolve afresh.
             exo.playbackState == Player.STATE_ENDED && entry.isNotEmpty() -> loader.load(entry, 0L, LoadReason.USER)
             exo.playbackState == Player.STATE_IDLE && loader.current != null -> {
+                crossfade.armFadeIn()
                 exo.prepare()
                 exo.play()
             }
-            else -> exo.play()
+            else -> {
+                if (!exo.isPlaying || crossfade.hasPendingPause()) crossfade.fadeInOnPlay()
+                exo.play()
+            }
         }
     }
 
@@ -320,11 +341,16 @@ class MyGoMediaSessionService : MediaSessionService() {
             remotes.pause(r)
             return
         }
-        exo.pause()
-        publisher.persist(immediate = false)
+        crossfade.fadeOutAndPause {
+            if (!destroyed && !status.desiredPlaying) {
+                exo.pause()
+                publisher.persist(immediate = false)
+            }
+        }
     }
 
     internal fun seekTo(positionMs: Long) {
+        crossfade.onSeek()
         val r = remotes.liveRemote()
         if (r != null) {
             remotes.seekTo(r, positionMs)
@@ -348,8 +374,14 @@ class MyGoMediaSessionService : MediaSessionService() {
             remotes.setVolume(r, v)
             return
         }
-        exo.volume = v.toFloat()
+        crossfade.setUserVolume(v)
     }
+
+    internal fun setFadeEnabled(enabled: Boolean) = crossfade.setFadeEnabled(enabled)
+    internal fun setCrossfadeMs(ms: Long) = crossfade.setCrossfadeMs(ms)
+    internal fun setNormalizeEnabled(enabled: Boolean) = crossfade.setNormalizeEnabled(enabled)
+    internal fun syncLikedState(pluginId: String, trackId: String, liked: Boolean, known: Boolean) =
+        likeController.syncFromUi(pluginId, trackId, liked, known)
 
     internal fun skipNext(): Deferred<Unit> {
         val next = pq.next(auto = false) ?: return CompletableDeferred(Unit)
@@ -359,6 +391,7 @@ class MyGoMediaSessionService : MediaSessionService() {
 
     internal fun skipPrev(): Deferred<Unit> {
         if (remotes.remote == null && loader.current != null && exo.currentPosition > PREVIOUS_RESTARTS_AFTER_MS) {
+            crossfade.onSeek()
             exo.seekTo(0L)
             return CompletableDeferred(Unit)
         }
@@ -367,27 +400,27 @@ class MyGoMediaSessionService : MediaSessionService() {
             pq.resetErrors()
             return loader.load(prev, 0L, LoadReason.USER)
         }
-        if (remotes.remote == null) exo.seekTo(0L) else seekTo(0L)
+        if (remotes.remote == null) { crossfade.onSeek(); exo.seekTo(0L) } else seekTo(0L)
         return CompletableDeferred(Unit)
     }
 
     /** "off" | "all" | "one"; anything else is ignored. */
-    internal fun setRepeatMode(mode: String) {
-        val before = pq.repeatMode
-        if (!pq.setRepeat(mode) || pq.repeatMode == before) return
-        publisher.persist(immediate = true)
-        queuePlayer.repeatModeChanged()
-        remotes.syncRemoteQueue()
-        publisher.publish()
-    }
+    internal fun setRepeatMode(mode: String) = applyUnifiedPlayMode(pq.shuffle, mode)
 
     /** Shuffle on (a new order starting at the current entry) or off; the current track keeps playing. */
-    internal fun setShuffle(enabled: Boolean) {
-        if (pq.shuffle == enabled) return
-        pq.setShuffle(enabled)
+    internal fun setShuffle(enabled: Boolean) = applyUnifiedPlayMode(enabled, pq.repeatMode)
+
+    internal fun applyUnifiedPlayMode(shuffle: Boolean, repeatMode: String) {
+        val repeatChanged = pq.repeatMode != repeatMode && pq.setRepeat(repeatMode)
+        val shuffleChanged = pq.shuffle != shuffle
+        if (shuffleChanged) pq.setShuffle(shuffle)
+        if (!repeatChanged && !shuffleChanged) return
+        crossfade.onSeekOrQueueChanged()
         publisher.persist(immediate = true)
-        queuePlayer.shuffleModeChanged()
+        if (repeatChanged) queuePlayer.repeatModeChanged()
+        if (shuffleChanged) queuePlayer.shuffleModeChanged()
         remotes.syncRemoteQueue()
+        likeController.applySessionButton()
         publisher.publish()
     }
 
@@ -410,6 +443,10 @@ class MyGoMediaSessionService : MediaSessionService() {
         // block sends the compensating remotePause once loadGen advances; wait for it too.
         val paused = remotes.detach() ?: pendingRemoteLoad
         status.wantPlaying(false)
+        crossfade.cancelDecks()
+        crossfade.resetActiveNormalization()
+        crossfade.snapFull()
+        AudioEnergyTap.reset()
         loader.clearPlayerError()
         exo.stop()
         exo.clearMediaItems()
@@ -431,6 +468,7 @@ class MyGoMediaSessionService : MediaSessionService() {
      * waited for (the engine refuses to change a plugin whose session is held).
      */
     internal suspend fun stopPluginPlayback(pluginId: String, reason: String) {
+        crossfade.cancelAuxiliaryForPlugin(pluginId)
         val loadingIt = loader.loadJob?.isActive == true && pq.current()?.pluginId == pluginId
         if (loader.current?.track?.pluginId != pluginId && remotes.remote?.pluginId != pluginId && !loadingIt) {
             sessions.lastReleaseJob?.join()
@@ -440,15 +478,11 @@ class MyGoMediaSessionService : MediaSessionService() {
         val (paused, released) = stopAll()
         if (paused != null) withTimeoutOrNull(REMOTE_PAUSE_WAIT_MS) { paused.join() }
         released.join()
+        sessions.lastReleaseJob?.join()
     }
 
-    /**
-     * Stops playback when the downloaded track downloadId is playing or
-     * loading (its file is about to be deleted): ExoPlayer lets go of the
-     * file and the entry's SAF folder reference is released before this
-     * returns. Anything else playing is left alone.
-     */
     internal suspend fun stopIfPlayingOffline(downloadId: String) {
+        crossfade.cancelAuxiliaryForOffline(downloadId)
         fun isIt(t: QueueTrack?) =
             t != null && t.pluginId == TrackDownloader.OFFLINE_PLUGIN_ID && t.trackId == downloadId
         val loadingIt = loader.loadJob?.isActive == true && isIt(pq.current())

@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestOfficialCatalogParsingSearchPaginationAndFallback(t *testing.T) {
@@ -227,5 +228,159 @@ func TestZeroAPIFileOnlyMirrorsResolveAllRepoTypes(t *testing.T) {
 		if strings.Contains(u, "api.github.com") {
 			t.Fatalf("file-only mirror flow unexpectedly called api.github.com: %s", u)
 		}
+	}
+}
+
+func TestOfficialCatalogDiskPersistenceETagSWRAndForceRefresh(t *testing.T) {
+	var hits atomic.Int32
+	var seenIfNoneMatch atomic.Value
+	var version atomic.Int32
+	version.Store(1)
+
+	makeDoc := func(v int32) string {
+		return fmt.Sprintf(
+			`<html><body><article><div class="plugin-card-head">`+
+				`<img class="plugin-avatar" src="https://avatars.githubusercontent.com/u/1?v=4">`+
+				`<div class="plugin-title"><h2>demo-v%d</h2>`+
+				`<a class="plugin-repo" href="https://github.com/org/mygo-music-demo">org/mygo-music-demo</a></div>`+
+				`<span class="plugin-stars" aria-label="%d stars">%d</span></div>`+
+				`<p class="platform-note">Version %d</p></article></body></html>`,
+			v, 10*v, 10*v, v,
+		)
+	}
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		inm := r.Header.Get("If-None-Match")
+		seenIfNoneMatch.Store(inm)
+		v := version.Load()
+		etag := fmt.Sprintf(`"v%d"`, v)
+		if inm == etag {
+			w.Header().Set("ETag", etag)
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("ETag", etag)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(makeDoc(v)))
+	}))
+	t.Cleanup(srv.Close)
+
+	wasClient := installClient
+	wasAPI := githubAPI
+	wasCatalog := officialCatalogURL
+	installClient = &http.Client{
+		Transport:     srv.Client().Transport,
+		CheckRedirect: checkGitHubInstallRedirect,
+	}
+	githubAPI = "https://api.github.com"
+	officialCatalogURL = srv.URL + "/plugins/"
+	cacheDir := t.TempDir()
+	SetCatalogCacheDir(cacheDir)
+	clearOfficialCatalogCache()
+	t.Cleanup(func() {
+		installClient = wasClient
+		githubAPI = wasAPI
+		officialCatalogURL = wasCatalog
+		SetCatalogCacheDir("")
+		clearOfficialCatalogCache()
+	})
+
+	// 1. Cold fetch populates memory + disk cache with ETag "v1".
+	p1, err := Community("", 1)
+	if err != nil || len(p1.Listings) != 1 || p1.Listings[0].Name != "demo-v1" {
+		t.Fatalf("cold fetch: %+v err=%v", p1, err)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected 1 fetch, got %d", hits.Load())
+	}
+
+	// 2. Simulated cold restart (clear memory cache): served straight from disk (0 network).
+	clearOfficialCatalogCache()
+	p2, err := Community("", 1)
+	if err != nil || len(p2.Listings) != 1 || p2.Listings[0].Name != "demo-v1" {
+		t.Fatalf("disk hydrate: %+v err=%v", p2, err)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected disk hydrate without HTTP request, got %d hits", hits.Load())
+	}
+
+	// 3. Force refresh with unchanged ETag receives 304 Not Modified and keeps cached listings.
+	p3, err := CommunityRefresh("", 1)
+	if err != nil || len(p3.Listings) != 1 || p3.Listings[0].Name != "demo-v1" {
+		t.Fatalf("304 force refresh: %+v err=%v", p3, err)
+	}
+	if got, _ := seenIfNoneMatch.Load().(string); got != `"v1"` {
+		t.Fatalf("expected If-None-Match \"v1\", got %q", got)
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("expected 2 total hits after 304 refresh, got %d", hits.Load())
+	}
+
+	// 4. Stale-While-Revalidate: expire TTL, bump upstream to v2; Community returns v1 immediately
+	// while revalidating to v2 in the background.
+	version.Store(2)
+	officialCatalogMu.Lock()
+	officialCatalogFetched = officialCatalogFetched.Add(-2 * officialCatalogTTL)
+	officialCatalogMu.Unlock()
+
+	pStale, err := Community("", 1)
+	if err != nil || len(pStale.Listings) != 1 || pStale.Listings[0].Name != "demo-v1" {
+		t.Fatalf("SWR immediate stale response: %+v err=%v", pStale, err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		pFresh, err := Community("", 1)
+		if err == nil && len(pFresh.Listings) == 1 && pFresh.Listings[0].Name == "demo-v2" {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	pAfter, err := Community("", 1)
+	if err != nil || len(pAfter.Listings) != 1 || pAfter.Listings[0].Name != "demo-v2" {
+		t.Fatalf("expected SWR background refresh to populate demo-v2, got %+v err=%v", pAfter, err)
+	}
+
+	// 5. Force refresh picks up v3 synchronously.
+	version.Store(3)
+	pForce, err := CommunityRefresh("", 1)
+	if err != nil || len(pForce.Listings) != 1 || pForce.Listings[0].Name != "demo-v3" {
+		t.Fatalf("force refresh v3: %+v err=%v", pForce, err)
+	}
+
+	// 6. Concurrent cold callers coalesce to a single HTTP fetch.
+	clearOfficialCatalogCache()
+	SetCatalogCacheDir("")
+	hits.Store(0)
+	var wg sync.WaitGroup
+	errs := make(chan error, 5)
+	for i := 0; i < 5; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			pg, e := Community("", 1)
+			if e != nil {
+				errs <- e
+				return
+			}
+			if len(pg.Listings) != 1 || pg.Listings[0].Name != "demo-v3" {
+				errs <- fmt.Errorf("unexpected coalesced listing: %+v", pg.Listings)
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for e := range errs {
+		t.Fatalf("concurrent cold fetch error: %v", e)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected 5 concurrent cold fetches to coalesce to 1 HTTP hit, got %d", hits.Load())
+	}
+
+	// 7. Force refresh propagates network errors instead of masking them with stale cache.
+	srv.Close()
+	if _, err := CommunityRefresh("", 1); err == nil {
+		t.Fatalf("expected CommunityRefresh to return an error when server is down")
 	}
 }

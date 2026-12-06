@@ -41,9 +41,19 @@ type CommunityPage struct {
 // first, as the website does, CommunityPerPage at a time from page 1. GitHub's
 // search allows few requests without the listener's token.
 func Community(query string, page int) (*CommunityPage, error) {
+	return communityQuery(query, page, false)
+}
+
+// CommunityRefresh bypasses the catalog freshness window and synchronously
+// revalidates the official plugin catalog (using ETag when cached).
+func CommunityRefresh(query string, page int) (*CommunityPage, error) {
+	return communityQuery(query, page, true)
+}
+
+func communityQuery(query string, page int, forceRefresh bool) (*CommunityPage, error) {
 	mirror := GitHubMirror()
 	if githubAPI == "https://api.github.com" && officialCatalogURL != "" {
-		if res, err := communityFromOfficialCatalog(query, page, mirror); err == nil {
+		if res, err := communityFromOfficialCatalog(query, page, mirror, forceRefresh); err == nil {
 			return res, nil
 		}
 	}

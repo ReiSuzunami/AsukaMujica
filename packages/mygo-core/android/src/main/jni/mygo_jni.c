@@ -95,6 +95,7 @@ static struct {
     fn_v0_t close_all;
     fn_s1_t remove_plugin;
     fn_si_t community_search;
+    fn_si_t community_refresh;
     fn_s1_t check_update;
     fn_s1_t fetch_repo;
     fn_s1_t open_local;
@@ -130,6 +131,7 @@ SAME_TYPE(fn_v1_t, mygo_close_plugin);
 SAME_TYPE(fn_v0_t, mygo_close_all);
 SAME_TYPE(fn_s1_t, mygo_remove_plugin);
 SAME_TYPE(fn_si_t, mygo_community_search);
+SAME_TYPE(fn_si_t, mygo_community_refresh);
 SAME_TYPE(fn_s1_t, mygo_check_update);
 SAME_TYPE(fn_s1_t, mygo_fetch_repo);
 SAME_TYPE(fn_s1_t, mygo_open_local);
@@ -220,6 +222,7 @@ static int load_engine(void) {
     SYM(close_all, "mygo_close_all");
     SYM(remove_plugin, "mygo_remove_plugin");
     SYM(community_search, "mygo_community_search");
+    SYM(community_refresh, "mygo_community_refresh");
     SYM(check_update, "mygo_check_update");
     SYM(fetch_repo, "mygo_fetch_repo");
     SYM(open_local, "mygo_open_local");
@@ -579,6 +582,7 @@ S1(n_reload_plugin, reload_plugin)
 V1(n_close_plugin, close_plugin)
 S1(n_remove_plugin, remove_plugin)
 SI(n_community_search, community_search)
+SI(n_community_refresh, community_refresh)
 S1(n_check_update, check_update)
 S1(n_fetch_repo, fetch_repo)
 S1(n_open_local, open_local)
@@ -617,6 +621,7 @@ static const JNINativeMethod kMethods[] = {
     {"nativeCloseAll", "()V", (void *)n_close_all},
     {"nativeRemovePlugin", "(" B ")" B, (void *)n_remove_plugin},
     {"nativeCommunitySearch", "(" B "I)" B, (void *)n_community_search},
+    {"nativeCommunityRefresh", "(" B "I)" B, (void *)n_community_refresh},
     {"nativeCheckUpdate", "(" B ")" B, (void *)n_check_update},
     {"nativeFetchRepo", "(" B ")" B, (void *)n_fetch_repo},
     {"nativeOpenLocal", "(" B ")" B, (void *)n_open_local},

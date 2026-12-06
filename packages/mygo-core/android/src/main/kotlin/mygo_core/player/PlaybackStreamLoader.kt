@@ -22,25 +22,6 @@ import org.json.JSONObject
 
 private const val TAG = "MyGoPlayer"
 
-internal enum class LoadReason { USER, AUTO }
-
-/** The current track as handed to the player. Main thread; its fields are written only in this file. */
-internal class Loaded(
-    val track: QueueTrack,
-    val ctx: LoadContext,
-    var artworkPath: String,
-    var playedReported: Boolean,
-    val relayInstanceId: Long? = null,
-    /** It played at some point (a later player error is not a failed load). */
-    var started: Boolean = false,
-    /**
-     * A downloaded track's SAF folder whose grant reference
-     * ([TrackDownloader.resolvePlayableOffline]) this entry holds until
-     * playback moves off it ([PlaybackStreamLoader.releaseCurrentOfflineTree]); null once released.
-     */
-    var offlineTreeUri: String? = null,
-)
-
 /**
  * The current track's lifecycle: [load] (each load captures one immutable
  * [LoadContext] used for stream(), its relay, the cache key and the cover;
@@ -90,6 +71,8 @@ internal class PlaybackStreamLoader(private val svc: MyGoMediaSessionService) {
      * URL) resolves it afresh ([PlayQueue.afterReplayFailure]).
      */
     private var replaying = false
+    private var manualCrossfadePending = false
+    private val playerEvents = PlayerEvents()
 
     // ---- transitions other owners ask for ---------------------------------------------
 
@@ -123,11 +106,33 @@ internal class PlaybackStreamLoader(private val svc: MyGoMediaSessionService) {
     /** ctx's load hands loaded and its source to the player ([PlaybackStreamResolver]). */
     fun handOff(loaded: Loaded, source: MediaSource, startPositionMs: Long) {
         current = loaded
+        svc.crossfade.setActiveNormalization(loaded.gainDb, loaded.peak)
+        val useManualCrossfade = manualCrossfadePending
+        manualCrossfadePending = false
         exo.setMediaSource(source, startPositionMs.coerceAtLeast(0L))
+        if (desiredPlaying) {
+            if (useManualCrossfade && svc.crossfade.crossfadeMs > 0L) {
+                svc.crossfade.armFadeIn(minOf(svc.crossfade.crossfadeMs, FadeCurves.MANUAL_CROSSFADE_CAP_MS), crossfade = true)
+            } else svc.crossfade.armFadeIn()
+        } else svc.crossfade.snapFull()
         exo.playWhenReady = desiredPlaying
         exo.prepare()
         loading = false
         publish()
+    }
+
+    suspend fun resolveForStandby(track: QueueTrack): StandbyResolved? =
+        streams.resolveStandbyTrack(track, pq.quality, loadGen + 1L)
+
+    fun acceptCrossfadedTrack(loaded: Loaded, item: MediaItem, lateArtwork: Deferred<String?>?): Long {
+        loadJob?.cancel()
+        val gen = ++loadGen
+        val adopted = loaded.withLoadGen(gen)
+        current = adopted; loadReason = LoadReason.AUTO; loading = false; playerErrored = false; replaying = false; manualCrossfadePending = false
+        status.clearError(); status.resumeAt(0L)
+        if (adopted.artworkPath.isEmpty() && lateArtwork != null) applyLateArtwork(lateArtwork, adopted.ctx, item, adopted.track)
+        persist(immediate = true, positionMs = 0L); publish()
+        return gen
     }
 
     /** A cover that arrived late: update the metadata in place (no re-prepare). */
@@ -146,7 +151,7 @@ internal class PlaybackStreamLoader(private val svc: MyGoMediaSessionService) {
         }
     }
 
-    fun playerListener(): Player.Listener = PlayerEvents()
+    fun playerListener(): Player.Listener = playerEvents
 
     // ---- loading a track ---------------------------------------------------------------
 
@@ -167,8 +172,14 @@ internal class PlaybackStreamLoader(private val svc: MyGoMediaSessionService) {
         status.clearError()
         playerErrored = false
         replaying = false
-        releaseCurrentRelay()
-        releaseCurrentOfflineTree()
+        val retiredOld = !remoteMode && reason == LoadReason.USER &&
+            svc.crossfade.retireActiveForManualSkip(current, track.pluginId)
+        manualCrossfadePending = retiredOld
+        if (!retiredOld) {
+            svc.crossfade.cancelDecks()
+            releaseCurrentRelay()
+            releaseCurrentOfflineTree()
+        }
         current = null
         svc.remotes.stopRemotePolling()
         svc.remotes.leaveForLoad(remoteMode, track.pluginId)
@@ -345,17 +356,12 @@ internal class PlaybackStreamLoader(private val svc: MyGoMediaSessionService) {
     }
 
     private fun reportPlayed(loaded: Loaded) {
-        // A downloaded track has no plugin to tell.
-        if (loaded.track.pluginId == TrackDownloader.OFFLINE_PLUGIN_ID) return
-        if (loaded.playedReported) return
+        if (loaded.track.pluginId == TrackDownloader.OFFLINE_PLUGIN_ID || loaded.playedReported) return
         loaded.playedReported = true
         val t = loaded.track
         PlayerController.background.launch {
-            try {
-                BridgeCoordinator.callBlocking(t.pluginId, "played", JSONObject().put("id", t.trackId).toString())
-            } catch (e: Exception) {
-                Log.d(TAG, "played() not recorded: ${BridgeCoordinator.describeSanitized(e)}")
-            }
+            runCatching { BridgeCoordinator.callBlocking(t.pluginId, "played", JSONObject().put("id", t.trackId).toString()) }
+                .onFailure { Log.d(TAG, "played() not recorded: ${BridgeCoordinator.describeSanitized(it)}") }
         }
     }
 
@@ -372,6 +378,7 @@ internal class PlaybackStreamLoader(private val svc: MyGoMediaSessionService) {
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             if (isPlaying) {
+                svc.crossfade.onActivePlayingStarted()
                 replaying = false
                 current?.let {
                     it.started = true
@@ -379,7 +386,26 @@ internal class PlaybackStreamLoader(private val svc: MyGoMediaSessionService) {
                     reportPlayed(it)
                 }
             } else {
+                AudioEnergyTap.reset()
                 persist(immediate = false)
+            }
+            publish()
+        }
+
+        override fun onAudioSessionIdChanged(audioSessionId: Int) {
+            svc.crossfade.applyActiveGain()
+        }
+
+        override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+            if (playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS) {
+                svc.crossfade.cancelDecks()
+            }
+            publish()
+        }
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (PlaybackStatus.clearsDesiredPlaying(playWhenReady, reason)) {
+                status.wantPlaying(false); svc.crossfade.cancelDecks()
             }
             publish()
         }

@@ -65,9 +65,9 @@ component DownloadRow(item: mygo_core.DownloadItem, index: int, count: int) {
   let durationLabel = if completed && item.durationMs > 0 { models.formatDuration(item.durationMs) } else { "" }
   let metaLine = [item.artist, downloadQualityLabel(item.quality), sizeLabel, durationLabel].filter(s => !s.isEmpty()).joined(separator: " · ")
   let pct = if item.totalBytes > 0 { max(0.0, min(1.0, float(item.bytesRead) / float(max(item.totalBytes, 1)))) } else { 0.0 }
-  fn completedActions() -> [Action] = [
-    .button(title: tr.downloadsDeleteFile(), icon: "trash", role: .destructive, run: () => { emit deleteFile }),
-    .button(title: tr.downloadsRemoveRecord(), icon: "xmark", run: () => { emit removeRecord }),
+  let completedItems: [components.MenuItem] = [
+    components.MenuItem(id: "removeRecord", title: tr.downloadsRemoveRecord(), icon: "xmark"),
+    components.MenuItem(id: "deleteFile", title: tr.downloadsDeleteFile(), icon: "trash", destructive: true),
   ]
   Column {
     padding: [12, 16]; gap: 8; radius: theme.segmentedCorners(index, count); clip: true; background: surface
@@ -103,7 +103,12 @@ component DownloadRow(item: mygo_core.DownloadItem, index: int, count: int) {
           on activate { emit cancel }
         }
       } else if completed {
-        Button("") { margin: [0, -8, 0, 0]; style: theme.iconButton; variant: .plain; label: tr.sourceMore(); icon: "ellipsis"; menu: completedActions() }
+        components.MoreMenuButton(completedItems) {
+          marginEnd: -8.0
+          on select(id) {
+            if id == "deleteFile" { emit deleteFile } else if id == "removeRecord" { emit removeRecord }
+          }
+        }
       } else if failed {
         Row {
           gap: 4; align: .center
@@ -221,14 +226,20 @@ pub component DownloadsBody {
           gap: 8; wrap: true
           Button(tr.settingsDownloadChoose()) { icon: "folder"; variant: .tinted; minHeight: 44; on press { await chooseDir() } }
           if app.downloadDirCustom {
-            Button(tr.settingsDownloadReset()) { icon: "arrow.clockwise"; variant: .plain; minHeight: 44; on press { resetDir() } }
+            View {
+              transition: if env.reduceMotion { Transition(fade: true) } else { Transition(fade: true, scale: 0.90) }
+              Button(tr.settingsDownloadReset()) {
+                icon: "arrow.clockwise"; variant: .plain; minHeight: 44
+                on press { animate(theme.motion(theme.effectsDefault, env.reduceMotion)) { resetDir() } }
+              }
+            }
           }
         }
       }
       if hasFinished {
         Row {
-          justify: .end
-          Button(tr.downloadsClearFinished()) { icon: "trash"; variant: .plain; minHeight: 44; on press { app.clearFinishedDownloads() } }
+          justify: .end; transition: Transition(fade: true)
+          Button(tr.downloadsClearFinished()) { icon: "trash"; variant: .plain; minHeight: 44; on press { animate(theme.motion(theme.effectsDefault, env.reduceMotion)) { app.clearFinishedDownloads() } } }
         }
       }
       if app.downloads.isEmpty() {

@@ -7,13 +7,6 @@ import std/i18n
 import std/json
 import ../models
 
-/// Normalizes persisted appearance mode strings into "system", "light", or "dark".
-pub fn normalizeThemeMode(raw: string) -> string = match raw {
-  "light" => "light"
-  "dark" => "dark"
-  _ => "system"
-}
-
 /// Application-wide store owning Go bridge lifecycle, installed sources,
 /// sign-in sessions, marketplace staging/installs, settings, and artwork cache.
 pub store AppStore {
@@ -23,16 +16,12 @@ pub store AppStore {
   pub state pushedTabDepth: [int] = [0, 0, 0]
   pub fn pushTabScreen(tab: int) {
     if tab >= 0 && tab < pushedTabDepth.count() {
-      var next = pushedTabDepth
-      next[tab] = next[tab] + 1
-      pushedTabDepth = next
+      animate(theme.effectsDefault) { var next = pushedTabDepth; next[tab] = next[tab] + 1; pushedTabDepth = next }
     }
   }
   pub fn popTabScreen(tab: int) {
     if tab >= 0 && tab < pushedTabDepth.count() {
-      var next = pushedTabDepth
-      next[tab] = max(0, next[tab] - 1)
-      pushedTabDepth = next
+      animate(theme.effectsDefault) { var next = pushedTabDepth; next[tab] = max(0, next[tab] - 1); pushedTabDepth = next }
     }
   }
   pub fn isAtTabRoot(tab: int) -> bool = (pushedTabDepth.get(tab) ?? 0) == 0
@@ -40,14 +29,9 @@ pub store AppStore {
   pub state utilityPages: [string] = []
   pub state utilityPushing = false
   fn openUtility(page: string) {
-    animate(theme.effectsDefault) {
-      if let i = utilityPages.index(p => p == page) {
-        utilityPushing = false
-        utilityPages = utilityPages.prefix(i + 1)
-      } else {
-        utilityPushing = !utilityPages.isEmpty()
-        utilityPages.push(page)
-      }
+    animate(theme.pagePush) {
+      if let i = utilityPages.index(p => p == page) { utilityPushing = false; utilityPages = utilityPages.prefix(i + 1) }
+      else { utilityPushing = !utilityPages.isEmpty(); utilityPages.push(page) }
     }
   }
   pub fn openSettings() { openUtility("settings") }
@@ -55,8 +39,8 @@ pub store AppStore {
   pub fn openDownloads() { openUtility("downloads") }
   pub fn openPluginSettings(id: string) { if !id.isEmpty() { openUtility("plugin:{id}") } }
   pub fn requestPluginSettings(pluginId: string) { openPluginSettings(pluginId) }
-  pub fn popUtility() { if !utilityPages.isEmpty() { animate(theme.effectsDefault) { utilityPushing = false; let _ = utilityPages.pop() } } }
-  pub fn closeUtility() { if !utilityPages.isEmpty() { animate(theme.effectsDefault) { utilityPushing = false; utilityPages = [] } } }
+  pub fn popUtility() { if !utilityPages.isEmpty() { animate(theme.pagePop) { utilityPushing = false; let _ = utilityPages.pop() } } }
+  pub fn closeUtility() { if !utilityPages.isEmpty() { animate(theme.pagePop) { utilityPushing = false; utilityPages = [] } } }
   pub fn refreshThemeTokens(dark: bool) { themeDark = dark; themeTokens = theme.systemTokens(dark) }
   pub fn haptic(kind: string) { bridgeHaptic(kind) }
 
@@ -67,7 +51,12 @@ pub store AppStore {
   pub state initError = ""
   pub state isolatedWebSignIn = true
   pub state plugins: [models.PluginSnapshot] = []
-  pub state selectedPluginId = ""
+  let savedSelectedPluginId = storage.Value("selectedPluginId", "")
+  pub state selectedPluginId = savedSelectedPluginId.value
+  fn setSelectedPluginId(id: string) {
+    selectedPluginId = id
+    if savedSelectedPluginId.value != id { savedSelectedPluginId.value = id; storage.flush() }
+  }
   pub state accounts: [string: models.Account] = [:]
   pub state signInSessions: [string: mygo_core.SignInSessionState] = [:]
   pub state signInSheetPluginId = ""
@@ -83,11 +72,33 @@ pub store AppStore {
   let savedThemeMode = storage.Value("themeMode", "system")
   let savedQuality = storage.Value("preferredQuality", "high")
   let savedLyricsStyle = storage.Value("lyricsStyle", "spotify")
+  let savedFadeEnabled = storage.Value("fadeEnabled", true)
+  let savedCrossfadeMs = storage.Value("crossfadeMs", 0)
+  let savedNormalizeEnabled = storage.Value("normalizeEnabled", false)
+  let savedSeekbarStyle = storage.Value("seekbarStyle", "wavy")
+  let savedInterludeComments = storage.Value("interludeHotComments", true)
+  let savedAutoUpdate = storage.Value("autoCheckUpdates", true)
+  let savedSkippedUpdate = storage.Value("skippedUpdateVersion", "")
   pub state lastDeepLink = ""
   pub state appLanguage = savedLanguage.value
   pub state themeMode = normalizeThemeMode(savedThemeMode.value)
   pub state preferredQuality = savedQuality.value
   pub state lyricsStyle = savedLyricsStyle.value
+  pub state fadeEnabled = savedFadeEnabled.value
+  pub state crossfadeMs = normalizeCrossfadeMs(savedCrossfadeMs.value)
+  pub state normalizeEnabled = savedNormalizeEnabled.value
+  pub state seekbarStyle = normalizeSeekbarStyle(savedSeekbarStyle.value)
+  pub state interludeHotComments = savedInterludeComments.value
+  pub state autoCheckUpdates = savedAutoUpdate.value
+  pub state skippedUpdateVersion = savedSkippedUpdate.value
+  pub state appVersion = "0.1.1"
+  pub state updateChecking = false
+  pub state updateInfo: mygo_core.AppUpdateInfo? = none
+  pub state updateSheetOpen = false
+  state autoUpdateChecked = false
+  pub state communityListings: [models.CommunityListing] = []
+  pub state communityMore = false
+  state communityWarmed = false
   pub state downloadDirLabel = "Music/AsukaMujica"
   pub state downloadDirCustom = false
   pub state downloads: [mygo_core.DownloadItem] = []
@@ -121,6 +132,7 @@ pub store AppStore {
         return
       }
       initialized = true; initError = ""; initStatus = "OK"
+      appVersion = bridgeAppVersion()
       isolatedWebSignIn = try host.supportsIsolatedWebSignIn()
       refreshDownloadDir()
       await refreshPlugins()
@@ -142,19 +154,12 @@ pub store AppStore {
   /// Opens the Android folder picker (SAF) to choose a custom download directory.
   pub async fn pickDownloadDir() -> mygo_core.CallResult {
     let r = await bridgePickDownloadDir()
-    if r.ok {
-      if !r.data.isEmpty() { downloadDirLabel = r.data }
-      downloadDirCustom = true
-    }
+    if r.ok { if !r.data.isEmpty() { downloadDirLabel = r.data }; downloadDirCustom = true }
     return r
   }
 
   /// Resets the download location back to the default Music/AsukaMujica directory.
-  pub fn resetDownloadDir() -> string {
-    downloadDirLabel = bridgeResetDownloadDir()
-    downloadDirCustom = false
-    return downloadDirLabel
-  }
+  pub fn resetDownloadDir() -> string { downloadDirLabel = bridgeResetDownloadDir(); downloadDirCustom = false; return downloadDirLabel }
 
   /// Enqueues a track download via the plugin's stream() method in preferred quality.
   pub async fn downloadTrack(track: mygo_core.QueueTrack, quality: string = "") -> mygo_core.CallResult {
@@ -220,7 +225,7 @@ pub store AppStore {
 
   fn upsertPlugin(snap: models.PluginSnapshot) {
     if let idx = plugins.index(p => p.id == snap.id) { plugins[idx] = snap } else { plugins.push(snap) }
-    if selectedPluginId.isEmpty() { selectedPluginId = snap.id }
+    if selectedPluginId.isEmpty() { setSelectedPluginId(snap.id) }
   }
 
   /// Discovers all installed plugins from disk without starting their JS VMs.
@@ -231,16 +236,15 @@ pub store AppStore {
       if !res.ok { initError = formatError(res.code, res.message); return }
       let decoded: [models.PluginSnapshot] = try json.decode(res.data)
       plugins = decoded
-      if plugins.isEmpty() { selectedPluginId = "" }
-      else if plugins.find(p => p.id == selectedPluginId).isNone() { selectedPluginId = plugins[0].id }
+      setSelectedPluginId(resolveSelectedPluginId(selectedPluginId, plugins))
       contentGeneration += 1
     } catch e { initError = e.message }
   }
 
-  /// Switches the active music source and refreshes its account state.
+  /// Switches the active music source, persists it across launches, and refreshes its account state.
   pub async fn selectPlugin(pluginId: string) {
     if selectedPluginId == pluginId { return }
-    selectedPluginId = pluginId; contentGeneration += 1
+    setSelectedPluginId(pluginId); contentGeneration += 1
     await refreshAccount(pluginId)
   }
 
@@ -326,31 +330,70 @@ pub store AppStore {
 
   pub fn setPreferredQuality(quality: string) { preferredQuality = quality; savedQuality.value = quality }
   pub fn setLyricsStyle(style: string) { let next = if style == "apple" { "apple" } else { "spotify" }; lyricsStyle = next; savedLyricsStyle.value = next }
+  pub fn setFadeEnabled(enabled: bool) { fadeEnabled = enabled; savedFadeEnabled.value = enabled }
+  pub fn setCrossfadeMs(ms: int) { let next = normalizeCrossfadeMs(ms); crossfadeMs = next; savedCrossfadeMs.value = next }
+  pub fn setNormalizeEnabled(enabled: bool) { normalizeEnabled = enabled; savedNormalizeEnabled.value = enabled }
+  pub fn setSeekbarStyle(style: string) { let next = normalizeSeekbarStyle(style); seekbarStyle = next; savedSeekbarStyle.value = next }
+  pub fn setInterludeHotComments(enabled: bool) { interludeHotComments = enabled; savedInterludeComments.value = enabled }
+  pub fn setAutoCheckUpdates(enabled: bool) { autoCheckUpdates = enabled; savedAutoUpdate.value = enabled }
+  pub fn skipUpdateVersion(version: string) { skippedUpdateVersion = version; savedSkippedUpdate.value = version; updateSheetOpen = false }
+  pub fn openExternalUrl(url: string) -> bool = bridgeOpenExternalUrl(url)
+
+  /// Checks GitHub Releases for app updates. When `force` is false, native ETag/24h cache avoids redundant traffic.
+  pub async fn checkAppUpdate(force: bool) -> mygo_core.CallResult {
+    if updateChecking { return failResult("busy", "") }
+    updateChecking = true
+    let res = await bridgeCheckAppUpdate(force)
+    updateChecking = false
+    if !res.ok { return res }
+    if let info = try? json.decode<mygo_core.AppUpdateInfo>(res.data) {
+      updateInfo = info
+      if info.hasUpdate && (force || info.latestVersion != skippedUpdateVersion) {
+        updateSheetOpen = true
+      }
+    }
+    return res
+  }
+
+  /// Runs one low-priority automatic update check per launch when enabled by the user.
+  pub async fn autoCheckUpdateIfDue() {
+    if !autoCheckUpdates || autoUpdateChecked { return }
+    autoUpdateChecked = true
+    let _ = await checkAppUpdate(false)
+  }
+
+  fn cacheCommunityHome(query: string, page: int, r: mygo_core.CallResult) {
+    if r.ok && query.trim().isEmpty() && page == 1 {
+      let p = models.parseCommunityPage(r.data)
+      if !p.listings.isEmpty() { communityListings = p.listings; communityMore = p.more }
+    }
+  }
+
+  /// Non-blocking single-shot catalog warm-up using Go's persistent SWR disk cache.
+  pub async fn warmCommunityCatalog() {
+    if communityWarmed || !initialized { return }
+    communityWarmed = true
+    cacheCommunityHome("", 1, await bridgeSearchCommunity("", 1))
+  }
 
   /// Applies the persisted light/dark/system color scheme override to the host platform.
   pub fn applyThemeMode() {
-    let scheme: ColorScheme = match themeMode {
-      "light" => .light
-      "dark" => .dark
-      _ => .system
-    }
-    appearance.setColorScheme(scheme)
+    appearance.setColorScheme(match themeMode { "light" => .light, "dark" => .dark, _ => .system })
   }
 
-  /// Updates the app color scheme live and persists it across launches.
+  /// Updates the app color scheme live with a smooth window crossfade and persists it across launches.
   pub fn setThemeMode(mode: string) {
     let next = normalizeThemeMode(mode)
-    themeMode = next
-    savedThemeMode.value = next
-    applyThemeMode()
+    let noopVisual = (next == "light" && !themeDark) || (next == "dark" && themeDark)
+    if next != themeMode && !noopVisual { bridgePrepareThemeTransition() }
+    themeMode = next; savedThemeMode.value = next; applyThemeMode()
   }
 
   /// Updates app UI locale and Go plugin engine language live, persisting the choice.
   pub fn setAppLanguage(tag: string) {
     appLanguage = tag; savedLanguage.value = tag
     do { locale.set(tag) } catch _ {}
-    bridgeSetLanguage(effectiveBridgeLanguage())
-    contentGeneration += 1
+    bridgeSetLanguage(effectiveBridgeLanguage()); contentGeneration += 1
   }
 
   pub async fn resolveArtwork(pluginId: string, url: string, sizePx: int = 300) -> string =
@@ -363,48 +406,41 @@ pub store AppStore {
     if models.isAuthCompleteLink(url) { return mygo_core.CallResult(ok: true, code: "", message: "", data: "") }
     lastDeepLink = url
     let repo = models.repoFromLink(url)
-    if !repo.isEmpty() { return await fetchRepo(repo) }
-    return mygo_core.CallResult(ok: true, code: "", message: "", data: "")
+    return if !repo.isEmpty() { await fetchRepo(repo) } else { mygo_core.CallResult(ok: true, code: "", message: "", data: "") }
   }
 
-  pub async fn searchCommunity(query: string, page: int = 1) -> mygo_core.CallResult = await bridgeSearchCommunity(query, page)
+  pub async fn searchCommunity(query: string, page: int = 1) -> mygo_core.CallResult {
+    let r = await bridgeSearchCommunity(query, page); cacheCommunityHome(query, page, r); return r
+  }
 
-  async fn stagePending(ignoreCancelled: bool, run: async fn(mygo_core.MyGoMarket) -> mygo_core.CallResult) -> mygo_core.CallResult {
+  pub async fn refreshCommunity(query: string, page: int = 1) -> mygo_core.CallResult {
+    let r = await bridgeRefreshCommunity(query, page); cacheCommunityHome(query, page, r); return r
+  }
+
+  async fn stagePending(ignoreCancelled: bool, run: async fn() -> mygo_core.CallResult) -> mygo_core.CallResult {
     if pendingInstall.isSome() { discardPending() }
     pendingBusy = true; pendingError = ""; pendingErrorCode = ""
-    do {
-      let market = try mygo_core.MyGoMarket()
-      let res = await run(market)
-      pendingBusy = false
-      if !res.ok {
-        if !ignoreCancelled || res.code != "cancelled" {
-          pendingErrorCode = res.code; pendingError = formatError(res.code, res.message)
-        }
-        return res
-      }
-      let snap: models.PendingSnapshot = try json.decode(res.data)
-      pendingInstall = snap
+    let res = await run()
+    pendingBusy = false
+    if !res.ok {
+      if !ignoreCancelled || res.code != "cancelled" { pendingErrorCode = res.code; pendingError = formatError(res.code, res.message) }
       return res
-    } catch e {
-      pendingBusy = false; pendingErrorCode = "internalError"; pendingError = e.message
-      return failResult("internalError", e.message)
     }
+    if let snap = try? json.decode<models.PendingSnapshot>(res.data) { pendingInstall = snap; return res }
+    pendingErrorCode = "internalError"; pendingError = formatError("internalError", "")
+    return failResult("internalError", "")
   }
 
   /// Fetches and stages a GitHub repository for explicit user confirmation.
   pub async fn fetchRepo(rawRepo: string) -> mygo_core.CallResult {
     let repo = models.normalizeRepoInput(rawRepo)
     if repo.isEmpty() { return failResult("noRepo", "") }
-    return await stagePending(false, async (market) => {
-      do { return try await market.fetchRepo(repo) } catch e { return failResult("internalError", e.message) }
-    })
+    return await stagePending(false, async () => await bridgeFetchRepo(repo))
   }
 
   /// Launches Android SAF picker to select and stage a local plugin .zip archive.
   pub async fn pickLocalPlugin() -> mygo_core.CallResult =
-    await stagePending(true, async (market) => {
-      do { return try await market.pickLocalPlugin() } catch e { return failResult("internalError", e.message) }
-    })
+    await stagePending(true, async () => await bridgePickLocalPlugin())
 
   /// Confirms installation of the staged pending plugin.
   /// dataMode: 0 = default (fail on conflict), 1 = cleanReset (explicit wipe), 2 = keepLocal.
@@ -412,27 +448,21 @@ pub store AppStore {
     let staged = pendingInstall
     if staged.isNone() { return failResult("notFound", "") }
     pendingBusy = true; pendingError = ""; pendingErrorCode = ""
-    do {
-      let market = try mygo_core.MyGoMarket()
-      let res = try await market.confirmInstall(staged!.pendingId, dataMode)
-      pendingBusy = false
-      if !res.ok {
-        pendingErrorCode = res.code; pendingError = formatError(res.code, res.message)
-        if res.code == "notFound" { pendingInstall = none }
-        else if dataMode == 1 && res.code != "busy" { pendingInstall = none; await refreshPlugins() }
-        return res
-      }
-      pendingInstall = none
-      if let snap = try? json.decode<models.PluginSnapshot>(res.data) {
-        upsertPlugin(snap); selectedPluginId = snap.id; updateChecks.remove(snap.id)
-      }
-      await refreshPlugins()
-      if let active = activePlugin() { await refreshAccount(active.id) }
+    let res = await bridgeConfirmInstall(staged!.pendingId, dataMode)
+    pendingBusy = false
+    if !res.ok {
+      pendingErrorCode = res.code; pendingError = formatError(res.code, res.message)
+      if res.code == "notFound" { pendingInstall = none }
+      else if dataMode == 1 && res.code != "busy" { pendingInstall = none; await refreshPlugins() }
       return res
-    } catch e {
-      pendingBusy = false; pendingErrorCode = "internalError"; pendingError = e.message
-      return failResult("internalError", e.message)
     }
+    pendingInstall = none
+    if let snap = try? json.decode<models.PluginSnapshot>(res.data) {
+      upsertPlugin(snap); setSelectedPluginId(snap.id); updateChecks.remove(snap.id)
+    }
+    await refreshPlugins()
+    if let active = activePlugin() { await refreshAccount(active.id) }
+    return res
   }
 
   /// Discards the currently staged pending plugin without installing.
@@ -445,17 +475,13 @@ pub store AppStore {
   /// Checks upstream GitHub releases/commits for pluginId via zero-quota 302 path.
   pub async fn checkUpdate(pluginId: string) -> mygo_core.CallResult {
     let res = await bridgeCheckUpdate(pluginId)
-    if res.ok {
-      if let info = try? json.decode<models.UpdateCheckResult>(res.data) { updateChecks[pluginId] = info }
-    }
+    if res.ok, let info = try? json.decode<models.UpdateCheckResult>(res.data) { updateChecks[pluginId] = info }
     return res
   }
 
   /// Reloads pluginId from disk (retiring its old VM).
   pub async fn reloadPlugin(pluginId: string) -> mygo_core.CallResult {
-    let res = await bridgeReloadPlugin(pluginId)
-    if res.ok { await refreshPlugins() }
-    return res
+    let res = await bridgeReloadPlugin(pluginId); if res.ok { await refreshPlugins() }; return res
   }
 
   /// Uninstalls pluginId's code folders while preserving origin-locked data.

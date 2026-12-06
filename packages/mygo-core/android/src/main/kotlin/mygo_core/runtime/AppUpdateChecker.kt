@@ -1,0 +1,345 @@
+package mygo_core.runtime
+
+import android.content.Context
+import android.content.Intent
+import android.content.SharedPreferences
+import android.os.Build
+import android.util.Log
+import androidx.core.content.edit
+import androidx.core.net.toUri
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import mygo_core.CallResult
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Checks GitHub Releases for newer versions of Asuka Mujica using an ETag-cached
+ * API request with a zero-quota 302 `/releases/latest` fallback, picks the best
+ * ABI-matched APK asset, and strictly allowlists external links before opening.
+ */
+object AppUpdateChecker {
+    private const val TAG = "MyGoAppUpdate"
+    private const val PREFS = "mygo_core.app_update"
+    private const val KEY_ETAG = "etag"
+    private const val KEY_JSON = "cached_json"
+    private const val KEY_CHECKED_AT = "checked_at_ms"
+    private const val FRESH_CACHE_MS = 24L * 60L * 60L * 1000L
+    private const val MAX_NOTES_CHARS = 4_000
+    private const val MAX_RESPONSE_BYTES = 512L * 1024L
+
+    const val REPO = "ReiSuzunami/AsukaMujica"
+    const val RELEASES_URL = "https://github.com/$REPO/releases"
+    const val API_LATEST_URL = "https://api.github.com/repos/$REPO/releases/latest"
+    const val WEB_LATEST_URL = "https://github.com/$REPO/releases/latest"
+
+    private val noRedirectClient: OkHttpClient by lazy {
+        HeadersStay.marketplaceArtworkClient.newBuilder()
+            .apply { interceptors().clear() }
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .build()
+    }
+
+    /** Installed app versionName from PackageManager ("0.1.0" fallback on JVM tests). */
+    fun installedVersion(context: Context): String = try {
+        val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.packageManager.getPackageInfo(
+                context.packageName,
+                android.content.pm.PackageManager.PackageInfoFlags.of(0L),
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo(context.packageName, 0)
+        }
+        info.versionName?.trim().orEmpty().ifEmpty { "0.1.0" }
+    } catch (_: Throwable) {
+        "0.1.0"
+    }
+
+    /** Opens an allowlisted release / APK HTTPS URL in the user's browser. */
+    fun openExternalUrl(context: Context, rawUrl: String): Boolean {
+        val canonical = canonicalAllowedUpdateUrl(rawUrl)
+        if (canonical == null) {
+            Log.w(TAG, "refused non-allowlisted update URL")
+            return false
+        }
+        return runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, canonical.toUri()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+            true
+        }.getOrElse {
+            Log.w(TAG, "openExternalUrl failed: ${it.javaClass.simpleName}")
+            false
+        }
+    }
+
+    suspend fun checkForUpdate(
+        context: Context,
+        force: Boolean,
+        currentVersion: String = installedVersion(context),
+        supportedAbis: Array<String> = Build.SUPPORTED_ABIS ?: emptyArray(),
+        client: OkHttpClient = HeadersStay.marketplaceArtworkClient,
+        probeClient: OkHttpClient = noRedirectClient,
+        apiUrl: String = API_LATEST_URL,
+        webLatestUrl: String = WEB_LATEST_URL,
+        prefsOverride: SharedPreferences? = null,
+        nowMs: () -> Long = System::currentTimeMillis,
+    ): CallResult = BridgeErrors.callResult {
+        withContext(Dispatchers.IO) {
+            val prefs = prefsOverride ?: runCatching {
+                context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            }.getOrNull()
+            val cachedJson = prefs?.getString(KEY_JSON, null).orEmpty()
+            val cachedEtag = prefs?.getString(KEY_ETAG, null).orEmpty()
+            val checkedAt = prefs?.getLong(KEY_CHECKED_AT, 0L) ?: 0L
+
+            if (!force && cachedJson.isNotEmpty() && nowMs() - checkedAt in 0..FRESH_CACHE_MS) {
+                parseReleasePayload(cachedJson, currentVersion, supportedAbis)?.let { return@withContext it.toString() }
+            }
+
+            // Primary: GitHub Releases API with ETag conditional GET (304 consumes 0 quota).
+            val apiResult = fetchFromApi(client, apiUrl, currentVersion, cachedEtag, cachedJson, supportedAbis)
+            if (apiResult != null) {
+                prefs?.edit {
+                    if (apiResult.etag.isNotEmpty()) putString(KEY_ETAG, apiResult.etag) else remove(KEY_ETAG)
+                    if (apiResult.rawJson.isNotEmpty()) putString(KEY_JSON, apiResult.rawJson)
+                    putLong(KEY_CHECKED_AT, nowMs())
+                }
+                return@withContext apiResult.infoJson.toString()
+            }
+
+            // Fallback: zero-quota HEAD /releases/latest -> 302 Location .../releases/tag/<tag>.
+            val fallback = probeWebLatest(probeClient, webLatestUrl, currentVersion)
+            if (fallback != null) {
+                return@withContext fallback.toString()
+            }
+
+            // Offline fallback: return cached release info only for automatic (non-forced) checks.
+            if (!force && cachedJson.isNotEmpty()) {
+                parseReleasePayload(cachedJson, currentVersion, supportedAbis)?.let { return@withContext it.toString() }
+            }
+            throw BridgeErrors.bridgeError(mygo_core.MyGoError.UNAVAILABLE, "unable to check for app updates")
+        }
+    }
+
+    private data class ApiFetch(val infoJson: JSONObject, val etag: String, val rawJson: String)
+
+    private fun fetchFromApi(
+        client: OkHttpClient,
+        apiUrl: String,
+        currentVersion: String,
+        cachedEtag: String,
+        cachedJson: String,
+        supportedAbis: Array<String>,
+    ): ApiFetch? {
+        val req = Request.Builder()
+            .url(apiUrl)
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", "AsukaMujica/$currentVersion")
+            .apply { if (cachedEtag.isNotEmpty()) header("If-None-Match", cachedEtag) }
+            .get()
+            .build()
+        return runCatching {
+            client.newCall(req).execute().use { res ->
+                when (res.code) {
+                    304 -> {
+                        if (cachedJson.isEmpty()) return null
+                        val info = parseReleasePayload(cachedJson, currentVersion, supportedAbis) ?: return null
+                        val etag = res.header("ETag")?.trim().orEmpty().ifEmpty { cachedEtag }
+                        ApiFetch(info, etag, cachedJson)
+                    }
+                    200 -> {
+                        val source = res.body.source()
+                        if (source.request(MAX_RESPONSE_BYTES + 1L)) return null
+                        val body = source.buffer.readUtf8()
+                        val info = parseReleasePayload(body, currentVersion, supportedAbis) ?: return null
+                        val etag = res.header("ETag")?.trim().orEmpty()
+                        ApiFetch(info, etag, body)
+                    }
+                    else -> null
+                }
+            }
+        }.getOrNull()
+    }
+
+    private fun probeWebLatest(client: OkHttpClient, webLatestUrl: String, currentVersion: String): JSONObject? {
+        val req = Request.Builder()
+            .url(webLatestUrl)
+            .header("User-Agent", "AsukaMujica/$currentVersion")
+            .head()
+            .build()
+        return runCatching {
+            client.newCall(req).execute().use { res ->
+                if (res.code != 301 && res.code != 302) return null
+                val loc = res.header("Location").orEmpty()
+                val tag = extractTagFromLocation(loc)
+                if (tag.isEmpty()) return null
+                val releaseUrl = "$RELEASES_URL/tag/$tag"
+                buildInfoJson(
+                    currentVersion = currentVersion,
+                    latestVersion = tag,
+                    releaseUrl = releaseUrl,
+                    downloadUrl = releaseUrl,
+                    releaseNotes = "",
+                    publishedAt = "",
+                )
+            }
+        }.getOrNull()
+    }
+
+    // ---- pure JVM-testable parsing & version math ----------------------------------------
+
+    internal fun parseReleasePayload(
+        rawJson: String,
+        currentVersion: String,
+        supportedAbis: Array<String>,
+    ): JSONObject? = runCatching {
+        val obj = JSONObject(rawJson)
+        val tag = obj.optString("tag_name").trim()
+        if (tag.isEmpty()) return null
+        val htmlUrl = obj.optString("html_url").trim().takeIf(::isAllowedUpdateUrl) ?: "$RELEASES_URL/tag/$tag"
+        val downloadUrl = pickApkDownloadUrl(obj.optJSONArray("assets"), supportedAbis).ifEmpty { htmlUrl }
+        val notes = obj.optString("body").trim().let {
+            if (it.length > MAX_NOTES_CHARS) it.substring(0, MAX_NOTES_CHARS) + "…" else it
+        }
+        val publishedAt = obj.optString("published_at").trim()
+        buildInfoJson(currentVersion, tag, htmlUrl, downloadUrl, notes, publishedAt)
+    }.getOrNull()
+
+    private fun buildInfoJson(
+        currentVersion: String,
+        latestVersion: String,
+        releaseUrl: String,
+        downloadUrl: String,
+        releaseNotes: String,
+        publishedAt: String,
+    ): JSONObject = JSONObject()
+        .put("currentVersion", normalizeTag(currentVersion))
+        .put("latestVersion", normalizeTag(latestVersion))
+        .put("hasUpdate", isNewerVersion(latestVersion, currentVersion))
+        .put("releaseUrl", releaseUrl)
+        .put("downloadUrl", downloadUrl)
+        .put("releaseNotes", releaseNotes)
+        .put("publishedAt", publishedAt)
+
+    internal fun normalizeTag(raw: String): String {
+        val s = raw.trim().removePrefix("v").removePrefix("V")
+        return if (s.isEmpty()) "" else "v$s"
+    }
+
+    internal fun extractTagFromLocation(location: String): String {
+        val marker = "/releases/tag/"
+        val idx = location.indexOf(marker)
+        if (idx < 0) return ""
+        val tail = location.substring(idx + marker.length).trim()
+        val cut = tail.indexOfAny(charArrayOf('?', '#', '/', '"', '\'', '<', '>', ' ', '\t', '\r', '\n'))
+        return if (cut >= 0) tail.substring(0, cut) else tail
+    }
+
+    /** Returns the canonical URL string iff [raw] is an official GitHub release link on default HTTPS port 443 with no userinfo. */
+    internal fun canonicalAllowedUpdateUrl(raw: String): String? {
+        val u = raw.trim().toHttpUrlOrNull() ?: return null
+        if (!u.isHttps || u.port != 443) return null
+        if (u.username.isNotEmpty() || u.password.isNotEmpty()) return null
+        if (!u.host.equals("github.com", ignoreCase = true)) return null
+        val path = u.encodedPath.lowercase()
+        val repoPrefix = "/${REPO.lowercase()}/releases"
+        if (path != repoPrefix && !path.startsWith("$repoPrefix/")) return null
+        return u.toString()
+    }
+
+    /** Strictly allows official Asuka Mujica GitHub release/download HTTPS links only. */
+    fun isAllowedUpdateUrl(raw: String): Boolean = canonicalAllowedUpdateUrl(raw) != null
+
+    private fun matchesAbiToken(assetLower: String, abiLower: String): Boolean {
+        if (abiLower.isEmpty()) return false
+        fun isIdent(c: Char): Boolean = c.isLetterOrDigit() || c == '_'
+        var idx = assetLower.indexOf(abiLower)
+        while (idx >= 0) {
+            val leftOk = idx == 0 || !isIdent(assetLower[idx - 1])
+            val end = idx + abiLower.length
+            val rightOk = end == assetLower.length || !isIdent(assetLower[end])
+            if (leftOk && rightOk) return true
+            idx = assetLower.indexOf(abiLower, idx + 1)
+        }
+        return false
+    }
+
+    /** Picks the best ABI-matched `.apk` download URL from a GitHub release `assets` array. */
+    fun pickApkDownloadUrl(assets: JSONArray?, supportedAbis: Array<String>): String {
+        if (assets == null || assets.length() == 0) return ""
+        val apks = ArrayList<Pair<String, String>>()
+        for (i in 0 until assets.length()) {
+            val a = assets.optJSONObject(i) ?: continue
+            val name = a.optString("name").trim()
+            val url = a.optString("browser_download_url").trim()
+            if (name.endsWith(".apk", ignoreCase = true) && isAllowedUpdateUrl(url)) {
+                apks += name.lowercase() to url
+            }
+        }
+        if (apks.isEmpty()) return ""
+        for (abi in supportedAbis) {
+            val needle = abi.trim().lowercase()
+            if (needle.isEmpty()) continue
+            apks.firstOrNull { (name, _) -> matchesAbiToken(name, needle) }?.let { return it.second }
+        }
+        apks.firstOrNull { (name, _) -> matchesAbiToken(name, "universal") }?.let { return it.second }
+        return ""
+    }
+
+    private data class SemVer(val major: Int, val minor: Int, val patch: Int, val prerelease: String)
+
+    private fun parseSemVer(raw: String): SemVer? {
+        val clean = raw.trim().removePrefix("v").removePrefix("V").substringBefore('+')
+        if (clean.isEmpty()) return null
+        val core = clean.substringBefore('-')
+        val pre = if ('-' in clean) clean.substringAfter('-') else ""
+        val parts = core.split('.')
+        if (parts.isEmpty() || parts.size > 4) return null
+        val nums = parts.map { it.toIntOrNull() ?: return null }
+        return SemVer(
+            major = nums[0],
+            minor = nums.getOrElse(1) { 0 },
+            patch = nums.getOrElse(2) { 0 },
+            prerelease = pre,
+        )
+    }
+
+    /** True when [latest] is strictly newer than [current] under SemVer rules. */
+    fun isNewerVersion(latest: String, current: String): Boolean {
+        val l = parseSemVer(latest) ?: return false
+        val c = parseSemVer(current) ?: return false
+        if (l.major != c.major) return l.major > c.major
+        if (l.minor != c.minor) return l.minor > c.minor
+        if (l.patch != c.patch) return l.patch > c.patch
+        if (l.prerelease == c.prerelease) return false
+        if (l.prerelease.isEmpty()) return true // stable > prerelease
+        if (c.prerelease.isEmpty()) return false // prerelease < stable
+        return comparePrerelease(l.prerelease, c.prerelease) > 0
+    }
+
+    private fun comparePrerelease(a: String, b: String): Int {
+        val pa = a.split('.')
+        val pb = b.split('.')
+        val len = minOf(pa.size, pb.size)
+        for (i in 0 until len) {
+            val na = pa[i].toIntOrNull()
+            val nb = pb[i].toIntOrNull()
+            val cmp = when {
+                na != null && nb != null -> na.compareTo(nb)
+                na != null -> -1
+                nb != null -> 1
+                else -> pa[i].compareTo(pb[i])
+            }
+            if (cmp != 0) return cmp
+        }
+        return pa.size.compareTo(pb.size)
+    }
+}

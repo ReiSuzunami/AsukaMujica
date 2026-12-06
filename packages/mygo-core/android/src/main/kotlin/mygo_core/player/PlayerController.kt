@@ -1,6 +1,7 @@
 package mygo_core.player
 
 import android.content.ComponentName
+import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import androidx.media3.session.MediaController
@@ -20,6 +21,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import mygo_core.AudioOutputDevice
 import mygo_core.CallResult
 import mygo_core.MyGoError
 import mygo_core.PlaybackState
@@ -44,6 +46,40 @@ object PlayerController {
     internal val background = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val connectMutex = Mutex()
+
+    private const val AUDIO_PREFS = "mygo_audio_prefs"
+    private const val KEY_FADE = "fadeEnabled"
+    private const val KEY_CROSSFADE_MS = "crossfadeMs"
+    private const val KEY_NORMALIZE = "normalizeEnabled"
+
+    @Volatile internal var fadeEnabled: Boolean = true
+    @Volatile internal var crossfadeMs: Long = 0L
+    @Volatile internal var normalizeEnabled: Boolean = false
+    @Volatile private var audioPrefsHydrated = false
+    @Volatile private var audioPrefsExplicit = false
+
+    internal fun hydrateAudioSettings(context: Context) {
+        if (audioPrefsHydrated || audioPrefsExplicit) return
+        audioPrefsHydrated = true
+        runCatching {
+            val prefs = context.getSharedPreferences(AUDIO_PREFS, Context.MODE_PRIVATE)
+            fadeEnabled = prefs.getBoolean(KEY_FADE, true)
+            crossfadeMs = FadeCurves.clampCrossfadeMs(prefs.getLong(KEY_CROSSFADE_MS, 0L))
+            normalizeEnabled = prefs.getBoolean(KEY_NORMALIZE, false)
+        }
+    }
+
+    private fun saveAudioSettings() {
+        audioPrefsExplicit = true
+        runCatching {
+            BridgeCoordinator.context.getSharedPreferences(AUDIO_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_FADE, fadeEnabled)
+                .putLong(KEY_CROSSFADE_MS, crossfadeMs)
+                .putBoolean(KEY_NORMALIZE, normalizeEnabled)
+                .apply()
+        }
+    }
 
     // Main thread only. controllerGen is bumped by releaseController(): a build
     // that started before it is released on completion, never published.
@@ -194,6 +230,41 @@ object PlayerController {
     fun setRepeatMode(mode: String) = onService { it.setRepeatMode(mode) }
     fun setShuffle(enabled: Boolean) = onService { it.setShuffle(enabled) }
     fun setQuality(quality: String) = onService { it.setQuality(quality) }
+
+    private fun onLiveService(block: (MyGoMediaSessionService) -> Unit) {
+        MyGoMediaSessionService.instance?.takeIf { !it.destroyed }?.let { svc ->
+            svc.mainHandler.post { if (!svc.destroyed) block(svc) }
+        }
+    }
+
+    fun setFadeEnabled(enabled: Boolean) {
+        fadeEnabled = enabled
+        saveAudioSettings()
+        onLiveService { it.setFadeEnabled(enabled) }
+    }
+
+    fun setCrossfadeMs(ms: Long) {
+        val clamped = FadeCurves.clampCrossfadeMs(ms)
+        crossfadeMs = clamped
+        saveAudioSettings()
+        onLiveService { it.setCrossfadeMs(clamped) }
+    }
+
+    fun setNormalizeEnabled(enabled: Boolean) {
+        normalizeEnabled = enabled
+        saveAudioSettings()
+        onLiveService { it.setNormalizeEnabled(enabled) }
+    }
+
+    fun syncLikedState(pluginId: String, trackId: String, liked: Boolean, known: Boolean) {
+        onLiveService { it.syncLikedState(pluginId, trackId, liked, known) }
+    }
+
+    fun currentAudioOutput(): AudioOutputDevice = AudioOutputController.currentDevice()
+
+    suspend fun watchAudioOutput(onDevice: (AudioOutputDevice) -> Unit) = AudioOutputController.watch(onDevice)
+
+    fun openAudioOutputSwitcher(): Boolean = AudioOutputController.openSwitcher()
 
     fun currentState(): PlaybackState = state.value
 

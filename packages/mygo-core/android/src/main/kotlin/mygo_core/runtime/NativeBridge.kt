@@ -71,6 +71,7 @@ object NativeBridge {
     }
     fun removePlugin(pluginId: String): String = guard { nativeRemovePlugin(enc(pluginId)) }
     fun communitySearch(query: String, page: Int): String = guard { nativeCommunitySearch(enc(query), page) }
+    fun communityRefresh(query: String, page: Int): String = guard { nativeCommunityRefresh(enc(query), page) }
     fun checkUpdate(pluginId: String): String = guard { nativeCheckUpdate(enc(pluginId)) }
     fun fetchRepo(repo: String): String = guard { nativeFetchRepo(enc(repo)) }
     fun openLocal(path: String): String = guard { nativeOpenLocal(enc(path)) }
@@ -176,6 +177,7 @@ object NativeBridge {
     @JvmStatic private external fun nativeCloseAll()
     @JvmStatic private external fun nativeRemovePlugin(pluginId: ByteArray): ByteArray?
     @JvmStatic private external fun nativeCommunitySearch(query: ByteArray, page: Int): ByteArray?
+    @JvmStatic private external fun nativeCommunityRefresh(query: ByteArray, page: Int): ByteArray?
     @JvmStatic private external fun nativeCheckUpdate(pluginId: ByteArray): ByteArray?
     @JvmStatic private external fun nativeFetchRepo(repo: ByteArray): ByteArray?
     @JvmStatic private external fun nativeOpenLocal(path: ByteArray): ByteArray?

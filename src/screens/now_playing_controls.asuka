@@ -16,7 +16,52 @@ fn playModeTitle(mode: string) -> string = match mode {
 fn playModeIcon(mode: string) -> string = match mode {
   "shuffle" => "shuffle"
   "repeatOne" => "repeat.1"
-  _ => "repeat"
+  "repeatAll" => "repeat"
+  _ => "sequence"
+}
+
+fn audioOutputLabel(dev: mygo_core.AudioOutputDevice) -> string {
+  if !dev.name.isEmpty() { return dev.name }
+  return match dev.kind {
+    "bluetooth" => tr.playerOutputBluetooth()
+    "wired" => tr.playerOutputWired()
+    "usb" => tr.playerOutputUsb()
+    "hdmi" => tr.playerOutputHdmi()
+    "other" => tr.playerOutputOther()
+    _ => tr.playerOutputSpeaker()
+  }
+}
+
+component AudioOutputBadge(fg: Color, secondary: Color, primary: Color, primaryHex: string, secondaryHex: string) {
+  use app: stores.AppStore
+  use player: stores.PlayerStore
+  let badgeRef = Ref()
+  let dev = player.audioOutput
+  let label = audioOutputLabel(dev)
+  let external = dev.kind != "speaker"
+  let tint = if external { primary } else { secondary }
+  let tintHex = if external { primaryHex } else { secondaryHex }
+  Row {
+    ref: badgeRef
+    height: 28; padding: [0, 10]; gap: 5; radius: 999; clip: true; shrink: 1; align: .center; justify: .center
+    background: if badgeRef.pressed { fg.opacity(0.08) } else { #00000000 }
+    opacity: if badgeRef.pressed { 0.72 } else { 1.0 }
+    role: .button; label: tr.playerOutputDevice(device: label)
+    on press {
+      app.haptic("tick")
+      let _ = player.openAudioOutputSwitcher()
+    }
+    if dev.kind == "bluetooth" {
+      mygo_core.MyGoIcon { name: "bluetooth"; sizeDp: 13; width: 13; height: 13; color: tintHex; label: "" }
+    } else if dev.kind == "wired" || dev.kind == "usb" {
+      mygo_core.MyGoIcon { name: "headphones"; sizeDp: 13; width: 13; height: 13; color: tintHex; label: "" }
+    } else if dev.kind == "hdmi" {
+      Symbol("play.rectangle") { width: 13; height: 13; color: tint; a11yHidden: true }
+    } else {
+      Symbol("speaker.wave.2") { width: 13; height: 13; color: tint; a11yHidden: true }
+    }
+    Text(label) { lines: 1; shrink: 1; font: Font(size: 12, weight: if external { .semibold } else { .medium }); color: tint }
+  }
 }
 
 component MetaActionButtons(
@@ -34,8 +79,10 @@ component MetaActionButtons(
   use player: stores.PlayerStore
   let env = environment()
   let p = player.playback
+  let pal = player.albumPalette
   let qualityRef = Ref()
   let qualityPressed = qualityRef.pressed
+  state qualityOpen = false
   let likeSize = 48.0
   let likeGlyph = 24.0
   let likeEndInset = (likeSize - likeGlyph) / 2.0
@@ -48,7 +95,7 @@ component MetaActionButtons(
       animate(theme.motion(theme.spatialFast, env.reduceMotion)) { bounce = false }
     }
   }
-  fn qualityAction(q: string) -> Action = .button(title: qualityTitle(q), checked: effectiveQuality == q, run: () => { emit chooseQuality(q) })
+  fn qualityItem(q: string) -> components.MenuItem = components.MenuItem(id: q, title: qualityTitle(q), checked: effectiveQuality == q)
   Row {
     padding: if stacked { [0, sidePad] } else { [0, 0] }
     justify: if stacked { .end } else { .start }
@@ -56,21 +103,26 @@ component MetaActionButtons(
     minHeight: if stacked { 48 } else { 0 }
     align: .center; gap: 0
     if p.pluginId == stores.offlinePluginId() {
-      Row { height: 26; padding: [0, 9]; gap: 4; shrink: 0; align: .center; justify: .center; radius: 999; clip: true; background: secondary.opacity(0.10); border: 0.75; borderColor: secondary.opacity(0.28)
+      Row { height: 28; padding: [0, 10]; gap: 5; shrink: 0; align: .center; justify: .center; radius: 8; clip: true; background: fg.opacity(if env.dark { 0.11 } else { 0.07 })
         Symbol("square.and.arrow.down") { width: 12; height: 12; color: secondary }
         Text(tr.offlineSourceBadge()) { lines: 1; font: Font(size: 12, weight: .medium); color: fg }
       }
     } else {
-      Menu {
+      Row {
         ref: qualityRef
-        minWidth: 48; minHeight: 48; shrink: 0; radius: 12; clip: true; align: .center; justify: .center; label: "{tr.playerQuality()}: {qualityTitle(effectiveQuality)}"
+        minWidth: 48; minHeight: 48; shrink: 0; radius: 12; clip: true; align: .center; justify: .center
+        role: .button; label: "{tr.playerQuality()}: {qualityTitle(effectiveQuality)}"
         opacity: if qualityPressed { 0.72 } else { 1.0 }
-        actions: [.section(title: "", items: [qualityAction("standard"), qualityAction("high"), qualityAction("lossless")])]
-        Row { height: 26; padding: [0, 9]; gap: 4; align: .center; justify: .center; radius: 999; clip: true; background: secondary.opacity(0.10); border: 0.75; borderColor: secondary.opacity(0.28)
+        on press { qualityOpen = !qualityOpen }
+        Row { height: 28; padding: [0, 10]; gap: 5; align: .center; justify: .center; radius: 8; clip: true; background: fg.opacity(if env.dark { 0.11 } else { 0.07 })
           Symbol("waveform") { width: 12; height: 12; color: secondary }
           Text(qualityTitle(effectiveQuality)) { lines: 1; font: Font(size: 12, weight: .medium); color: fg }
-          Symbol("chevron.down") { width: 9; height: 9; color: secondary }
         }
+      }
+      components.ActionMenuOverlay(qualityOpen, qualityRef, [qualityItem("standard"), qualityItem("high"), qualityItem("lossless")]) {
+        palette: pal
+        on dismiss { qualityOpen = false }
+        on select(q) { qualityOpen = false; emit chooseQuality(q) }
       }
     }
     if canLike {
@@ -344,13 +396,16 @@ pub component CoverControls(
       transform: Transform(y: seekShiftY)
       mygo_core.MyGoWavySeekbar {
         height: 48; margin: [0, -2, 0, -2]; positionMs: player.positionMs; durationMs: p.durationMs; playing: p.playing; canSeek: p.canSeek; reduceMotion: env.reduceMotion
-        activeColor: pal.primary; inactiveColor: pal.trackInactive; thumbColor: pal.primary; trackKey: player.trackKey()
+        activeColor: pal.primary; inactiveColor: pal.trackInactive; thumbColor: pal.primary; trackKey: player.trackKey(); seekbarStyle: app.seekbarStyle
         on seekStart { pendingCommitMs = none; dragMs = player.positionMs }; on seekPreview(ms) { dragMs = ms }
         on seekCommit(ms) { dragMs = ms; pendingCommitMs = ms; player.seekTo(ms) }; on seekCancel { clearSeek() }; on seekRejected { clearSeek() }
       }
-      Row { padding: [0, 0]; margin: [-6, 0, 0, 0]; justify: .spaceBetween; transform: Transform(y: timeShiftY)
-        Text(models.formatDuration(shownMs)) { font: theme.tabularTimeFont; color: secondary }
-        Text(models.formatDuration(p.durationMs)) { font: theme.tabularTimeFont; color: secondary }
+      Row { padding: [0, 0]; margin: [-8, 0, -2, 0]; align: .center; transform: Transform(y: timeShiftY)
+        Text(models.formatDuration(shownMs)) { minWidth: 40; font: theme.tabularTimeFont; color: secondary }
+        Row { grow: 1; minWidth: 0; padding: [0, 6]; justify: .center; align: .center
+          AudioOutputBadge(fg, secondary, primary, pal.primary, pal.onSurfaceVariant)
+        }
+        Text(models.formatDuration(p.durationMs)) { minWidth: 40; textAlign: .end; font: theme.tabularTimeFont; color: secondary }
       }
     }
     Row {

@@ -1,44 +1,26 @@
-/// Unified Android native core for AsukaMujica.
-/// All heavy plugin runtime, playback, auth, and marketplace coordination lives
-/// in this single Android Gradle module so background playback and plugin calls
-/// remain completely independent of AsukaActivity lifecycle.
+/// Unified Android native core for AsukaMujica (plugin runtime, playback, auth, marketplace).
 
 /// Structured error codes returned by throwing bridge methods.
 /// New cases MUST be appended at the end to preserve wire ordinal stability.
 pub enum MyGoError: Error {
-  /// Plugin requires signing in
-  signIn
-  /// Plugin requires configuring settings or permissions
-  setup
-  /// Track or resource is unavailable
-  unavailable
-  /// Method or capability is unsupported by this source
-  unsupported
-  /// Plugin requires a newer MyGoMusic protocol version
-  needsNewerApp
-  /// Persistent plugin data belongs to a different repository origin
-  originConflict
-  /// Repository was not found on GitHub
-  noRepo
-  /// Plugin is actively playing or signing in and cannot perform this action right now
-  busy
-  /// Runtime or IO failure
-  internalError
-  /// Operation was explicitly cancelled by the user or host
-  cancelled
-  /// Requested plugin or pending install was not found
-  notFound
-  /// Another source already owns this plugin ID (uninstall first)
-  alreadyInstalled
+  signIn          /// Plugin requires signing in
+  setup           /// Plugin requires configuring settings or permissions
+  unavailable     /// Track or resource is unavailable
+  unsupported     /// Method or capability is unsupported by this source
+  needsNewerApp   /// Plugin requires a newer MyGoMusic protocol version
+  originConflict  /// Persistent plugin data belongs to a different repository origin
+  noRepo          /// Repository was not found on GitHub
+  busy            /// Plugin is actively playing or signing in
+  internalError   /// Runtime or IO failure
+  cancelled       /// Operation was explicitly cancelled by the user or host
+  notFound        /// Requested plugin or pending install was not found
+  alreadyInstalled /// Another source already owns this plugin ID (uninstall first)
 }
 
-/// Per-call structured result avoiding any global mutable error state across
-/// concurrent async bridge calls.
+/// Per-call structured result avoiding global mutable error state across concurrent bridge calls.
 pub struct CallResult {
   ok: bool
-  /// Stable machine code: "" on success, or "signIn", "setup", "unavailable",
-  /// "unsupported", "needsNewerApp", "originConflict", "alreadyInstalled",
-  /// "notFound", "noRepo", "busy", "cancelled", "internalError".
+  /// "" on success, or stable MyGoError machine code.
   code: string
   /// Sanitized user-displayable detail message (never contains cookies/tokens/QR).
   message: string
@@ -86,6 +68,10 @@ pub struct PlaybackState {
   /// Stable error code ("signIn", "unavailable", "setup", "internalError", or "").
   errorCode: string
   error: string
+  /// Liked state synced bidirectionally between the media notification heart action and PlayerStore.
+  liked: bool = false
+  likeSupported: bool = false
+  likeKnown: bool = false
 }
 
 /// Versioned snapshot of the service-owned playback queue.
@@ -176,82 +162,76 @@ pub struct AlbumPalette {
   trackInactive: string
 }
 
-/// Host bridge managing Go moejs plugin instances, settings, permissions, sign-in
-/// sessions, and calls.
+/// Latest GitHub release metadata checked against the installed app version.
+pub struct AppUpdateInfo {
+  currentVersion: string = ""
+  latestVersion: string = ""
+  hasUpdate: bool = false
+  releaseUrl: string = ""
+  downloadUrl: string = ""
+  releaseNotes: string = ""
+  publishedAt: string = ""
+}
+
+/// Active Android audio output route (live-updated via AudioDeviceCallback / MediaRouter2).
+pub struct AudioOutputDevice {
+  /// "speaker" | "wired" | "bluetooth" | "usb" | "hdmi" | "other"
+  kind: string = "speaker"
+  /// Device display name (e.g. "WH-1000XM5"), or "" when UI should localize by kind.
+  name: string = ""
+}
+
+/// Host bridge managing Go moejs plugin instances, settings, permissions, sign-in, and calls.
 pub platform interface MyGoHost {
-  /// Initializes the Go plugin bridge with protocol version, UI language, and memory limit.
   async fn init(appVersion: string, language: string, memoryLimitBytes: int) -> CallResult
-  /// Updates the active UI/plugin language (en or zh-CN) without restarting running VMs.
   fn setLanguage(language: string)
-  /// Configures an optional system/custom HTTP proxy URL (empty clears).
   fn setHttpProxy(proxyUrl: string) -> CallResult
-  /// Sets an optional GitHub PAT for higher marketplace rate limits.
   fn setGithubToken(token: string)
-  /// Discovers and statically loads all installed plugins (zero top-level JS execution).
-  /// Returns CallResult whose data is a JSON array of PluginSnapshot.
+  /// Discovers and statically loads all installed plugins (data = JSON array of PluginSnapshot).
   async fn discover() -> CallResult
-  /// Returns JSON array of currently loaded PluginSnapshot objects.
   fn listPlugins() -> string
-  /// Invokes any of the 46 MyGoMusic plugin methods by exact name with JSON params.
-  /// Returns per-call CallResult with structured error code, sanitized message, and JSON data.
+  /// Invokes any MyGoMusic plugin method by exact name with JSON params.
   async fn call(pluginId: string, method: string, paramsJson: string) -> CallResult
-  /// Resolves plugin requestHeaders for an image or audio URL as a JSON map.
   fn headersFor(pluginId: string, url: string, kind: string) -> string
-  /// Reads a plugin setting string.
   fn getSetting(pluginId: string, key: string) -> string
-  /// Saves a plugin setting string and notifies running setSetting export if present.
   async fn setSetting(pluginId: string, key: string, value: string) -> CallResult
-  /// Grants or revokes host.spawn process permission for a plugin.
   async fn grantProcess(pluginId: string, granted: bool) -> CallResult
-  /// Reloads a plugin from disk (retiring its old VM).
   async fn reloadPlugin(pluginId: string) -> CallResult
-  /// Removes a plugin's code folders while keeping origin-locked plugin-data.
   async fn removePlugin(pluginId: string) -> CallResult
-  /// Fetches an image URL with plugin requestHeaders (session-isolated) and returns
-  /// a host-validated local file path (empty string on failure).
+  /// Fetches an image URL with plugin requestHeaders and returns a host-validated local path.
   async fn resolveArtwork(pluginId: string, url: string, sizePx: int) -> string
-  /// Starts a single-flight native-owned sign-in session for pluginId.
-  /// Returns CallResult with data = attemptId on start, or code = "busy" if active.
   async fn startSignIn(pluginId: string) -> CallResult
-  /// Cancels an active sign-in attempt by pluginId and attemptId.
   async fn cancelSignIn(pluginId: string, attemptId: string) -> bool
-  /// Brings an open WebSignInActivity for pluginId back to the foreground if alive.
   fn resumeWebSignIn(pluginId: string) -> bool
-  /// Returns the latest SignInSessionState for pluginId synchronously.
   fn currentSignInState(pluginId: string) -> SignInSessionState
-  /// Clears a terminal ("succeeded" / "failed" / "cancelled") sign-in state back to "idle"
-  /// so subsequent subscribers do not replay already-handled outcomes.
   fn clearSignInState(pluginId: string)
-  /// Replays active sign-in sessions and streams every subsequent transition on the main thread.
   async fn watchSignInSessions(onState: fn(SignInSessionState))
-  /// Streams PluginSnapshot JSON whenever a deferred hot-swap completes on disk/VM.
   async fn watchPluginReloads(onSnapshotJson: fn(string))
-  /// Checks Android WebView MULTI_PROFILE availability for isolated host.webSignIn.
   fn supportsIsolatedWebSignIn() -> bool
-  /// Exports a QR module matrix (from std/qrcode.encode) as a white-bordered PNG.
-  /// On Android 10+ writes to MediaStore Pictures/AsukaMujica (data="gallery");
-  /// on Android 7-9 opens ACTION_CREATE_DOCUMENT Save As (data="document").
+  /// Exports a QR module matrix as a white-bordered PNG (data = "gallery" | "document").
   async fn exportQrPng(size: int, modules: [bool]) -> CallResult
-  /// Returns the live app-shell color roles from the current themed Context.
   fn themeTokens() -> ThemeTokens
-  /// Derives a contrast-checked Now Playing palette from a host-validated local artwork
-  /// file (hasColor = false with neutral roles when the file can't be read).
+  /// Derives a WCAG contrast-checked Now Playing palette from a host-validated artwork file.
   async fn extractAlbumPalette(artworkPath: string, dark: bool) -> AlbumPalette
-  /// Performs an API-tiered haptic: "confirm" | "reject" | "thresholdActivate" |
-  /// "thresholdDeactivate" | "tick" | "frequentTick" (unknown kinds do nothing).
+  /// API-tiered haptic: "confirm" | "reject" | "thresholdActivate" | "thresholdDeactivate" | "tick" | "frequentTick".
   fn haptic(kind: string)
-  /// One-shot window polish for the current activity: an opaque black navigation bar
-  /// on Android 7.0–8.0 (API 24–26) and no horizontal scrollbars in horizontal scrollers.
   fn polishWindow()
-  /// The system animator duration scale (Developer options / battery saver):
-  /// 0 (animations off) to 10, 1 when unreadable.
+  fn prepareThemeTransition()
   fn animatorDurationScale() -> float
+  fn appVersion() -> string
+  /// Checks GitHub Releases for a newer Asuka Mujica release (data = JSON AppUpdateInfo).
+  async fn checkAppUpdate(force: bool) -> CallResult
+  /// Opens an allowlisted external HTTPS URL in the browser; false if rejected or unhandled.
+  fn openExternalUrl(url: string) -> bool
 }
 
 /// Marketplace, GitHub discovery, 302 update checking, SAF local import, and atomic installation.
 pub platform interface MyGoMarket {
   /// Searches GitHub repositories tagged mygo-music-plugin. CallResult.data is JSON CommunityPage.
   async fn searchCommunity(query: string, page: int) -> CallResult
+  /// Forces a synchronous revalidation of the cached community catalog (using ETag when cached).
+  /// CallResult.data is JSON CommunityPage.
+  async fn refreshCommunity(query: string, page: int) -> CallResult
   /// Checks for updates for an installed GitHub plugin (302 Location zero-quota path).
   /// CallResult.data is JSON UpdateCheckResult.
   async fn checkUpdate(pluginId: string) -> CallResult
@@ -319,6 +299,20 @@ pub platform interface MyGoPlayer {
   /// Commits the queue move and starts loading in the background, returning immediately
   /// with CallResult.data set to the selected itemId (or "" on a boundary no-op).
   async fn stepQueue(delta: int, itemId: string) -> CallResult
+  /// Enables or disables smooth playback fade-in on start/resume and fade-out on pause.
+  fn setFadeEnabled(enabled: bool)
+  /// Configures track-change crossfade overlap in milliseconds (0 disables crossfade; clamped to 0..10000).
+  fn setCrossfadeMs(ms: int)
+  /// Enables or disables ReplayGain / plugin-reported loudness normalization.
+  fn setNormalizeEnabled(enabled: bool)
+  /// Synchronizes liked state toggled in-app back to the media notification heart button.
+  fn syncLikedState(pluginId: string, trackId: string, liked: bool, known: bool)
+  /// Returns the currently active media audio output device synchronously.
+  fn currentAudioOutput() -> AudioOutputDevice
+  /// Streams active media audio output changes on the main thread until cancelled.
+  async fn watchAudioOutput(onDevice: fn(AudioOutputDevice))
+  /// Opens Android's system Media Output Switcher (with OEM fallbacks).
+  fn openAudioOutputSwitcher() -> bool
 }
 
 /// Native track downloader with configurable save location (MediaStore Music/AsukaMujica
@@ -365,6 +359,8 @@ pub platform component MyGoWavySeekbar {
   prop thumbColor: string = ""
   /// Changing it (a new track) cancels a drag and any pending seek preview.
   prop trackKey: string = ""
+  /// "wavy" (Material 3 Expressive sine wave) or "smoke" (audio-reactive comet & smoke wisps).
+  prop seekbarStyle: string = "wavy"
   event seekStart()
   event seekPreview(positionMs: int)
   event seekCommit(positionMs: int)
@@ -401,10 +397,20 @@ pub platform component MyGoLyricsView {
   prop emptyLabel: string = ""
   /// "spotify" (crisp, flat) or "apple" (depth of field: blur + scale); anything else is "spotify".
   prop lyricsStyle: string = "spotify"
+  /// Track duration (ms) used to compute outro and instrumental quiet spans for hot comments.
+  prop durationMs: int = 0
+  /// JSON array of [{id, author, text, likes}] hot comments eligible during quiet spans.
+  prop hotCommentsJson: string = "[]"
+  /// Whether to dim lyrics and show clickable hot comments during quiet spans (>= 8s).
+  prop showHotComments: bool = false
+  /// Localized badge label shown above the floating interlude hot comment card.
+  prop hotCommentLabel: string = "Top Comment"
   event seekTo(positionMs: int)
   event seekRejected()
   /// Tap on the empty message, on blank space around the lyrics, or on unsynced lyrics (synced lyric text seeks instead).
   event tapEmpty()
+  /// Tap on the floating interlude hot comment card to open the Comments pane.
+  event tapHotComment()
 }
 
 /// Material 3 Expressive loading indicator (static ring under reduce motion).

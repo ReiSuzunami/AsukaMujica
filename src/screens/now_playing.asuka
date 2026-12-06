@@ -251,11 +251,13 @@ pub component NowPlayingOverlay {
               }
             } else {
               mygo_core.MyGoLyricsView {
-                grow: 1; linesJson: player.lyricsJson; positionMs: player.positionMs; playing: p.playing; canSeek: p.canSeek
+                grow: 1; linesJson: player.lyricsJson; positionMs: player.positionMs; durationMs: p.durationMs; playing: p.playing; canSeek: p.canSeek
                 reduceMotion: env.reduceMotion; trackKey: player.trackKey(); lyricsStyle: app.lyricsStyle; activeColor: pal.onSurface; inactiveColor: pal.onSurface
                 chipBgColor: pal.primaryContainer; chipFgColor: pal.onPrimaryContainer; backToCurrentLabel: tr.playerBackToCurrent(); emptyLabel: tr.emptyLyrics()
+                hotCommentsJson: player.hotCommentsJson; showHotComments: app.interludeHotComments; hotCommentLabel: tr.playerHotCommentBadge()
                 on seekTo(ms) { player.seekTo(ms) }
                 on tapEmpty { switchPage("cover", true) }
+                on tapHotComment { switchPage("comments") }
               }
             }
           }
@@ -310,11 +312,13 @@ pub component NowPlayingOverlay {
             }
           } else {
             mygo_core.MyGoLyricsView {
-              grow: 1; linesJson: player.lyricsJson; positionMs: player.positionMs; playing: p.playing; canSeek: p.canSeek
+              grow: 1; linesJson: player.lyricsJson; positionMs: player.positionMs; durationMs: p.durationMs; playing: p.playing; canSeek: p.canSeek
               reduceMotion: env.reduceMotion; trackKey: player.trackKey(); lyricsStyle: app.lyricsStyle; activeColor: pal.onSurface; inactiveColor: pal.onSurface
               chipBgColor: pal.primaryContainer; chipFgColor: pal.onPrimaryContainer; backToCurrentLabel: tr.playerBackToCurrent(); emptyLabel: tr.emptyLyrics()
+              hotCommentsJson: player.hotCommentsJson; showHotComments: app.interludeHotComments; hotCommentLabel: tr.playerHotCommentBadge()
               on seekTo(ms) { player.seekTo(ms) }
               on tapEmpty { switchPage("cover", true) }
+              on tapHotComment { switchPage("comments") }
             }
           }
         }
@@ -384,11 +388,13 @@ pub component NowPlayingOverlay {
                 }
               } else {
                 mygo_core.MyGoLyricsView {
-                  grow: 1; linesJson: player.lyricsJson; positionMs: player.positionMs; playing: p.playing; canSeek: p.canSeek
+                  grow: 1; linesJson: player.lyricsJson; positionMs: player.positionMs; durationMs: p.durationMs; playing: p.playing; canSeek: p.canSeek
                   reduceMotion: env.reduceMotion; trackKey: player.trackKey(); lyricsStyle: app.lyricsStyle; activeColor: pal.onSurface; inactiveColor: pal.onSurface
                   chipBgColor: pal.primaryContainer; chipFgColor: pal.onPrimaryContainer; backToCurrentLabel: tr.playerBackToCurrent(); emptyLabel: tr.emptyLyrics()
+                  hotCommentsJson: player.hotCommentsJson; showHotComments: app.interludeHotComments; hotCommentLabel: tr.playerHotCommentBadge()
                   on seekTo(ms) { player.seekTo(ms) }
                   on tapEmpty { switchPage("cover", true) }
+                  on tapHotComment { switchPage("comments") }
                 }
               }
             }

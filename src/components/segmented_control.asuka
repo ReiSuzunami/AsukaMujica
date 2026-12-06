@@ -1,0 +1,92 @@
+import ../stores
+import ../theme
+
+/// Declarative choice item for [SegmentedControl].
+pub struct SegmentOption {
+  pub id: string
+  pub title: string
+}
+
+component SegmentButton(title: string, checked: bool, showFallbackFill: bool) {
+  use app: stores.AppStore
+  event choose
+  let btnRef = Ref()
+  let activeBg = theme.hexColor(app.themeTokens.secondaryContainer, .secondaryBackground)
+  let activeInk = theme.hexColor(app.themeTokens.onSecondaryContainer, .label)
+  let idleInk = theme.hexColor(app.themeTokens.onSurfaceVariant, .secondaryLabel)
+  Row {
+    ref: btnRef
+    grow: 1; basis: 0; height: 34; padding: [0, 6]; radius: 8; clip: true
+    align: .center; justify: .center
+    background: if showFallbackFill && checked { activeBg } else { #00000000 }
+    opacity: if btnRef.pressed { 0.72 } else { 1.0 }
+    role: .button; a11ySelected: checked; label: title
+    on press {
+      if !checked {
+        app.haptic("tick")
+        emit choose
+      }
+    }
+    Text(title) {
+      lines: 1
+      font: Font(size: 13, weight: if checked { .semibold } else { .regular })
+      color: if checked { activeInk } else { idleInk }
+    }
+  }
+}
+
+/// Compact 34dp segmented control with a zero-latency GPU sliding selection pill.
+pub component SegmentedControl(options: [SegmentOption], selectedId: string) {
+  prop fixedWidth: float = 0.0
+  event choose(id: string)
+  use app: stores.AppStore
+  let env = environment()
+  let count = max(options.count(), 1)
+  let selectedIdx = options.index(o => o.id == selectedId) ?? 0
+  let trackBg = theme.hexColor(app.themeTokens.surfaceContainerHigh, .secondaryBackground)
+  let activeBg = theme.hexColor(app.themeTokens.secondaryContainer, .secondaryBackground)
+  let gap = 3.0
+  state measuredW = 0.0
+  state slidePos = float(selectedIdx)
+  task(selectedIdx) {
+    let target = float(selectedIdx)
+    if abs(slidePos - target) > 0.001 {
+      animate(theme.motion(theme.tabSlide, env.reduceMotion)) {
+        slidePos = target
+      }
+    }
+  }
+  let effectiveW = if fixedWidth > 0.0 { fixedWidth } else { measuredW }
+  let innerW = max(0.0, effectiveW - 6.0)
+  let segW = if innerW > 0.0 { (innerW - gap * float(count - 1)) / float(count) } else { 0.0 }
+  let showSlidingPill = segW > 0.0
+  View {
+    padding: 3; radius: 11; clip: true; background: trackBg
+    on layout(frame) {
+      if frame.width > 0.0 && abs(frame.width - measuredW) > 0.5 {
+        measuredW = frame.width
+      }
+    }
+    if showSlidingPill {
+      View {
+        absolute: true; left: 3; top: 3; width: segW; height: 34; radius: 8
+        background: activeBg
+        transform: Transform(x: slidePos * (segW + gap))
+        a11yHidden: true
+      }
+    }
+    Row {
+      gap: gap
+      for (i, opt) in options.enumerated() key opt.id {
+        SegmentButton(opt.title, opt.id == selectedId, !showSlidingPill) {
+          on choose {
+            animate(theme.motion(theme.tabSlide, env.reduceMotion)) {
+              slidePos = float(i)
+            }
+            emit choose(opt.id)
+          }
+        }
+      }
+    }
+  }
+}

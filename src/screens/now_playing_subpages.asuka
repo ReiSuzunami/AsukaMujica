@@ -64,28 +64,35 @@ component QueueRow(item: mygo_core.QueueTrack, index: int, active: bool) {
   let pal = player.albumPalette
   let rowRef = Ref()
   Row {
-    ref: rowRef
-    minHeight: 60; margin: [0, 16]; padding: [8, 8]; radius: 12; clip: true; gap: 12; align: .center
+    minHeight: 60; margin: [0, 16]; padding: [8, 4, 8, 8]; radius: 12; clip: true; gap: 4; align: .center
     background: if active { theme.hexColor(pal.primaryContainer, .accent).opacity(0.32) } else { #00000000 }
-    opacity: if rowRef.pressed { 0.72 } else { 1.0 }
-    on press { emit play }
-    View {
-      width: 48; height: 48
-      components.Artwork(item.pluginId, item.artworkUrl) { seedKey: item.trackId; monogram: item.title.slice(0, 1); size: 48; cornerRadius: 8 }
-      if active {
-        Row {
-          absolute: true; right: 0; bottom: 0; width: 20; height: 20; radius: 10; align: .center; justify: .center
-          background: theme.hexColor(pal.primary, .accent)
-          Symbol(if p.playing { "waveform" } else { "pause.fill" }) { width: 12; height: 12; color: theme.hexColor(pal.onPrimary, .label) }
+    Row {
+      ref: rowRef
+      grow: 1; minWidth: 0; gap: 12; align: .center; radius: 10; clip: true
+      opacity: if rowRef.pressed { 0.72 } else { 1.0 }
+      on press { emit play }
+      View {
+        width: 48; height: 48
+        components.Artwork(item.pluginId, item.artworkUrl) { seedKey: item.trackId; monogram: item.title.slice(0, 1); size: 48; cornerRadius: 8 }
+        if active {
+          Row {
+            absolute: true; right: 0; bottom: 0; width: 20; height: 20; radius: 10; align: .center; justify: .center
+            background: theme.hexColor(pal.primary, .accent)
+            Symbol(if p.playing { "waveform" } else { "pause.fill" }) { width: 12; height: 12; color: theme.hexColor(pal.onPrimary, .label) }
+          }
         }
       }
+      Column {
+        grow: 1; minWidth: 0
+        Text(item.title) { lines: 1; font: Font(style: .headline, weight: .medium); color: theme.hexColor(pal.onSurface, .label) }
+        Text(item.artist) { lines: 1; font: .footnote; color: theme.hexColor(pal.onSurfaceVariant, .secondaryLabel) }
+      }
     }
-    Column {
-      grow: 1; minWidth: 0
-      Text(item.title) { lines: 1; font: Font(style: .headline, weight: .medium); color: theme.hexColor(pal.onSurface, .label) }
-      Text(item.artist) { lines: 1; font: .footnote; color: theme.hexColor(pal.onSurfaceVariant, .secondaryLabel) }
+    components.MoreMenuButton([components.MenuItem(id: "remove", title: tr.trackRemoveFromQueue(), icon: "trash", destructive: true)]) {
+      palette: pal
+      iconColor: theme.hexColor(pal.onSurfaceVariant, .secondaryLabel)
+      on select(id) { if id == "remove" { emit remove } }
     }
-    Button("") { style: theme.iconButton; variant: .plain; color: theme.hexColor(pal.onSurfaceVariant, .secondaryLabel); label: tr.sourceMore(); icon: "ellipsis"; menu: [.button(title: tr.trackRemoveFromQueue(), icon: "trash", role: .destructive, run: () => { emit remove })] }
   }
 }
 

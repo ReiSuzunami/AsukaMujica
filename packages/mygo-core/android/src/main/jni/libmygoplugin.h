@@ -130,6 +130,7 @@ extern void mygo_close_plugin(char* pluginID);
 extern void mygo_close_all(void);
 extern char* mygo_remove_plugin(char* pluginID);
 extern char* mygo_community_search(char* query, int page);
+extern char* mygo_community_refresh(char* query, int page);
 extern char* mygo_check_update(char* pluginID);
 extern char* mygo_fetch_repo(char* repo);
 extern char* mygo_open_local(char* path);

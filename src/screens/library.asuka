@@ -64,20 +64,20 @@ pub screen Library {
       .button(title: signOutTitle, icon: "rectangle.portrait.and.arrow.right", role: .destructive, run: () => { report(await app.signOut(p.id)) }),
     ])
   }
-  fn playlistActions(p: models.PluginSnapshot, pl: models.Playlist) -> [Action] {
-    var items: [Action] = []
-    if p.can("renamePlaylist") { items.push(.button(title: tr.libraryRename(), run: () => { editing = pl.id; name = pl.name })) }
-    if p.can("deletePlaylist") {
-      items.push(.button(title: tr.libraryDelete(), role: .destructive, run: () => {
-        alert(deletePrompt, message: pl.name, actions: [.button(title: tr.actionCancel(), role: .cancel), .button(title: tr.libraryDelete(), role: .destructive, run: () => { await change(p.id, "deletePlaylist", ["id": pl.id]) })])
-      }))
-    }
+  fn playlistMenuItems(p: models.PluginSnapshot) -> [components.MenuItem] {
+    var items: [components.MenuItem] = []
+    if p.can("renamePlaylist") { items.push(components.MenuItem(id: "rename", title: tr.libraryRename(), icon: "pencil")) }
+    if p.can("deletePlaylist") { items.push(components.MenuItem(id: "delete", title: tr.libraryDelete(), icon: "trash", destructive: true)) }
     return items
   }
-  title: tr.tabLibrary()
-  toolbar {
-    Button(tr.appSettingsTitle()) { style: theme.iconButton; icon: "gearshape"; on press { app.openSettings() } }
+  fn handlePlaylistMenu(p: models.PluginSnapshot, pl: models.Playlist, id: string) {
+    if id == "rename" {
+      animate(theme.motion(theme.effectsDefault, env.reduceMotion)) { editing = pl.id; name = pl.name }
+    } else if id == "delete" {
+      alert(deletePrompt, message: pl.name, actions: [.button(title: tr.actionCancel(), role: .cancel), .button(title: tr.libraryDelete(), role: .destructive, run: () => { await change(p.id, "deletePlaylist", ["id": pl.id]) })])
+    }
   }
+  title: tr.tabLibrary()
   if let p = active, app.accountFor(p.id).isNone() && code == "signIn" {
     Column { grow: 1
       FallbackSourceRow(2)
@@ -148,12 +148,14 @@ pub screen Library {
             if p.can("createPlaylist") {
               components.CircleAction("plus", tr.libraryCreatePlaylist()) {
                 emphasized: true
-                on activate { editing = "+"; name = "" }
+                on activate { animate(theme.motion(theme.effectsDefault, env.reduceMotion)) { editing = "+"; name = "" } }
               }
             }
           }
           if !editing.isEmpty() {
-            Column { style: theme.card; margin: [0, side]; background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
+            Column {
+              style: theme.card; margin: [0, side]; background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
+              transition: if env.reduceMotion { Transition(fade: true) } else { Transition(fade: true, y: -6) }
               TextField { bind text: name; placeholder: tr.libraryPlaylistName() }
               Row { gap: 8
                 Button(if editing == "+" { tr.libraryCreate() } else { tr.libraryRename() }) {
@@ -162,7 +164,7 @@ pub screen Library {
                     if editing == "+" { await change(p.id, "createPlaylist", ["name": name.trim()]) } else { await change(p.id, "renamePlaylist", ["id": editing, "name": name.trim()]) }
                   }
                 }
-                Button(tr.actionCancel()) { grow: 1; basis: 0; minHeight: 48; variant: .bordered; on press { editing = "" } }
+                Button(tr.actionCancel()) { grow: 1; basis: 0; minHeight: 48; variant: .bordered; on press { animate(theme.motion(theme.effectsDefault, env.reduceMotion)) { editing = "" } } }
               }
             }
           }
@@ -175,10 +177,9 @@ pub screen Library {
                 on open { push(Detail(.playlist(pluginId: p.id, id: pl.id, title: pl.name))) }
               }
               if pl.mine && !pl.fixed && (p.can("renamePlaylist") || p.can("deletePlaylist")) {
-                Button("") {
-                  style: theme.iconButton; margin: [0, side - 12.0, 0, 0]; label: tr.sourceMore()
-                  icon: "ellipsis"
-                  menu: playlistActions(p, pl)
+                components.MoreMenuButton(playlistMenuItems(p)) {
+                  marginEnd: side - 12.0
+                  on select(id) { handlePlaylistMenu(p, pl, id) }
                 }
               }
             }

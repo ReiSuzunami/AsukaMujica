@@ -64,6 +64,7 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
     private val list = RecyclerView(context)
     private val chip = LyricsBackChip(context, ::dp)
     private val empty = TextView(context)
+    private val quietOverlay = LyricsQuietOverlay(context, ::dp, listOf(list, empty)) { events.tapHotComment() }
     private val rowPainter = LyricsRowPainter(controller, ::dp)
     private val dots = LyricsInterludeDots(this, list, layoutManager, ::dp, { shownActive }, { interlude })
 
@@ -118,6 +119,13 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
         empty.isClickable = true
         empty.setOnClickListener { events.tapEmpty() }
         addView(empty, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        addView(
+            quietOverlay.view,
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER).apply {
+                leftMargin = dp(24f).toInt()
+                rightMargin = dp(24f).toInt()
+            },
+        )
 
         refreshColors()
         updateEmpty()
@@ -135,9 +143,24 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
         followPaused = false
         removeCallbacks(resumeFollow)
         setChipVisible(false)
+        quietOverlay.rebuildSpans(controller.lines, controller.isUnsynced)
         updateEmpty()
         refreshActive(forceInstant = true)
     }
+
+    fun setDurationMs(v: Long) {
+        if (quietOverlay.setDurationMs(v, controller.lines, controller.isUnsynced)) refreshActive()
+    }
+
+    fun setHotCommentsJson(v: String) {
+        if (quietOverlay.setHotCommentsJson(v)) refreshActive()
+    }
+
+    fun setShowHotComments(v: Boolean) {
+        if (quietOverlay.setEnabled(v)) refreshActive()
+    }
+
+    fun setHotCommentLabel(v: String) = quietOverlay.setLabel(v)
 
     fun setPositionMs(v: Long) {
         positionMs = max(0L, v)
@@ -212,10 +235,10 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
         val ctx = ThemePalette.themedFor(this)
         activeColor = ColorHex.parse(activeColorProp) ?: ThemePalette.color(ctx, ThemePalette.Role.ON_SURFACE)
         inactiveColor = ColorHex.parse(inactiveColorProp) ?: activeColor
-        chip.setColors(
-            bg = ColorHex.parse(chipBgProp) ?: ThemePalette.color(ctx, ThemePalette.Role.SECONDARY_CONTAINER),
-            fg = ColorHex.parse(chipFgProp) ?: ThemePalette.color(ctx, ThemePalette.Role.ON_SECONDARY_CONTAINER),
-        )
+        val chipBg = ColorHex.parse(chipBgProp) ?: ThemePalette.color(ctx, ThemePalette.Role.SECONDARY_CONTAINER)
+        val chipFg = ColorHex.parse(chipFgProp) ?: ThemePalette.color(ctx, ThemePalette.Role.ON_SECONDARY_CONTAINER)
+        chip.setColors(bg = chipBg, fg = chipFg)
+        quietOverlay.setColors(activeColor, chipBg, chipFg)
         empty.setTextColor(ColorHex.parse(inactiveColorProp) ?: ThemePalette.color(ctx, ThemePalette.Role.ON_SURFACE_VARIANT))
         dots.setColor(activeColor)
         applyRowStates(animate = false)
@@ -273,11 +296,13 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
             }
             if (!followPaused) focus.scrollToActive(smooth = animate, afterLayout = laneChanged)
         }
+        quietOverlay.sync(pos, followPaused, instant = reduceMotion || !live || forceInstant)
         if (!live) return
         val delay = when {
             controller.lockIndex >= 0 -> 120L
             !playing -> return
-            else -> controller.nextBoundary(pos)?.let { (it - pos).coerceIn(16L, 3000L) } ?: return
+            else -> listOfNotNull(controller.nextBoundary(pos), quietOverlay.nextBoundary(pos, followPaused))
+                .filter { it > pos }.minOrNull()?.let { (it - pos).coerceIn(16L, 3000L) } ?: return
         }
         postDelayed(tick, delay)
     }
@@ -304,6 +329,7 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
         if (followPaused == v) return
         followPaused = v
         applyRowStates(animate = false)
+        quietOverlay.sync(estimatedPosition(), followPaused, instant = reduceMotion || !live)
     }
 
     // ---- browsing ------------------------------------------------------------------------------------
@@ -397,6 +423,7 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
         cancelWaves()
         applyRowStates(animate = false)
         chip.hideNow()
+        quietOverlay.hideNow()
         super.onDetachedFromWindow()
     }
 
@@ -453,4 +480,8 @@ internal class MyGoLyricsViewImpl(events: MyGoLyricsViewEvents) : MyGoLyricsView
     override fun setBackToCurrentLabel(value: String) = root.setBackToCurrentLabel(value)
     override fun setEmptyLabel(value: String) = root.setEmptyLabel(value)
     override fun setLyricsStyle(value: String) = root.setStyle(value)
+    override fun setDurationMs(value: Long) = root.setDurationMs(value)
+    override fun setHotCommentsJson(value: String) = root.setHotCommentsJson(value)
+    override fun setShowHotComments(value: Boolean) = root.setShowHotComments(value)
+    override fun setHotCommentLabel(value: String) = root.setHotCommentLabel(value)
 }

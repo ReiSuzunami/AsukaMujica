@@ -1,8 +1,28 @@
 import mygo_core
 import std/qrcode
+import ../models
+
+/// Normalizes persisted appearance mode strings into "system", "light", or "dark".
+pub fn normalizeThemeMode(raw: string) -> string = match raw {
+  "light" => "light"
+  "dark" => "dark"
+  _ => "system"
+}
+
+/// Resolves the active plugin ID after discovery: preserves the saved selection
+/// when still installed, otherwise falls back to the first installed source.
+pub fn resolveSelectedPluginId(savedId: string, list: [models.PluginSnapshot]) -> string {
+  if list.isEmpty() { return "" }
+  if !savedId.isEmpty() && list.find(p => p.id == savedId).isSome() { return savedId }
+  return list[0].id
+}
 
 fn bridgeHaptic(kind: string) {
   do { let host = try mygo_core.MyGoHost(); try host.haptic(kind) } catch _ {}
+}
+
+fn bridgePrepareThemeTransition() {
+  do { let host = try mygo_core.MyGoHost(); try host.prepareThemeTransition() } catch _ {}
 }
 
 fn bridgeAnimatorDurationScale() -> float {
@@ -129,6 +149,45 @@ async fn bridgeSearchCommunity(query: string, page: int) -> mygo_core.CallResult
   } catch e { return failResult("internalError", e.message) }
 }
 
+async fn bridgeRefreshCommunity(query: string, page: int) -> mygo_core.CallResult {
+  do {
+    let market = try mygo_core.MyGoMarket()
+    return try await market.refreshCommunity(query, page)
+  } catch e { return failResult("internalError", e.message) }
+}
+
+fn bridgeAppVersion() -> string {
+  do {
+    let host = try mygo_core.MyGoHost()
+    let v = try host.appVersion()
+    return if !v.isEmpty() { v } else { "0.1.1" }
+  } catch _ { return "0.1.1" }
+}
+
+async fn bridgeCheckAppUpdate(force: bool) -> mygo_core.CallResult {
+  do {
+    let host = try mygo_core.MyGoHost()
+    return try await host.checkAppUpdate(force)
+  } catch e { return failResult("internalError", e.message) }
+}
+
+fn bridgeOpenExternalUrl(url: string) -> bool {
+  do { let host = try mygo_core.MyGoHost(); return try host.openExternalUrl(url) } catch _ { return false }
+}
+
+/// Normalizes persisted seekbar style into "wavy" or "smoke".
+pub fn normalizeSeekbarStyle(raw: string) -> string = if raw == "smoke" { "smoke" } else { "wavy" }
+
+/// Normalizes persisted crossfade duration into 0..10000 ms.
+pub fn normalizeCrossfadeMs(ms: int) -> int = max(0, min(ms, 10000))
+
+/// Formats a version string with a single leading "v".
+pub fn formatVersionTag(raw: string) -> string {
+  let trimmed = raw.trim()
+  if trimmed.isEmpty() { return "v0.1.1" }
+  return if trimmed.hasPrefix("v", ignoreCase: true) { trimmed } else { "v{trimmed}" }
+}
+
 fn bridgeDiscardPendingSync(pendingId: string) {
   do { let market = try mygo_core.MyGoMarket(); try market.discardPending(pendingId) } catch _ {}
 }
@@ -137,5 +196,26 @@ async fn bridgeCheckUpdate(pluginId: string) -> mygo_core.CallResult {
   do {
     let market = try mygo_core.MyGoMarket()
     return try await market.checkUpdate(pluginId)
+  } catch e { return failResult("internalError", e.message) }
+}
+
+async fn bridgeFetchRepo(repo: string) -> mygo_core.CallResult {
+  do {
+    let market = try mygo_core.MyGoMarket()
+    return try await market.fetchRepo(repo)
+  } catch e { return failResult("internalError", e.message) }
+}
+
+async fn bridgePickLocalPlugin() -> mygo_core.CallResult {
+  do {
+    let market = try mygo_core.MyGoMarket()
+    return try await market.pickLocalPlugin()
+  } catch e { return failResult("internalError", e.message) }
+}
+
+async fn bridgeConfirmInstall(pendingId: string, dataMode: int) -> mygo_core.CallResult {
+  do {
+    let market = try mygo_core.MyGoMarket()
+    return try await market.confirmInstall(pendingId, dataMode)
   } catch e { return failResult("internalError", e.message) }
 }

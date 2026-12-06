@@ -1,4 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="mygo_playback_channel_name">播放控制</string>
+    <string name="mygo_action_like">喜欢</string>
+    <string name="mygo_action_unlike">取消喜欢</string>
+    <string name="mygo_action_mode_sequence">顺序播放</string>
+    <string name="mygo_action_mode_repeat_all">列表循环</string>
+    <string name="mygo_action_mode_repeat_one">单曲循环</string>
+    <string name="mygo_action_mode_shuffle">随机播放</string>
 </resources>

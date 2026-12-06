@@ -19,10 +19,22 @@ internal class PluginSnapshots {
     /** permissions.network of each plugin, from the engine's last snapshots of it. */
     private val networkPermissions = ConcurrentHashMap<String, List<String>>()
 
+    /** Declared method exports of each plugin (e.g. "like", "isLiked", "comments"). */
+    private val pluginExports = ConcurrentHashMap<String, Set<String>>()
+
+    /** Plugins with a deferred hot-update waiting for session release at a track boundary. */
+    private val pendingSwaps = ConcurrentHashMap<String, Boolean>()
+
     /** The engine's last PluginSnapshot JSON of each plugin. */
     private val snapshots = ConcurrentHashMap<String, String>()
 
     fun snapshot(pluginId: String): String? = snapshots[pluginId]
+
+    fun exports(pluginId: String): Set<String> = pluginExports[pluginId].orEmpty()
+
+    fun can(pluginId: String, method: String): Boolean = method in exports(pluginId)
+
+    fun hasPendingSwap(pluginId: String): Boolean = pendingSwaps[pluginId] == true
 
     fun rememberSnapshots(json: String) {
         try {
@@ -44,6 +56,14 @@ internal class PluginSnapshots {
         if (id.isEmpty()) return
         val arr = snap.optJSONObject("permissions")?.optJSONArray("network")
         networkPermissions[id] = if (arr == null) emptyList() else List(arr.length()) { arr.optString(it) }
+        val expArr = snap.optJSONArray("exports")
+        pluginExports[id] = if (expArr == null) emptySet() else buildSet(expArr.length()) {
+            for (i in 0 until expArr.length()) {
+                val m = expArr.optString(i)
+                if (m.isNotEmpty()) add(m)
+            }
+        }
+        pendingSwaps[id] = snap.optBoolean("pendingSwap", false)
         snapshots[id] = snap.toString()
     }
 
@@ -73,6 +93,8 @@ internal class PluginSnapshots {
     /** A removed plugin's permissions and snapshot forgotten. */
     fun forget(pluginId: String) {
         networkPermissions.remove(pluginId)
+        pluginExports.remove(pluginId)
+        pendingSwaps.remove(pluginId)
         snapshots.remove(pluginId)
     }
 
@@ -101,6 +123,12 @@ internal class MarketStaging {
     suspend fun searchCommunity(query: String, page: Long): CallResult = callResult {
         withContext(Dispatchers.IO) {
             unwrap(NativeBridge.communitySearch(query, page.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()))
+        }
+    }
+
+    suspend fun refreshCommunity(query: String, page: Long): CallResult = callResult {
+        withContext(Dispatchers.IO) {
+            unwrap(NativeBridge.communityRefresh(query, page.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()))
         }
     }
 

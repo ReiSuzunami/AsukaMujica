@@ -155,14 +155,22 @@ pub component PluginSettingsBody(pluginId: string) {
           }
         }
         Column { margin: [16, 0, 0, 0]; radius: theme.segmentedCorners(0, 1); background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
-          ToggleLine(tr.settingsDiagnosticsToggle(), showDiag) { on change(v) { showDiag = v } }
+          ToggleLine(tr.settingsDiagnosticsToggle(), showDiag) {
+            on change(v) {
+              animate(theme.motion(theme.effectsDefault, env.reduceMotion)) { showDiag = v }
+            }
+          }
         }
         if showDiag {
-          Text(tr.settingsDiagnostics()) { style: theme.pageSection }
-          Column { style: theme.card; background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
-          Text(tr.settingsDiagVersion(version: p.meta().version))
-          Text(tr.settingsDiagOrigin(origin: p.origin?.repo ?? tr.confirmOriginLocal()))
-          if !p.exports.isEmpty() { Text(tr.settingsDiagExports(count: "{p.exports.count()}", list: p.exports.joined(separator: ", "))) }
+          Column {
+            gap: 8
+            transition: if env.reduceMotion { Transition(fade: true) } else { Transition(fade: true, y: -4) }
+            Text(tr.settingsDiagnostics()) { style: theme.pageSection }
+            Column { style: theme.card; background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
+              Text(tr.settingsDiagVersion(version: p.meta().version))
+              Text(tr.settingsDiagOrigin(origin: p.origin?.repo ?? tr.confirmOriginLocal()))
+              if !p.exports.isEmpty() { Text(tr.settingsDiagExports(count: "{p.exports.count()}", list: p.exports.joined(separator: ", "))) }
+            }
           }
         }
       }

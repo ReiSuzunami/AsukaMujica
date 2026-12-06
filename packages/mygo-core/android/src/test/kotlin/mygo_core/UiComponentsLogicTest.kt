@@ -5,6 +5,7 @@ import mygo_core.player.PlayQueue
 import mygo_core.ui.LoadingIndicatorSpec
 import mygo_core.ui.MyGoIconSpec
 import mygo_core.ui.PlayButtonMotion
+import mygo_core.ui.StackMotionMath
 import mygo_core.ui.WindowPolish
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -18,10 +19,10 @@ class UiComponentsLogicTest {
 
     @Test
     fun iconNamesResolveWithAliases() {
-        for (n in listOf("lyrics", "shuffle", "repeat", "repeat_one", "queue_add", "album", "music_note")) {
+        for (n in listOf("lyrics", "shuffle", "sequence", "repeat", "repeat_one", "queue_add", "album", "music_note", "headphones", "bluetooth")) {
             assertEquals(n, MyGoIconSpec.resolveMyGoIconName(n))
         }
-        assertEquals(7, MyGoIconSpec.NAMES.size)
+        assertEquals(10, MyGoIconSpec.NAMES.size)
         assertEquals("repeat_one", MyGoIconSpec.resolveMyGoIconName("repeat.1"))
         assertEquals("queue_add", MyGoIconSpec.resolveMyGoIconName("playlist_add"))
         assertEquals("music_note", MyGoIconSpec.resolveMyGoIconName("music.note"))
@@ -67,9 +68,10 @@ class UiComponentsLogicTest {
     fun opaqueNavBarOnlyBeforeAndroid81() {
         for (sdk in 24..26) assertTrue("API $sdk", WindowPolish.shouldForceOpaqueNavBar(sdk))
         for (sdk in 27..36) assertFalse("API $sdk", WindowPolish.shouldForceOpaqueNavBar(sdk))
-        // Headless (no Asuka host): installing and polishing are no-ops, never a throw.
+        // Headless (no Asuka host): installing, polishing, and theme fade prep are no-ops, never a throw.
         WindowPolish.install()
         WindowPolish.polishWindow()
+        WindowPolish.prepareThemeTransition()
     }
 
     @Test
@@ -244,5 +246,27 @@ class UiComponentsLogicTest {
         assertEquals(Triple(280, 42, 56), WindowPolish.bottomNavMetricsPx(3.5f))
         // Non-positive density clamps cleanly to 0.5x floor
         assertEquals(Triple(40, 6, 8), WindowPolish.bottomNavMetricsPx(0f))
+    }
+
+    @Test
+    fun stackMotionMathIsSymmetricalForLtrAndRtl() {
+        assertEquals(1000f, StackMotionMath.pushEnterStartX(1000f, rtl = false), 0.01f)
+        assertEquals(-1000f, StackMotionMath.pushEnterStartX(1000f, rtl = true), 0.01f)
+        assertEquals(-220f, StackMotionMath.parallaxOffsetX(1000f, rtl = false), 0.01f)
+        assertEquals(220f, StackMotionMath.parallaxOffsetX(1000f, rtl = true), 0.01f)
+        assertEquals(1000f, StackMotionMath.popExitEndX(1000f, rtl = false), 0.01f)
+        assertEquals(-1000f, StackMotionMath.popExitEndX(1000f, rtl = true), 0.01f)
+        assertEquals(0f, StackMotionMath.pushEnterStartX(0f, rtl = false), 0.01f)
+        assertEquals(54f, StackMotionMath.barShiftPx(3f, push = true, rtl = false), 0.01f)
+        assertEquals(-54f, StackMotionMath.barShiftPx(3f, push = false, rtl = false), 0.01f)
+        assertEquals(-54f, StackMotionMath.barShiftPx(3f, push = true, rtl = true), 0.01f)
+        assertEquals(54f, StackMotionMath.barShiftPx(3f, push = false, rtl = true), 0.01f)
+        // Predictive-back drag detection and monotonic exit scale clamping.
+        assertFalse(StackMotionMath.isPredictiveBackDrag(1.0f))
+        assertFalse(StackMotionMath.isPredictiveBackDrag(0.995f))
+        assertTrue(StackMotionMath.isPredictiveBackDrag(0.96f))
+        assertEquals(0.94f, StackMotionMath.predictiveBackEndScale(0.98f), 0.001f)
+        assertEquals(0.90f, StackMotionMath.predictiveBackEndScale(0.90f), 0.001f)
+        assertEquals(0.50f, StackMotionMath.predictiveBackEndScale(0.20f), 0.001f)
     }
 }

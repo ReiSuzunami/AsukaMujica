@@ -29,12 +29,16 @@ pub store PlayerStore {
   pub state sheetPullDelta = 0.0
   pub state sheetPullGen = 0
   pub state lyricsJson = "[]"
+  pub state hotCommentsJson = "[]"
+  state hotCommentsTrackKey = ""
+  state hotCommentsSeq = 0
   state trackUrls: [string: string] = [:]
   pub state fallbackArtworkPath = ""
   state fallbackKey = ""
   pub state albumPalette = theme.albumPaletteFromTokens(theme.systemTokens(false))
   pub state albumPaletteKey = ""
   state albumPaletteEnv = ""
+  pub state audioOutput = mygo_core.AudioOutputDevice()
 
   pub fn cancelSheetPull() {
     sheetPullActive = false
@@ -52,11 +56,34 @@ pub store PlayerStore {
   }
 
   pub fn applyPlaybackSnapshot(st: mygo_core.PlaybackState) {
+    let prevKey = trackKey()
+    let prevLikeKnown = playback.likeKnown
     if positionMs != st.positionMs { positionMs = st.positionMs }
     var structural = st
     structural.positionMs = playback.positionMs
     if structural != playback { playback = st }
+    // Mirror notification heart presses and failed rollbacks back into the UI store.
+    let key = if st.pluginId.isEmpty() || st.trackId.isEmpty() { "" } else { "{st.pluginId}|{st.trackId}" }
+    if !key.isEmpty() && st.likeSupported && (!likePending || likedTrackKey != key) {
+      if st.likeKnown {
+        if likedTrackKey != key || liked != st.liked || !likedKnown {
+          likedTrackKey = key; liked = st.liked; likedKnown = true
+        }
+      } else if prevKey == key && prevLikeKnown && likedTrackKey == key {
+        liked = st.liked; likedKnown = false
+      }
+    }
   }
+
+  /// Pushes audio fade, crossfade, and loudness normalization settings to MediaSessionService.
+  pub fn applyAudioSettings(fadeEnabled: bool, crossfadeMs: int, normalizeEnabled: bool) {
+    playerSetFadeEnabled(fadeEnabled)
+    playerSetCrossfadeMs(crossfadeMs)
+    playerSetNormalizeEnabled(normalizeEnabled)
+  }
+  pub fn setFadeEnabled(enabled: bool) { playerSetFadeEnabled(enabled) }
+  pub fn setCrossfadeMs(ms: int) { playerSetCrossfadeMs(ms) }
+  pub fn setNormalizeEnabled(enabled: bool) { playerSetNormalizeEnabled(enabled) }
 
   pub fn currentTrackUrl() -> string =
     resolveCurrentTrackUrl(playback.currentItemId, playback.queueIndex, playback.pluginId, playback.trackId, queue, trackKey(), trackUrls)
@@ -176,6 +203,25 @@ pub store PlayerStore {
     } catch _ {}
   }
 
+  /// Observes live Android audio output device switches while NowPlaying is visible.
+  pub async fn watchAudioOutputLoop() {
+    do {
+      let player = try mygo_core.MyGoPlayer()
+      audioOutput = try player.currentAudioOutput()
+      try await player.watchAudioOutput(dev => { if dev != audioOutput { audioOutput = dev } })
+    } catch _ {}
+  }
+
+  /// Opens Android's system Media Output Switcher (with OEM fallbacks).
+  pub fn openAudioOutputSwitcher() -> bool {
+    do {
+      let player = try mygo_core.MyGoPlayer()
+      return try player.openAudioOutputSwitcher()
+    } catch _ {
+      return false
+    }
+  }
+
   /// Synchronizes the service-owned queue whenever playback.queueVersion changes.
   pub async fn syncQueue() {
     do {
@@ -284,6 +330,7 @@ pub store PlayerStore {
       if trackKey() == key && likeSeq == querySeq && res.ok && !res.data.isEmpty() && res.data != "null" {
         if let m = try? json.decode<[string: bool]>(res.data) {
           liked = m[tid] ?? false; likedKnown = true; likedSignInTick = queryTick
+          playerSyncLikedState(pid, tid, liked, true)
         }
       }
     } else {
@@ -291,51 +338,93 @@ pub store PlayerStore {
     }
   }
 
-  /// Replaces the service-owned queue with offline downloaded tracks and starts playback.
-  pub async fn playOfflineDownloads(items: [mygo_core.DownloadItem], startIndex: int, quality: string = "high") -> mygo_core.CallResult {
-    if items.isEmpty() { return failResult("notFound", "") }
-    let qTracks = items.map(i => toOfflineQueueTrack(i))
+  /// Loads page-0 hot comments once per track for interlude display when enabled and supported.
+  pub async fn loadHotComments(app: AppStore) {
+    await loadHotCommentsWith(app, (pid, method, params) => await app.callPlugin(pid, method, params))
+  }
+
+  pub async fn loadHotCommentsWith(
+    app: AppStore,
+    invoke: async fn(string, string, string) -> mygo_core.CallResult,
+  ) {
+    let key = trackKey()
+    if !app.interludeHotComments || key.isEmpty() {
+      hotCommentsSeq += 1; hotCommentsJson = "[]"; hotCommentsTrackKey = ""
+      return
+    }
+    let pid = playback.pluginId
+    let tid = playback.trackId
+    if pid == offlinePluginId() {
+      hotCommentsSeq += 1; hotCommentsJson = "[]"; hotCommentsTrackKey = key
+      return
+    }
+    let snap = app.pluginById(pid)
+    if snap.isNone() || !snap!.can("comments") {
+      if hotCommentsTrackKey != key { hotCommentsSeq += 1; hotCommentsJson = "[]"; hotCommentsTrackKey = "" }
+      return
+    }
+    if hotCommentsTrackKey == key { return }
+    hotCommentsSeq += 1
+    let seq = hotCommentsSeq
+    hotCommentsTrackKey = key
+    hotCommentsJson = "[]"
+    let res = await invoke(pid, "comments", json.encode(CommentsPageParam(trackId: tid, offset: 0)))
+    if trackKey() != key || hotCommentsSeq != seq { return }
+    if !res.ok {
+      hotCommentsTrackKey = ""
+      return
+    }
+    if let page = try? json.decode<models.CommentPage>(res.data), !page.comments.isEmpty() {
+      hotCommentsJson = json.encode(page.comments)
+    }
+  }
+
+  async fn setQueueTracks(qTracks: [mygo_core.QueueTrack], startIndex: int, quality: string) -> mygo_core.CallResult {
+    if qTracks.isEmpty() { return failResult("notFound", "") }
     let res = await playerSetQueueAndPlay(qTracks, max(0, min(startIndex, qTracks.count() - 1)), quality)
     if res.ok { await syncQueue() }
     return res
   }
 
-  pub async fn enqueueOfflineNext(item: mygo_core.DownloadItem) -> mygo_core.CallResult {
-    let res = await playerEnqueueNext(toOfflineQueueTrack(item))
+  async fn enqueueQueueTrack(track: mygo_core.QueueTrack) -> mygo_core.CallResult {
+    let res = await playerEnqueueNext(track)
     if res.ok { await syncQueue() }
     return res
   }
 
-  pub async fn appendOfflineDownloads(items: [mygo_core.DownloadItem]) -> mygo_core.CallResult {
-    if items.isEmpty() { return failResult("notFound", "") }
-    let res = await playerAppendToQueue(items.map(i => toOfflineQueueTrack(i)))
+  async fn appendQueueTracks(qTracks: [mygo_core.QueueTrack]) -> mygo_core.CallResult {
+    if qTracks.isEmpty() { return failResult("notFound", "") }
+    let res = await playerAppendToQueue(qTracks)
     if res.ok { await syncQueue() }
     return res
   }
+
+  /// Replaces the service-owned queue with offline downloaded tracks and starts playback.
+  pub async fn playOfflineDownloads(items: [mygo_core.DownloadItem], startIndex: int, quality: string = "high") -> mygo_core.CallResult =
+    await setQueueTracks(items.map(i => toOfflineQueueTrack(i)), startIndex, quality)
+
+  pub async fn enqueueOfflineNext(item: mygo_core.DownloadItem) -> mygo_core.CallResult =
+    await enqueueQueueTrack(toOfflineQueueTrack(item))
+
+  pub async fn appendOfflineDownloads(items: [mygo_core.DownloadItem]) -> mygo_core.CallResult =
+    await appendQueueTracks(items.map(i => toOfflineQueueTrack(i)))
 
   /// Replaces the service-owned queue and begins playback at startIndex.
   pub async fn playTracks(pluginId: string, tracks: [models.Track], startIndex: int, remoteMode: bool, quality: string = "high") -> mygo_core.CallResult {
     if tracks.isEmpty() { return failResult("notFound", "") }
     rememberTracks(pluginId, tracks)
-    let qTracks = tracks.map(t => toQueueTrack(pluginId, t, remoteMode))
-    let res = await playerSetQueueAndPlay(qTracks, max(0, min(startIndex, qTracks.count() - 1)), quality)
-    if res.ok { await syncQueue() }
-    return res
+    return await setQueueTracks(tracks.map(t => toQueueTrack(pluginId, t, remoteMode)), startIndex, quality)
   }
 
   pub async fn enqueueNext(pluginId: string, track: models.Track, remoteMode: bool) -> mygo_core.CallResult {
     rememberTracks(pluginId, [track])
-    let res = await playerEnqueueNext(toQueueTrack(pluginId, track, remoteMode))
-    if res.ok { await syncQueue() }
-    return res
+    return await enqueueQueueTrack(toQueueTrack(pluginId, track, remoteMode))
   }
 
   pub async fn appendTracks(pluginId: string, tracks: [models.Track], remoteMode: bool) -> mygo_core.CallResult {
     if tracks.isEmpty() { return failResult("notFound", "") }
     rememberTracks(pluginId, tracks)
-    let res = await playerAppendToQueue(tracks.map(t => toQueueTrack(pluginId, t, remoteMode)))
-    if res.ok { await syncQueue() }
-    return res
+    return await appendQueueTracks(tracks.map(t => toQueueTrack(pluginId, t, remoteMode)))
   }
 
   pub async fn removeFromQueue(itemId: string) -> mygo_core.CallResult {
@@ -388,9 +477,13 @@ pub store PlayerStore {
     let res = await write(target)
     if likeSeq != seq || likedTrackKey != key { return res }
     likePending = false
-    if res.ok && trackKey() == key { likedSignInTick = app.signInSuccessTick }
+    if res.ok && trackKey() == key {
+      likedSignInTick = app.signInSuccessTick
+      playerSyncLikedState(pid, tid, target, true)
+    }
     if !res.ok && trackKey() == key {
       animate(theme.effectsFast) { liked = prev; likedKnown = known }
+      playerSyncLikedState(pid, tid, prev, known)
       app.haptic("reject")
     }
     return res

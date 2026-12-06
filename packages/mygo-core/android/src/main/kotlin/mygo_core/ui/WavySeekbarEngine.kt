@@ -1,7 +1,10 @@
 package mygo_core.ui
 
+import android.view.View
 import kotlin.math.abs
 import kotlin.math.max
+import mygo_core.MyGoWavySeekbar
+import mygo_core.MyGoWavySeekbarEvents
 
 /**
  * The seekbar's proportions (dp) as plain JVM code: a sleek 4.5dp track
@@ -271,4 +274,28 @@ class WavySeekbarEngine {
     /** The wave at rest at full amplitude, no transition under way: ~60 Hz is enough. */
     fun steadyWave(): Boolean =
         amplitude >= 1f - EPS && abs(amplitude - targetAmplitude()) <= EPS && abs(thickness - targetThickness()) <= EPS
+}
+
+internal fun formatTime(ms: Long): String {
+    val total = max(0L, ms) / 1000
+    val h = total / 3600
+    val m = (total % 3600) / 60
+    val s = total % 60
+    val ss = if (s < 10) "0$s" else "$s"
+    return if (h > 0) "$h:${if (m < 10) "0$m" else "$m"}:$ss" else "$m:$ss"
+}
+
+internal class MyGoWavySeekbarImpl(events: MyGoWavySeekbarEvents) : MyGoWavySeekbar {
+    private val bar = WavySeekbarView(events.context, events)
+    override val view: View get() = bar
+    override fun setPositionMs(value: Long) = bar.setPositionMs(value)
+    override fun setDurationMs(value: Long) = bar.setDurationMs(value)
+    override fun setPlaying(value: Boolean) = bar.setPlaying(value)
+    override fun setCanSeek(value: Boolean) = bar.setCanSeek(value)
+    override fun setReduceMotion(value: Boolean) = bar.setReduceMotion(value)
+    override fun setActiveColor(value: String) = bar.setColors(active = value)
+    override fun setInactiveColor(value: String) = bar.setColors(inactive = value)
+    override fun setThumbColor(value: String) = bar.setColors(thumb = value)
+    override fun setTrackKey(value: String) = bar.setTrackKey(value)
+    override fun setSeekbarStyle(value: String) = bar.setSeekbarStyle(value)
 }

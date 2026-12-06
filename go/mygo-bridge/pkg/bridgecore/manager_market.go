@@ -58,6 +58,11 @@ func (m *Manager) Community(query string, page int) (*plugin.CommunityPage, erro
 	return plugin.Community(query, page)
 }
 
+// RefreshCommunity forces a revalidation of the community catalog cache.
+func (m *Manager) RefreshCommunity(query string, page int) (*plugin.CommunityPage, error) {
+	return plugin.CommunityRefresh(query, page)
+}
+
 // CheckUpdate checks whether an installed GitHub plugin has a newer release/commit
 // using the rate-limit-free 302 release / git info/refs path when unauthenticated.
 func (m *Manager) CheckUpdate(pluginID string) (*UpdateCheckResult, error) {

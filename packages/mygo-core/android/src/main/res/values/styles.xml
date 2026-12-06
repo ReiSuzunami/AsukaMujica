@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Widget.MyGo.PopupMenu" parent="Widget.Material3.PopupMenu">
+        <item name="android:popupBackground">@drawable/mygo_popup_menu_bg</item>
+        <item name="android:popupElevation">6dp</item>
+    </style>
+
+    <style name="Widget.MyGo.PopupMenu.ListPopupWindow" parent="Widget.Material3.PopupMenu.ListPopupWindow">
+        <item name="android:popupBackground">@drawable/mygo_popup_menu_bg</item>
+        <item name="android:popupElevation">6dp</item>
+    </style>
+
+    <style name="ThemeOverlay.MyGo.RoundedPopupMenu" parent="">
+        <item name="popupMenuBackground">@drawable/mygo_popup_menu_bg</item>
+        <item name="android:popupBackground">@drawable/mygo_popup_menu_bg</item>
+        <item name="popupMenuStyle">@style/Widget.MyGo.PopupMenu</item>
+        <item name="android:popupMenuStyle">@style/Widget.MyGo.PopupMenu</item>
+        <item name="android:contextPopupMenuStyle">@style/Widget.MyGo.PopupMenu</item>
+        <item name="listPopupWindowStyle">@style/Widget.MyGo.PopupMenu.ListPopupWindow</item>
+        <item name="android:listPopupWindowStyle">@style/Widget.MyGo.PopupMenu.ListPopupWindow</item>
+    </style>
+</resources>

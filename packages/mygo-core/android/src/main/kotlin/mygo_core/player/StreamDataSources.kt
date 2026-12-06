@@ -79,6 +79,10 @@ data class TrackStream(
     val mimeType: String? = null,
     /** The virtual ffmpeg relay stream() went through, released when playback leaves the track. */
     val relayInstanceId: Long? = null,
+    /** ReplayGain / loudness adjustment in dB reported by the plugin (0 when absent). */
+    val gainDb: Double = 0.0,
+    /** Linear sample peak reported by the plugin (0..1+, 0 when absent). */
+    val peak: Double = 0.0,
 )
 
 @OptIn(UnstableApi::class)

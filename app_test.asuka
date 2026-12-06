@@ -169,14 +169,14 @@ test "unavailable track row keeps icon-only trailing slot with accessible label"
   ui.expectNo("Unavailable")
 }
 
-test "app settings switches lyrics style between Spotify default and Apple Music" {
+test "app settings switches lyrics style between Compact default and Expressive" {
   let app = stores.AppStore()
   expect(app.lyricsStyle == "spotify")
   let ui = mount(screens.AppSettingsBody(), provide: [app, stores.PlayerStore()])
   ui.expect("Lyrics Style")
-  ui.tap("Apple Music")
+  ui.tap("Expressive")
   expect(app.lyricsStyle == "apple")
-  ui.tap("Spotify")
+  ui.tap("Compact")
   expect(app.lyricsStyle == "spotify")
 }
 
@@ -301,24 +301,27 @@ test "top banner source capsule follows real stack push/pop and font-scale fallb
   ui.tap("other")
   await ui.idle()
   expect(app.activePlugin()?.id == "other")
-  // Real stack push/pop via Library -> OfflineLibrary hides and restores Library's banner capsule.
+  // Real stack push/pop via Library -> OfflineLibrary hides and restores persistent top-right chrome.
+  app.activeTabIndex = 1
+  await ui.idle()
+  ui.expect("other"); ui.expect("App Settings")
   app.activeTabIndex = 2
   await ui.idle()
-  ui.expect("other")
+  ui.expect("other"); ui.expect("App Settings")
   ui.tap("Downloaded")
   await ui.idle()
   expect(!app.isAtTabRoot(2) && app.isAtTabRoot(0))
-  ui.expectNo("other")
+  ui.expectNo("other"); ui.expectNo("App Settings")
   app.activeTabIndex = 0
   await ui.idle()
-  ui.expect("other")
+  ui.expect("other"); ui.expect("App Settings")
   app.activeTabIndex = 2
   await ui.idle()
-  ui.expectNo("other")
+  ui.expectNo("other"); ui.expectNo("App Settings")
   ui.back()
   await ui.idle()
   expect(app.isAtTabRoot(2))
-  ui.expect("other")
+  ui.expect("other"); ui.expect("App Settings")
 }
 
 test "root-pinned MiniPlayer insets clear the 80dp bottom bar and 80dp rail cleanly" {
@@ -355,10 +358,10 @@ test "UtilityStack keeps lower stack pages alive across push and pop" {
   ui.toggle("Show Diagnostics")
   ui.expect("Isolated WebView")
   ui.tap("Music Sources")
-  // During the 170ms push transition, App Settings stays rendered underneath (no blank backdrop flash).
+  // During the 320ms push transition, App Settings stays rendered underneath (no blank backdrop flash).
   ui.expect("Installed Sources")
   ui.expect("Isolated WebView")
-  await sleep(230ms)
+  await sleep(380ms)
   await ui.idle()
   // Once settled, the covered page hides to prevent overdraw while staying mounted.
   ui.expect("Installed Sources")
@@ -372,4 +375,41 @@ test "UtilityStack keeps lower stack pages alive across push and pop" {
   // Returning to App Settings preserves its mounted Diagnostics toggle without re-mounting.
   ui.expect("Preferred Audio Quality")
   ui.expect("Isolated WebView")
+}
+
+test "app settings toggles fade, crossfade, loudness, smoke seekbar, interlude comments, and update sheet" {
+  let app = stores.AppStore()
+  expect(app.fadeEnabled && app.crossfadeMs == 0 && !app.normalizeEnabled)
+  expect(app.seekbarStyle == "wavy" && app.interludeHotComments && app.autoCheckUpdates)
+  let ui = mount(screens.AppSettingsBody(), provide: [app, stores.PlayerStore()])
+  ui.toggle("Smooth Play/Pause Fade")
+  expect(!app.fadeEnabled)
+  ui.toggle("Loudness Normalization")
+  expect(app.normalizeEnabled)
+  ui.toggle("Hot Comments in Interludes")
+  expect(!app.interludeHotComments)
+  ui.tap("4s")
+  expect(app.crossfadeMs == 4000)
+  ui.tap("Smoke Comet")
+  expect(app.seekbarStyle == "smoke")
+  ui.tap("Wavy")
+  expect(app.seekbarStyle == "wavy")
+  ui.toggle("Auto-Check for Updates")
+  expect(!app.autoCheckUpdates)
+
+  app.updateInfo = mygo_core.AppUpdateInfo(
+    currentVersion: "v0.1.0",
+    latestVersion: "v0.2.0",
+    hasUpdate: true,
+    releaseUrl: "https://github.com/ReiSuzunami/AsukaMujica/releases/tag/v0.2.0",
+    downloadUrl: "https://github.com/ReiSuzunami/AsukaMujica/releases/download/v0.2.0/app-arm64-v8a.apk",
+    releaseNotes: "Crossfade and Smoke Comet progress bar",
+  )
+  app.updateSheetOpen = true
+  let sheet = mount(components.UpdateAvailableSheet(), provide: app)
+  sheet.expect("Update Available")
+  sheet.expect("v0.1.0 → v0.2.0")
+  sheet.expect("Crossfade and Smoke Comet progress bar")
+  sheet.tap("Skip This Version")
+  expect(app.skippedUpdateVersion == "v0.2.0" && !app.updateSheetOpen)
 }

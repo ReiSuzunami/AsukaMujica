@@ -255,6 +255,13 @@ func mygo_community_search(query *C.char, page C.int) (ret *C.char) {
 	return cJSON(res, err)
 }
 
+//export mygo_community_refresh
+func mygo_community_refresh(query *C.char, page C.int) (ret *C.char) {
+	defer recoverCJSON(&ret)
+	res, err := mgr.RefreshCommunity(C.GoString(query), int(page))
+	return cJSON(res, err)
+}
+
 //export mygo_check_update
 func mygo_check_update(pluginID *C.char) (ret *C.char) {
 	defer recoverCJSON(&ret)

@@ -4,7 +4,7 @@ import ../theme
 
 component ControlGlyph(symbol: string, tint: Color, fgHex: string, dim: bool, glyphSize: float, glyphScale: float = 1.0, offsetX: float = 0.0, offsetY: float = 0.0) {
   View { opacity: if dim { 0.38 } else { 1.0 }; transform: Transform(x: offsetX, y: offsetY, scale: glyphScale)
-    if ["lyrics", "shuffle", "repeat", "repeat.1", "repeat_one", "queue_add", "album", "music_note"].contains(symbol) {
+    if ["lyrics", "shuffle", "sequence", "repeat", "repeat.1", "repeat_one", "queue_add", "album", "music_note", "headphones", "bluetooth"].contains(symbol) {
       mygo_core.MyGoIcon { name: symbol; sizeDp: glyphSize; width: glyphSize; height: glyphSize; color: fgHex; label: "" }
     } else { Symbol(symbol) { color: tint; width: glyphSize; height: glyphSize } }
   }
@@ -21,24 +21,13 @@ pub component IconControl(symbol: string, title: string) {
   prop fg: Color = .label
   prop bg: Color = #00000000
   prop dim = false
-  prop menuActions: [Action] = []
   event activate
   state tint = fg
   state surface = bg
   task(fg) { animate(theme.motion(theme.effectsFast, environment().reduceMotion)) { tint = fg } }
   task(bg) { animate(theme.motion(theme.effectsFast, environment().reduceMotion)) { surface = bg } }
   let useInnerBg = innerBgSize > 0.0
-  if !menuActions.isEmpty() {
-    Menu { radius: size / 2; clip: true; actions: menuActions; width: size; height: size; align: .center; justify: .center; role: .button; label: title
-      if useInnerBg {
-        Row { width: innerBgSize; height: innerBgSize; radius: innerBgSize / 2; background: surface; align: .center; justify: .center
-          ControlGlyph(symbol, tint, fgHex, dim, glyphSize, glyphScale, glyphOffsetX, glyphOffsetY)
-        }
-      } else {
-        ControlGlyph(symbol, tint, fgHex, dim, glyphSize, glyphScale, glyphOffsetX, glyphOffsetY)
-      }
-    }
-  } else { Row {
+  Row {
     role: .button; label: title; width: size; height: size; shrink: 0
     radius: size / 2; clip: true; background: if useInnerBg { #00000000 } else { surface }; align: .center; justify: .center
     on press { emit activate }
@@ -49,7 +38,7 @@ pub component IconControl(symbol: string, title: string) {
     } else {
       ControlGlyph(symbol, tint, fgHex, dim, glyphSize, glyphScale, glyphOffsetX, glyphOffsetY)
     }
-  } }
+  }
 }
 
 pub component SelectionIndicator(selected: bool) {

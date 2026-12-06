@@ -1,5 +1,6 @@
 package mygo_core.player
 
+import android.os.Bundle
 import android.os.Handler
 import android.os.Process
 import android.util.Log
@@ -16,6 +17,9 @@ import androidx.media3.exoplayer.source.MediaPeriod
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.upstream.Allocator
 import androidx.media3.session.MediaSession
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionError
+import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
@@ -57,6 +61,8 @@ internal interface SessionPlayerHost {
     fun stopAll()
     fun setRepeatMode(mode: String)
     fun setShuffle(enabled: Boolean)
+    fun toggleLikeFromNotification(): Boolean
+    fun cyclePlayModeFromNotification()
 }
 
 /** [SessionPlayerHost] over the service's internal commands and its collaborators. */
@@ -83,6 +89,8 @@ internal class ServiceSessionPlayerHost(private val svc: MyGoMediaSessionService
     override fun stopAll() { svc.stopAll() }
     override fun setRepeatMode(mode: String) = svc.setRepeatMode(mode)
     override fun setShuffle(enabled: Boolean) = svc.setShuffle(enabled)
+    override fun toggleLikeFromNotification(): Boolean = svc.likeController.toggleFromNotification()
+    override fun cyclePlayModeFromNotification() = svc.likeController.cyclePlayModeFromNotification()
 }
 
 // ---- session callback ----------------------------------------------------------------------
@@ -94,7 +102,33 @@ internal class SessionCallback(private val host: SessionPlayerHost) : MediaSessi
             Log.i(TAG, "refused media controller ${controller.packageName} (uid ${controller.uid})")
             return MediaSession.ConnectionResult.reject()
         }
-        return super.onConnect(session, controller)
+        val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
+            .add(NotificationLikeController.TOGGLE_LIKE_COMMAND)
+            .add(NotificationLikeController.CYCLE_PLAY_MODE_COMMAND)
+            .build()
+        return MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller)
+            .setAvailableSessionCommands(sessionCommands)
+            .build()
+    }
+
+    override fun onCustomCommand(
+        session: MediaSession,
+        controller: MediaSession.ControllerInfo,
+        customCommand: SessionCommand,
+        args: Bundle,
+    ): ListenableFuture<SessionResult> {
+        return when (customCommand.customAction) {
+            NotificationLikeLogic.ACTION_TOGGLE_LIKE -> {
+                val accepted = host.toggleLikeFromNotification()
+                val code = if (accepted) SessionResult.RESULT_SUCCESS else SessionError.ERROR_INVALID_STATE
+                Futures.immediateFuture(SessionResult(code))
+            }
+            NotificationPlayModeLogic.ACTION_CYCLE_PLAY_MODE -> {
+                host.cyclePlayModeFromNotification()
+                Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+            }
+            else -> super.onCustomCommand(session, controller, customCommand, args)
+        }
     }
 
     /**

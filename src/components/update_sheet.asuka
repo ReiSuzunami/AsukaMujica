@@ -1,0 +1,72 @@
+import ../theme
+import ../stores
+
+/// Non-blocking release update sheet showing version diff, changelog summary,
+/// ABI-matched APK download action, release page link, and skip-version choice.
+pub component UpdateAvailableSheet {
+  use app: stores.AppStore
+  let variantColor = theme.hexColor(app.themeTokens.onSurfaceVariant, .secondaryLabel)
+  let cardBg = theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
+  let primaryBg = theme.hexColor(app.themeTokens.primaryContainer, .accent)
+  let primaryFg = theme.hexColor(app.themeTokens.onPrimaryContainer, .label)
+  if let info = app.updateInfo {
+    Scroll {
+      Column {
+        padding: [4, 16, 16, 16]; gap: 12
+        Row {
+          gap: 10; align: .center
+          Row {
+            width: 40; height: 40; radius: 20; align: .center; justify: .center
+            background: primaryBg
+            Symbol("arrow.down.circle") { width: 22; height: 22; color: primaryFg }
+          }
+          Column {
+            grow: 1; minWidth: 0; gap: 2
+            Text(tr.updateSheetTitle()) { font: Font(style: .title3, weight: .semibold) }
+            Text(tr.updateSheetVersionCompare(current: stores.formatVersionTag(info.currentVersion), latest: stores.formatVersionTag(info.latestVersion))) { font: .footnote; color: variantColor }
+          }
+        }
+        Column {
+          style: theme.card; background: cardBg; gap: 6
+          Text(tr.updateSheetNotes()) { font: Font(style: .subheadline, weight: .semibold) }
+          if !info.releaseNotes.isEmpty() {
+            Scroll {
+              maxHeight: 200
+              Text(info.releaseNotes) { font: .callout; color: variantColor }
+            }
+          } else {
+            Text(tr.updateSheetNoNotes()) { font: .callout; color: variantColor }
+          }
+        }
+        Button(tr.updateSheetDownload()) {
+          radius: 14; icon: "square.and.arrow.down"; variant: .filled; minHeight: 48
+          on press {
+            let target = if !info.downloadUrl.isEmpty() { info.downloadUrl } else { info.releaseUrl }
+            if app.openExternalUrl(target) { app.updateSheetOpen = false }
+            else { snackbar(stores.formatError("unavailable", "")) }
+          }
+        }
+        if !info.releaseUrl.isEmpty() && info.releaseUrl != info.downloadUrl {
+          Button(tr.updateSheetOpenRelease()) {
+            radius: 14; icon: "globe"; variant: .tinted; minHeight: 44
+            on press {
+              if app.openExternalUrl(info.releaseUrl) { app.updateSheetOpen = false }
+              else { snackbar(stores.formatError("unavailable", "")) }
+            }
+          }
+        }
+        Row {
+          gap: 8; justify: .spaceBetween
+          Button(tr.updateSheetSkipVersion()) {
+            grow: 1; variant: .plain; minHeight: 44
+            on press { app.skipUpdateVersion(info.latestVersion) }
+          }
+          Button(tr.updateSheetLater()) {
+            grow: 1; variant: .plain; minHeight: 44
+            on press { app.updateSheetOpen = false }
+          }
+        }
+      }
+    }
+  }
+}

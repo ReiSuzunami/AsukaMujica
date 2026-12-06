@@ -4,6 +4,8 @@ import android.app.Activity
 import android.app.Application
 import android.content.ComponentCallbacks
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
@@ -11,14 +13,21 @@ import android.os.Handler
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.PathInterpolator
+import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import androidx.core.view.WindowCompat
 import com.google.android.material.bottomnavigation.BottomNavigationView
 import com.google.android.material.color.DynamicColors
 import com.google.android.material.navigation.NavigationBarView
 import dev.asuka.AsukaModules
+import dev.asuka.AsukaStack
 import dev.asuka.AsukaTabs
+import mygo_core.R
 import java.util.WeakHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
 /**
@@ -66,6 +75,10 @@ object WindowPolish {
 
     private var installed = false
     private val main by lazy { Handler(Looper.getMainLooper()) }
+    private const val THEME_FADE_TAG = "mygo_theme_fade_overlay"
+    private const val THEME_FADE_HOLD_MS = 56L
+    private const val THEME_FADE_DURATION_MS = 260L
+    private val emphasizedDecelerate by lazy { PathInterpolator(0.2f, 0f, 0f, 1f) }
     /** The activities whose decor is guarded (main thread only; weak keys, removed on destroy). */
     private val guarded = WeakHashMap<Activity, Boolean>()
 
@@ -79,8 +92,15 @@ object WindowPolish {
     }
 
     private val callbacks = object : Application.ActivityLifecycleCallbacks {
-        override fun onActivityPreCreated(activity: Activity, savedInstanceState: Bundle?) = applyDynamicColors(activity)
-        override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = applyNavBarPolish(activity)
+        override fun onActivityPreCreated(activity: Activity, savedInstanceState: Bundle?) {
+            applyDynamicColors(activity)
+            applyPopupMenuTheme(activity)
+        }
+
+        override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) applyPopupMenuTheme(activity)
+            applyNavBarPolish(activity)
+        }
 
         override fun onActivityResumed(activity: Activity) {
             applyNavBarPolish(activity)
@@ -130,6 +150,7 @@ object WindowPolish {
             AppVisibility.startTracking(AsukaModules.activity)
             val activity = AsukaModules.activity ?: return@post
             applyDynamicColors(activity)
+            applyPopupMenuTheme(activity)
             applyNavBarPolish(activity)
             attachScrollbarGuard(activity)
             HorizontalScrollPriority.attachToActivity(activity)
@@ -141,6 +162,96 @@ object WindowPolish {
     private fun applyDynamicColors(activity: Activity) {
         if (!shouldApplyDynamicColors(Build.VERSION.SDK_INT, DynamicColors.isDynamicColorAvailable())) return
         DynamicColors.applyToActivityIfAvailable(activity)
+    }
+
+    /** Rounds native PopupMenu / ListPopupWindow surfaces to Material 3 Expressive 16dp corners. */
+    private fun applyPopupMenuTheme(activity: Activity) {
+        activity.theme?.applyStyle(R.style.ThemeOverlay_MyGo_RoundedPopupMenu, true)
+    }
+
+    /**
+     * Captures the current window frame onto a transient full-decor overlay before a
+     * light/dark color-scheme change, then crossfades it out smoothly once the new theme
+     * has drawn underneath. Safe to call from any thread; no-op when animations are disabled.
+     */
+    fun prepareThemeTransition() {
+        val looper = runCatching { Looper.getMainLooper() }.getOrNull() ?: return
+        val scale = runCatching { ThemePalette.animatorDurationScale() }.getOrDefault(1.0)
+        if (scale <= 0.0) return
+        if (Looper.myLooper() == looper) {
+            attachThemeFadeSnapshot(scale)
+            return
+        }
+        val latch = CountDownLatch(1)
+        main.post {
+            try {
+                attachThemeFadeSnapshot(scale)
+            } finally {
+                latch.countDown()
+            }
+        }
+        runCatching { latch.await(80L, TimeUnit.MILLISECONDS) }
+    }
+
+    private fun attachThemeFadeSnapshot(durationScale: Double) {
+        val activity = AsukaModules.activity ?: return
+        if (activity.isFinishing || activity.isDestroyed) return
+        val decor = activity.window?.peekDecorView() as? ViewGroup ?: return
+        val w = decor.width
+        val h = decor.height
+        if (w <= 0 || h <= 0) return
+
+        // Cancel any previous in-flight crossfade before taking a clean snapshot.
+        decor.findViewWithTag<View>(THEME_FADE_TAG)?.let { prev ->
+            prev.animate().cancel()
+            decor.removeView(prev)
+        }
+
+        val bitmap = runCatching { Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888) }.getOrNull() ?: return
+        val drawn = runCatching {
+            val canvas = Canvas(bitmap)
+            decor.draw(canvas)
+            true
+        }.getOrDefault(false)
+        if (!drawn) {
+            bitmap.recycle()
+            return
+        }
+
+        val overlay = ImageView(activity).apply {
+            tag = THEME_FADE_TAG
+            setImageBitmap(bitmap)
+            scaleType = ImageView.ScaleType.FIT_XY
+            isClickable = false
+            isFocusable = false
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            elevation = 10_000f
+            alpha = 1f
+            addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) = Unit
+                override fun onViewDetachedFromWindow(v: View) {
+                    v.animate().cancel()
+                    setImageDrawable(null)
+                    if (!bitmap.isRecycled) bitmap.recycle()
+                }
+            })
+        }
+        decor.addView(
+            overlay,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
+        )
+        val fadeDuration = (THEME_FADE_DURATION_MS * durationScale.coerceIn(0.25, 2.0)).toLong()
+        overlay.postDelayed({
+            if (!overlay.isAttachedToWindow) return@postDelayed
+            overlay.animate()
+                .alpha(0f)
+                .setDuration(fadeDuration)
+                .setInterpolator(emphasizedDecelerate)
+                .withEndAction {
+                    if (overlay.parent === decor) decor.removeView(overlay)
+                }
+                .start()
+        }, THEME_FADE_HOLD_MS)
     }
 
     /**
@@ -188,6 +299,7 @@ object WindowPolish {
         hideHorizontalScrollbar(view)
         polishBottomNav(view)
         // Bar taps slide between tabs; a restyled / adapted tabs' new bar is re-hooked as it's added.
+        if (view is AsukaStack) StackMotion.attach(view)
         if (view is AsukaTabs) TabPager.attachToTabs(view)
         else if (view is NavigationBarView) (view.parent as? AsukaTabs)?.let { TabPager.attachToTabs(it) }
         if (view is ViewGroup) {

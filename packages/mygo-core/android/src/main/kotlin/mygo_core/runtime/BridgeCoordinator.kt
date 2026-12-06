@@ -287,6 +287,12 @@ object BridgeCoordinator {
 
     fun snapshot(pluginId: String): String? = plugins.snapshot(pluginId)
 
+    fun pluginExports(pluginId: String): Set<String> = plugins.exports(pluginId)
+
+    fun pluginCan(pluginId: String, method: String): Boolean = plugins.can(pluginId, method)
+
+    fun pluginHasPendingSwap(pluginId: String): Boolean = plugins.hasPendingSwap(pluginId)
+
     internal fun rememberSnapshot(json: String): Unit = plugins.rememberSnapshot(json)
 
     fun pluginDir(pluginId: String): File? = plugins.pluginDir(pluginId)
@@ -298,6 +304,14 @@ object BridgeCoordinator {
     // ---- MyGoMarket ([MarketStaging]; confirmInstall stays here with the identity pairing) ----
 
     suspend fun searchCommunity(query: String, page: Long): CallResult = market.searchCommunity(query, page)
+
+    suspend fun refreshCommunity(query: String, page: Long): CallResult = market.refreshCommunity(query, page)
+
+    fun appVersion(): String = AppUpdateChecker.installedVersion(context)
+
+    suspend fun checkAppUpdate(force: Boolean): CallResult = AppUpdateChecker.checkForUpdate(context, force)
+
+    fun openExternalUrl(url: String): Boolean = AppUpdateChecker.openExternalUrl(context, url)
 
     suspend fun checkUpdate(pluginId: String): CallResult = market.checkUpdate(pluginId)
 

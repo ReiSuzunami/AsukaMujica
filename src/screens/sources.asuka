@@ -10,8 +10,9 @@ fn versionLabel(v: string) -> string = if v.isEmpty() || v.hasPrefix("v", ignore
 fn uninstallPrompt(name: string) -> string = tr.sourcesUninstallConfirm(name: name)
 fn reloaded(name: string) -> string = tr.sourcesReloadedToast(name: name)
 fn uninstalled(name: string) -> string = tr.sourcesRemovedToast(name: name)
-component InstalledSourceRow(p: models.PluginSnapshot, active: bool, actions: [Action]) {
+component InstalledSourceRow(p: models.PluginSnapshot, active: bool, items: [components.MenuItem]) {
   event select
+  event menuSelect(id: string)
   use app: stores.AppStore
   let rowRef = Ref()
   Row {
@@ -31,34 +32,40 @@ component InstalledSourceRow(p: models.PluginSnapshot, active: bool, actions: [A
       }
       components.SelectionIndicator(active)
     }
-    Button("") { margin: [0, -12, 0, 0]; shrink: 0; label: tr.sourceMore(); icon: "ellipsis"; style: theme.iconButton; menu: actions }
+    components.MoreMenuButton(items) {
+      marginEnd: -12.0
+      on select(id) { emit menuSelect(id) }
+    }
   }
 }
 
-pub component SourcesBody(request: async fn(string, int) -> mygo_core.CallResult) {
+pub component SourcesBody(
+  request: async fn(string, int) -> mygo_core.CallResult,
+  refreshRequest: (async fn(string, int) -> mygo_core.CallResult)? = none,
+) {
   let env = environment()
   let side = theme.contentSideInset(env.width - env.safeLeft - env.safeRight)
   use app: stores.AppStore
   let searchRef = Ref()
   state query = ""
   state searched = ""
-  state page = 0
-  state more = false
+  state page = if !peek(app.communityListings).isEmpty() { 1 } else { 0 }
+  state more = peek(app.communityMore)
   state searchGeneration = 0
   state loading = false
   state loadError = ""
   let activeId = app.activePlugin()?.id ?? ""
-  state listings: [models.CommunityListing] = []
-  async fn search(q: string, n: int) {
+  state listings: [models.CommunityListing] = peek(app.communityListings)
+  async fn search(q: string, n: int, force: bool = false, silent: bool = false) {
     searchGeneration += 1
     let generation = searchGeneration
-    loading = true
+    if !silent { loading = true }
     if n == 1 { loadError = "" }
-    let r = await request(q, n)
+    let r = if force, let refFn = refreshRequest { await refFn(q, n) } else { await request(q, n) }
     if generation != searchGeneration { return }
     loading = false
     if !r.ok {
-      if n == 1 && listings.isEmpty() { loadError = stores.formatError(r.code, r.message) } else { report(r) }
+      if n == 1 && listings.isEmpty() { loadError = stores.formatError(r.code, r.message) } else if !silent { report(r) }
       return
     }
     loadError = ""
@@ -67,23 +74,33 @@ pub component SourcesBody(request: async fn(string, int) -> mygo_core.CallResult
     searched = q; page = n; more = result.more
   }
   task(app.initialized) {
-    if app.initialized && listings.isEmpty() && loadError.isEmpty() {
-      await search(searched, 1)
+    if app.initialized && searched.isEmpty() && loadError.isEmpty() {
+      // Paint warm cached listings immediately, then quietly pick up any background SWR updates.
+      await search("", 1, false, !listings.isEmpty())
     }
   }
-  fn pluginActions(p: models.PluginSnapshot) -> [Action] {
-    var actions: [Action] = [.button(title: tr.sourceSettings(), icon: "slider.horizontal.3", run: () => { app.openPluginSettings(p.id) })]
+  fn pluginMenuItems(p: models.PluginSnapshot) -> [components.MenuItem] {
+    var items: [components.MenuItem] = [components.MenuItem(id: "settings", title: tr.sourceSettings(), icon: "slider.horizontal.3")]
     if !(p.origin?.repo ?? "").isEmpty() {
-      actions.push(.button(title: tr.sourcesCheckUpdate(), icon: "square.and.arrow.down", run: () => { report(await app.checkUpdate(p.id)) }))
+      items.push(components.MenuItem(id: "checkUpdate", title: tr.sourcesCheckUpdate(), icon: "square.and.arrow.down"))
     }
-    actions.push(.button(title: tr.sourcesReload(), icon: "arrow.clockwise", run: () => { report(await app.reloadPlugin(p.id), reloaded(p.displayName())) }))
-    actions.push(.button(title: tr.sourcesUninstall(), icon: "trash", role: .destructive, run: () => {
-      alert(uninstallPrompt(p.displayName()), actions: [
-        .button(title: tr.actionCancel(), role: .cancel),
-        .button(title: tr.sourcesUninstall(), icon: "trash", role: .destructive, run: () => { report(await app.removePlugin(p.id), uninstalled(p.displayName())) }),
-      ])
-    }))
-    return actions
+    items.push(components.MenuItem(id: "reload", title: tr.sourcesReload(), icon: "arrow.clockwise"))
+    items.push(components.MenuItem(id: "uninstall", title: tr.sourcesUninstall(), icon: "trash", destructive: true))
+    return items
+  }
+  async fn handlePluginAction(p: models.PluginSnapshot, id: string) {
+    match id {
+      "settings" => { app.openPluginSettings(p.id) }
+      "checkUpdate" => { report(await app.checkUpdate(p.id)) }
+      "reload" => { report(await app.reloadPlugin(p.id), reloaded(p.displayName())) }
+      "uninstall" => {
+        alert(uninstallPrompt(p.displayName()), actions: [
+          .button(title: tr.actionCancel(), role: .cancel),
+          .button(title: tr.sourcesUninstall(), icon: "trash", role: .destructive, run: () => { report(await app.removePlugin(p.id), uninstalled(p.displayName())) }),
+        ])
+      }
+      _ => {}
+    }
   }
   Scroll { grow: 1
     Column {
@@ -98,8 +115,9 @@ pub component SourcesBody(request: async fn(string, int) -> mygo_core.CallResult
         for (i, p) in app.plugins.enumerated() key p.id {
           Column {
             padding: [12, 16]; gap: 8; radius: theme.segmentedCorners(i, app.plugins.count()); clip: true; background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
-            InstalledSourceRow(p, activeId == p.id, pluginActions(p)) {
+            InstalledSourceRow(p, activeId == p.id, pluginMenuItems(p)) {
               on select { if activeId != p.id { app.haptic("tick"); await app.selectPlugin(p.id) } }
+              on menuSelect(id) { await handlePluginAction(p, id) }
             }
             if p.pendingSwap { Row { Metadata(tr.sourcesPendingSwapBadge()) } }
             if !(p.origin?.repo ?? "").isEmpty() {
@@ -113,7 +131,15 @@ pub component SourcesBody(request: async fn(string, int) -> mygo_core.CallResult
           }
         }
       }
-      Text(tr.sourcesCommunity()) { style: theme.pageSection; margin: [16, 0, 0, 0] }
+      Row {
+        margin: [16, 0, 0, 0]; align: .center; justify: .spaceBetween
+        Text(tr.sourcesCommunity()) { style: theme.pageSection; grow: 1 }
+        components.IconControl("arrow.clockwise", tr.sourcesRefresh()) {
+          size: 40; glyphSize: 18; dim: loading
+          fg: theme.hexColor(app.themeTokens.onSurfaceVariant, .secondaryLabel)
+          on activate { if !loading { app.haptic("tick"); await search(query.trim(), 1, true) } }
+        }
+      }
       Row {
         radius: 999; minHeight: 52; padding: [0, 16]; align: .center; gap: 8
         background: theme.hexColor(app.themeTokens.surfaceContainerHigh, .secondaryBackground)
@@ -121,9 +147,21 @@ pub component SourcesBody(request: async fn(string, int) -> mygo_core.CallResult
         TextField { ref: searchRef; plain: true; grow: 1; returnKey: .search; bind text: query; placeholder: tr.sourcesCommunitySearch()
           on submit { searchRef.blur(); await search(query.trim(), 1) }
         }
-        if !query.isEmpty() { components.IconControl("xmark", tr.searchClear()) { on activate { query = ""; await search("", 1) } } }
+        if !query.isEmpty() {
+          View {
+            transition: if env.reduceMotion { Transition(fade: true) } else { Transition(fade: true, scale: 0.75) }
+            components.IconControl("xmark", tr.searchClear()) {
+              on activate {
+                animate(theme.motion(theme.effectsFast, env.reduceMotion)) { query = "" }
+                await search("", 1)
+              }
+            }
+          }
+        }
       }
-      if loading { components.Busy(36) }
+      if loading {
+        View { transition: Transition(fade: true); components.Busy(36) }
+      }
       if !loading && !loadError.isEmpty() && listings.isEmpty() {
         Column { style: theme.card; background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
           Text(loadError) { color: theme.hexColor(app.themeTokens.error, .label) }

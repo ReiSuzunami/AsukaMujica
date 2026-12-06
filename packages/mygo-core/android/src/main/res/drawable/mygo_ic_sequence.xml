@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Sequential playback (non-repeating list order): two parallel forward arrows matching the
+     24dp / 2dp-stroke Material Symbols Rounded geometry of mygo_ic_repeat and mygo_ic_shuffle. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24"
+    android:autoMirrored="true">
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M4.5,6.5H19M16,3.5L19,6.5L16,9.5M4.5,17.5H19M16,14.5L19,17.5L16,20.5"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="2.0"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>

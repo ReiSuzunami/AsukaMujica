@@ -1,4 +1,5 @@
 import mygo_core
+import std/json
 import ./src/models
 import ./src/stores
 import ./src/components
@@ -280,8 +281,15 @@ test "NowPlaying quality menu exposes single-select choices and MiniPlayer survi
   p.pluginId = "demo"; p.trackId = "t1"; p.title = "Track One"; p.artist = "Artist A"; p.quality = "unknown-wire-val"
   player.playback = p
   let npUi = mount(screens.NowPlayingOverlay(), provide: [app, player])
-  // Unknown quality normalizes to Standard so exactly one radio choice is checked.
+  // Unknown quality normalizes to Standard so exactly one choice is checked inside ActionMenuOverlay.
   npUi.expect("Standard")
+  npUi.tap("Quality: Standard")
+  await npUi.idle()
+  npUi.expect("High")
+  npUi.expect("Lossless")
+  npUi.tap("Lossless")
+  await npUi.idle()
+  expect(app.preferredQuality == "lossless")
   npUi.expect("Track One")
   npUi.expect("Artist A")
   npUi.tap("Like")
@@ -412,4 +420,65 @@ test "PlayerStore.applyPlaybackSnapshot decouples positionMs ticks and MiniPlaye
   expect(components.opacityRecoveryMs(0.5) == 70 && components.opacityRecoveryMs(0.0) == 140)
   expect(components.opacityRecoveryMs(0.9) == 60)
   expect(components.lerpHexColor("#123456", "#123456", 0.37) == "#123456")
+}
+
+test "PlayerStore syncs notification liked state and loads interlude hot comments when enabled" {
+  let app = stores.AppStore()
+  app.plugins = [models.PluginSnapshot(id: "demo", exports: ["stream", "like", "comments"])]
+  let player = stores.PlayerStore()
+  var s = stores.idlePlaybackState()
+  s.pluginId = "demo"; s.trackId = "t1"; s.liked = true; s.likeSupported = true; s.likeKnown = true
+  player.applyPlaybackSnapshot(s)
+  expect(player.liked && player.likedKnown && player.likedTrackKey == "demo|t1")
+  // Failed notification like rollback to unknown must also clear optimistic UI state.
+  var rollback = s
+  rollback.liked = false; rollback.likeKnown = false
+  player.applyPlaybackSnapshot(rollback)
+  expect(!player.liked && !player.likedKnown && player.likedTrackKey == "demo|t1")
+
+  var calls = 0
+  let pageJson = json.encode(models.CommentPage(
+    comments: [models.Comment(id: "c1", author: "Sakiko", text: "Great interlude!", likes: 88)],
+    total: 1,
+    more: false,
+  ))
+  // A failed fetch clears hotCommentsTrackKey so a subsequent attempt retries cleanly.
+  await player.loadHotCommentsWith(app, async (pid, method, _) => {
+    calls += 1
+    expect(pid == "demo" && method == "comments")
+    if calls == 1 { return stores.failResult("unavailable", "offline") }
+    return mygo_core.CallResult(ok: true, code: "", message: "", data: pageJson)
+  })
+  expect(calls == 1 && player.hotCommentsJson == "[]")
+  await player.loadHotCommentsWith(app, async (pid, method, _) => {
+    calls += 1
+    expect(pid == "demo" && method == "comments")
+    return mygo_core.CallResult(ok: true, code: "", message: "", data: pageJson)
+  })
+  expect(calls == 2 && player.hotCommentsJson.contains("Great interlude!"))
+  // Disabling the toggle clears hot comments immediately without re-fetching.
+  app.setInterludeHotComments(false)
+  await player.loadHotCommentsWith(app, async (_, _, _) => {
+    calls += 1
+    return mygo_core.CallResult(ok: true, code: "", message: "", data: "")
+  })
+  expect(calls == 2 && player.hotCommentsJson == "[]")
+}
+
+test "NowPlaying displays live audio output device centered in seekbar time row" {
+  let app = stores.AppStore()
+  let player = stores.PlayerStore()
+  var p = stores.idlePlaybackState()
+  p.pluginId = "demo"; p.trackId = "t1"; p.title = "Track"; p.artist = "Artist"
+  player.playback = p
+  let ui = mount(screens.NowPlayingOverlay(), provide: [app, player])
+  ui.expect("Speaker")
+  player.audioOutput = mygo_core.AudioOutputDevice(kind: "bluetooth", name: "WH-1000XM5")
+  ui.expect("WH-1000XM5")
+  player.audioOutput = mygo_core.AudioOutputDevice(kind: "wired", name: "")
+  ui.expect("Headphones")
+  player.nowPlayingSubpage = "lyrics"
+  await sleep(400ms)
+  await ui.idle()
+  ui.expect("Headphones")
 }
