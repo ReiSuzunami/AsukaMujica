@@ -140,14 +140,17 @@ pub component UpdateAvailableSheet {
     }
   }
 
-  // Gentle breathing pulse while verifying SHA-256 or waiting for initial Content-Length.
+  // Bounded breathing pulse while verifying SHA-256 or waiting for initial Content-Length.
   task((open, footerStage, totalBytes, env.reduceMotion)) {
     let pulsing = open && (footerStage == "verifying" || (footerStage == "downloading" && totalBytes <= 0)) && !env.reduceMotion
     if !pulsing { pulseHigh = false; return }
-    while open {
+    var beat = 0
+    while open && beat < 8 {
       animate(theme.effectsSlow) { pulseHigh = !pulseHigh }
       await sleep(520ms)
+      beat += 1
     }
+    if open { animate(theme.effectsSlow) { pulseHigh = false } }
   }
 
   fn openLink(url: string) {

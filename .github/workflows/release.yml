@@ -57,8 +57,9 @@ jobs:
           chmod +x "$HOME/.local/bin/asuka"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
-      - name: Run Asuka & Go tests
+      - name: Run UI/UX spec, Asuka & Go tests
         run: |
+          python3 scripts/check_uiux_spec.py
           asuka check --json
           asuka i18n check
           asuka platform generate --check ./packages/mygo-core

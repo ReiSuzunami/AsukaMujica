@@ -24,6 +24,7 @@ Outputs `packages/mygo-core/android/src/main/jniLibs/{arm64-v8a,armeabi-v7a,x86_
 
 ```bash
 git diff --check
+python3 scripts/check_uiux_spec.py
 asuka check --json
 asuka i18n check
 asuka platform generate --check ./packages/mygo-core
@@ -60,4 +61,9 @@ All contributions must preserve the invariants in [docs/ARCHITECTURE.md](docs/AR
    - Preserve `@raw/asuka_isrg_root_x1` and `@raw/asuka_isrg_root_x2` in `mygo_network_security.xml`.
    - `host.webSignIn` must check `WebViewFeature.MULTI_PROFILE` and never wipe the default `CookieManager`.
 5. **16 KB Page Alignment**: All packaged `.so` binaries across all 3 ABIs must pass `0x4000` ELF alignment and `zipalign -c -P 16 4`.
-6. **Modularity**: Keep authored source and test files (`.asuka`, `.kt`, `.go`) at or under **500 lines** (excluding generated `*.asuka.kt` glue and verbatim upstream-synced files).
+6. **Modularity**: Keep authored source and test files (`.asuka`, `.kt`, `.go`, `.py`) at or under **500 lines** (excluding generated `*.asuka.kt` glue and verbatim upstream-synced files).
+7. **UI/UX Guardrails** (enforced by `scripts/check_uiux_spec.py` and `uiux_spec_test.asuka`):
+   - **Closed-loop motion**: every enter/push/expand transition must have a matching exit/pop/collapse animation respecting `reduceMotion`; centered modals scale+fade in-place (never drop downward).
+   - **State-invariant geometry**: controls keep consistent size across states (active/inactive/loading), prefer icons over verbose badges on mobile, and unify multi-choice settings with `SegmentedControl`.
+   - **Calm, zero-clutter copy**: use `Asuka Mujica` and `MyGo Music` (with spaces), zero visible third-party streaming trademarks, concise human-friendly changelogs free of implementation jargon, and no extra license/mirror clutter in dialogs.
+   - **Theme & surface cohesion**: bind live M3 `themeTokens`, round all cards/menus/Snackbars (`16dp`–`24dp`), keep semantic like-heart red in both themes, and suppress raw grey rectangular ripple flashes on custom scrims/rows.

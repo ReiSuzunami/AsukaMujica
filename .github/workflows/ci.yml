@@ -21,8 +21,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Check whitespace & line-length policy
-        run: git diff --check
+      - name: Check whitespace, modularity & UI/UX spec
+        run: |
+          git diff --check
+          python3 scripts/check_uiux_spec.py
 
       - uses: actions/setup-go@v5
         with:

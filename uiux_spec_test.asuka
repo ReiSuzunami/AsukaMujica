@@ -1,0 +1,236 @@
+import mygo_core
+import ./src/theme
+import ./src/models
+import ./src/stores
+import ./src/components
+import ./src/screens
+
+// Automated behavioral CI tests enforcing Asuka Mujica UI/UX invariants (see CONTRIBUTING.md §7).
+
+test "UX-BRAND-03 & UX-PLAYER-03: settings defaults, neutral lyrics labels, and GitHub Star entry" {
+  let app = stores.AppStore()
+  // Audio defaults: fade ON, crossfade OFF (0ms), loudness normalization OFF, wavy seekbar, auto-update ON.
+  expect(app.fadeEnabled && app.crossfadeMs == 0 && !app.normalizeEnabled)
+  expect(app.seekbarStyle == "wavy" && app.lyricsStyle == "spotify" && app.autoCheckUpdates)
+  let ui = mount(screens.AppSettingsBody(), provide: [app, stores.PlayerStore()])
+  // Zero third-party streaming trademarks in visible UI labels.
+  ui.expect("Compact")
+  ui.expect("Expressive")
+  ui.expectNo("Spotify")
+  ui.expectNo("Apple Music")
+  ui.expectNo("GitHub Mirror")
+  // Settings About card exposes GitHub home + Star CTA.
+  ui.expect("GitHub")
+  ui.expect("ReiSuzunami/AsukaMujica")
+  ui.expect("Star")
+  // All audio transition & style controls remain interactively toggleable.
+  ui.toggle("Smooth Play/Pause Fade")
+  expect(!app.fadeEnabled)
+  ui.toggle("Loudness Normalization")
+  expect(app.normalizeEnabled)
+  ui.tap("6s")
+  expect(app.crossfadeMs == 6000)
+  ui.tap("Smoke Comet")
+  expect(app.seekbarStyle == "smoke")
+}
+
+test "UX-COLOR-03 & UX-COPY-01: semantic crimson heart adapts across themes and release notes sanitize cleanly" {
+  // Like heart stays red in both light and dark modes with distinct tuned tones.
+  expect(theme.likeHeartHex(false) == "#D92646")
+  expect(theme.likeHeartHex(true) == "#FF4D6D")
+  expect(theme.likeHeartHex(false) != theme.likeHeartHex(true))
+
+  // Release-note sanitizer strips Markdown decorations, install boilerplate, SHA-256 lines, and compare links.
+  expect(stores.cleanReleaseNoteLine("  ## What's New\r") == "What's New")
+  expect(stores.cleanReleaseNoteLine("- **Smooth** `crossfade`") == "Smooth crossfade")
+  expect(stores.cleanReleaseNoteLine("* Rounded toast") == "Rounded toast")
+  expect(stores.cleanReleaseNoteLine("---") == "")
+  let parsed = stores.parseReleaseNoteItems("## Asuka Mujica v0.1.3\n### 更新内容\n- **应用内更新**：直接下载校验安装\n- **体积缩减**：分架构压缩拆包\n### 安装与校验 / Install & Verify\n- SHA-256: abcdef\n> Disclaimer\n**Full Changelog**: https://github.com/ReiSuzunami/AsukaMujica")
+  expect(parsed.count() == 2)
+  expect(parsed[0] == "应用内更新：直接下载校验安装")
+  expect(parsed[1] == "体积缩减：分架构压缩拆包")
+  expect(stores.formatChangelogDate("2026-12-06T08:30:00Z") == "2026-12-06")
+  expect(stores.formatChangelogDate("") == "")
+
+  // Byte formatting and in-app APK eligibility checks stay deterministic.
+  expect(stores.formatApkBytes(0) == "0 MB")
+  expect(stores.formatApkBytes(524288) == "512 KB")
+  expect(stores.formatApkBytes(15000000) == "14.3 MB")
+  expect(stores.updateProgressFraction(7500000, 15000000) == 0.5)
+  expect(stores.updateProgressFraction(20000000, 15000000) == 1.0)
+  expect(stores.updateProgressFraction(0, 0) == 0.0)
+}
+
+test "UX-COPY-02 & UX-UPDATE-01: centered About dialog omits clutter, deduplicates versions, and unwinds Back" {
+  let app = stores.AppStore()
+  app.updateInfo = mygo_core.AppUpdateInfo(
+    currentVersion: "v0.1.2",
+    latestVersion: "v0.1.3",
+    hasUpdate: true,
+    releaseUrl: "https://github.com/ReiSuzunami/AsukaMujica/releases/tag/v0.1.3",
+    downloadUrl: "https://github.com/ReiSuzunami/AsukaMujica/releases/download/v0.1.3/AsukaMujica-v0.1.3-arm64-v8a.apk",
+    releaseNotes: "### Duplicate Remote Card Should Be Skipped\n- Remote duplicate item",
+    publishedAt: "2026-12-06T00:00:00Z",
+  )
+  let root = mount(RootShell(), provide: [app, stores.PlayerStore()])
+  root.tap("About Asuka Mujica")
+  await root.idle()
+  expect(app.aboutSheetOpen)
+  root.expect("GitHub")
+  root.expect("Changelog")
+  root.expect("Check for Updates")
+  // No AGPL license badge clutter inside centered About dialog.
+  root.expectNo("AGPL-3.0")
+
+  // Opening Changelog renders all built-in offline versions and skips duplicating built-in v0.1.3.
+  root.tap("Changelog")
+  await root.idle()
+  root.expect("v0.1.3")
+  root.expect("v0.1.2")
+  root.expect("v0.1.1")
+  root.expect("v0.1.0")
+  root.expectNo("Remote duplicate item")
+
+  // Back returns to About main card instead of closing the dialog.
+  root.tap("Back")
+  await root.idle()
+  expect(app.aboutSheetOpen)
+  root.expect("GitHub")
+
+  // Future remote version (not yet built-in) DOES appear above built-in versions.
+  app.updateInfo = mygo_core.AppUpdateInfo(
+    currentVersion: "v0.1.3",
+    latestVersion: "v0.2.0",
+    hasUpdate: true,
+    releaseUrl: "https://github.com/ReiSuzunami/AsukaMujica/releases/tag/v0.2.0",
+    downloadUrl: "https://github.com/ReiSuzunami/AsukaMujica/releases/download/v0.2.0/AsukaMujica-v0.2.0-arm64-v8a.apk",
+    releaseNotes: "### Highlights\r\n- Better floating cards",
+    publishedAt: "2026-12-07T00:00:00Z",
+  )
+  root.tap("Changelog")
+  await root.idle()
+  root.expect("v0.2.0")
+  root.expect("2026-12-07")
+  root.expect("Better floating cards")
+
+  // Closing from Changelog and re-opening resets cleanly to About main card.
+  root.tap("Close")
+  await root.idle()
+  expect(!app.aboutSheetOpen)
+  root.tap("About Asuka Mujica")
+  await root.idle()
+  expect(app.aboutSheetOpen)
+  root.expect("GitHub")
+
+  // Tapping Check for Updates when update is known closes About and opens UpdateAvailableSheet.
+  root.tap("Check for Updates")
+  await root.idle()
+  expect(!app.aboutSheetOpen && app.updateSheetOpen)
+}
+
+test "UX-MOTION-05 & UX-UPDATE-01: UpdateAvailableSheet handles all download, verify, permission, and fallback states" {
+  let app = stores.AppStore()
+  let info = mygo_core.AppUpdateInfo(
+    currentVersion: "v0.1.2",
+    latestVersion: "v0.2.0",
+    hasUpdate: true,
+    releaseUrl: "https://github.com/ReiSuzunami/AsukaMujica/releases/tag/v0.2.0",
+    downloadUrl: "https://github.com/ReiSuzunami/AsukaMujica/releases/download/v0.2.0/AsukaMujica-v0.2.0-arm64-v8a.apk",
+    releaseNotes: "- Faster downloads\n- Polished transitions",
+    publishedAt: "2026-12-07T00:00:00Z",
+    apkAssetName: "AsukaMujica-v0.2.0-arm64-v8a.apk",
+    apkSizeBytes: 15000000,
+    checksumUrl: "https://github.com/ReiSuzunami/AsukaMujica/releases/download/v0.2.0/SHA256SUMS.txt",
+  )
+  expect(stores.canDownloadUpdateInApp(info))
+  app.updateInfo = info
+  app.updateSheetOpen = true
+
+  // Stale download state from an older version must be ignored so the new update starts idle.
+  app.updateDownload = mygo_core.AppUpdateDownloadState(status: "failed", version: "v0.1.9", errorCode: "checksum")
+  let sheet = mount(components.UpdateAvailableSheet(), provide: app)
+  await sheet.idle()
+  sheet.expect("Update Available")
+  sheet.expect("v0.1.2 → v0.2.0")
+  sheet.expect("2026-12-07")
+  sheet.expect("Faster downloads")
+  sheet.expect("Download & Install (14.3 MB)")
+  sheet.expect("View Release")
+  sheet.expect("Skip This Version")
+
+  // Downloading state shows tabular progress + Cancel Download.
+  app.updateDownload = mygo_core.AppUpdateDownloadState(
+    status: "downloading",
+    version: "v0.2.0",
+    fileName: "AsukaMujica-v0.2.0-arm64-v8a.apk",
+    bytesRead: 7500000,
+    totalBytes: 15000000,
+  )
+  await sheet.idle()
+  sheet.expect("Downloading update…")
+  sheet.expect("50% · 7.2 MB / 14.3 MB")
+  sheet.expect("Cancel Download")
+
+  // Verifying state transitions cleanly to 100% verification status.
+  app.updateDownload = mygo_core.AppUpdateDownloadState(
+    status: "verifying",
+    version: "v0.2.0",
+    fileName: "AsukaMujica-v0.2.0-arm64-v8a.apk",
+    bytesRead: 15000000,
+    totalBytes: 15000000,
+  )
+  await sheet.idle()
+  sheet.expect("Verifying package…")
+  sheet.expect("100%")
+
+  // Ready state exposes Install Now without re-downloading.
+  app.updateDownload = mygo_core.AppUpdateDownloadState(
+    status: "ready",
+    version: "v0.2.0",
+    fileName: "AsukaMujica-v0.2.0-arm64-v8a.apk",
+    bytesRead: 15000000,
+    totalBytes: 15000000,
+  )
+  await sheet.idle()
+  sheet.expect("Ready to install")
+  sheet.expect("Install Now")
+
+  // PermissionRequired state shows inline explanation + Allow Installs + Later.
+  app.updateDownload = mygo_core.AppUpdateDownloadState(
+    status: "permissionRequired",
+    version: "v0.2.0",
+    fileName: "AsukaMujica-v0.2.0-arm64-v8a.apk",
+    bytesRead: 15000000,
+    totalBytes: 15000000,
+  )
+  await sheet.idle()
+  sheet.expect("Allow Installs")
+  sheet.expect("Later")
+
+  // Checksum and network failures both expose Retry Download + Download in Browser escape hatch.
+  app.updateDownload = mygo_core.AppUpdateDownloadState(status: "failed", version: "v0.2.0", errorCode: "checksum")
+  await sheet.idle()
+  sheet.expect("Package verification failed. Please retry.")
+  sheet.expect("Retry Download")
+  sheet.expect("Download in Browser")
+
+  app.updateDownload = mygo_core.AppUpdateDownloadState(status: "failed", version: "v0.2.0", errorCode: "unavailable")
+  await sheet.idle()
+  sheet.expect("Download failed. Check your connection or try the browser.")
+
+  // Returning to idle allows skipping this version cleanly.
+  app.updateDownload = stores.idleAppUpdateDownloadState()
+  await sheet.idle()
+  sheet.tap("Skip This Version")
+  expect(app.skippedUpdateVersion == "v0.2.0" && !app.updateSheetOpen)
+
+  // Non-APK release-page fallback never advertises in-app download.
+  let webOnly = mygo_core.AppUpdateInfo(
+    currentVersion: "v0.1.2",
+    latestVersion: "v0.2.1",
+    hasUpdate: true,
+    releaseUrl: "https://github.com/ReiSuzunami/AsukaMujica/releases/tag/v0.2.1",
+    downloadUrl: "https://github.com/ReiSuzunami/AsukaMujica/releases/tag/v0.2.1",
+  )
+  expect(!stores.canDownloadUpdateInApp(webOnly))
+}
