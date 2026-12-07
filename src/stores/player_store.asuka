@@ -64,6 +64,7 @@ pub store PlayerStore {
     if !key.isEmpty() && st.likeSupported && (!likePending || likedTrackKey != key) {
       if st.likeKnown {
         if likedTrackKey != key || liked != st.liked || !likedKnown {
+          if likedTrackKey != key { likedSignInTick = -1 }
           likedTrackKey = key; liked = st.liked; likedKnown = true
         }
       } else if prevKey == key && prevLikeKnown && likedTrackKey == key {
@@ -111,6 +112,7 @@ pub store PlayerStore {
 
   pub async fn resolveFallbackArtwork(app: AppStore) {
     let key = artworkKey()
+    if fallbackKey == key && (!fallbackArtworkPath.isEmpty() || !playback.artworkPath.isEmpty()) { return }
     fallbackKey = key; fallbackArtworkPath = ""
     if !playback.artworkPath.isEmpty() { return }
     if playback.pluginId == offlinePluginId() {
@@ -130,6 +132,7 @@ pub store PlayerStore {
     let path = effectiveArtworkPath()
     let envKey = "{dark}|{tokens.primary}"
     let key = "{path}|{envKey}"
+    if albumPaletteKey == key { return }
     albumPaletteKey = key
     var next = theme.albumPaletteFromTokens(tokens)
     if path.isEmpty() || envKey != albumPaletteEnv {
@@ -301,6 +304,7 @@ pub store PlayerStore {
   pub async fn loadLikedWith(
     app: AppStore,
     invoke: async fn(string, string, string) -> mygo_core.CallResult,
+    serviceWaitMs: int = 1500,
   ) {
     let key = trackKey()
     if key.isEmpty() { bindLikeTrack(""); return }
@@ -317,6 +321,22 @@ pub store PlayerStore {
     }
     let needBindLike = likedTrackKey != key
     if needBindLike { bindLikeTrack(key) }
+    // Adopt MediaSessionService's NotificationLikeController result when already known;
+    // if still unknown on initial bind, wait briefly for the service query before falling
+    // back to a UI-side isLiked() lookup so transient service failures never strand the heart.
+    if playback.likeSupported && !likePending && likedSignInTick == -1 {
+      if playback.likeKnown {
+        liked = playback.liked; likedKnown = true; likedSignInTick = app.signInSuccessTick
+        return
+      }
+      let waitSeq = likeSeq
+      if serviceWaitMs > 0 { await sleep(serviceWaitMs * 1ms) }
+      if trackKey() != key || likeSeq != waitSeq || likePending { return }
+      if playback.likeKnown {
+        liked = playback.liked; likedKnown = true; likedSignInTick = app.signInSuccessTick
+        return
+      }
+    }
     let signInChanged = likedSignInTick != app.signInSuccessTick
     let lookupLike = needBindLike || (!likePending && (!likedKnown || signInChanged))
     if !lookupLike { return }

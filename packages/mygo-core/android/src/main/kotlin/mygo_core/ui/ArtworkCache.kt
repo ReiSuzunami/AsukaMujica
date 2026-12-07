@@ -29,18 +29,25 @@ internal class ExactArtworkStore<V : Any>(private val lru: BoundedLru<ArtworkBit
  * already decoded serves a thumbnail of it at once).
  */
 class ArtworkTieredCache<V : Any>(
-    thumbBytes: Long,
-    heroBytes: Long,
+    private val thumbBytes: Long,
+    private val heroBytes: Long,
     weigh: (V) -> Long,
 ) : ArtworkCacheStore<V> {
     private val thumbs = BoundedLru<ArtworkBitmaps.Key, V>(THUMB_CAPACITY, thumbBytes, weigh)
     private val heroes = BoundedLru<ArtworkBitmaps.Key, V>(HERO_CAPACITY, heroBytes, weigh)
+    private val thumbHits = java.util.concurrent.atomic.AtomicLong(0L)
+    private val heroHits = java.util.concurrent.atomic.AtomicLong(0L)
+    private val misses = java.util.concurrent.atomic.AtomicLong(0L)
 
     private fun tierFor(key: ArtworkBitmaps.Key): BoundedLru<ArtworkBitmaps.Key, V> =
         if (key.sidePx <= THUMB_MAX_SIDE_PX) thumbs else heroes
 
     override fun lookup(key: ArtworkBitmaps.Key): V? {
-        tierFor(key).get(key)?.let { return it }
+        val primary = tierFor(key)
+        primary.get(key)?.let {
+            if (primary === thumbs) thumbHits.incrementAndGet() else heroHits.incrementAndGet()
+            return it
+        }
         var best: ArtworkBitmaps.Key? = null
         var bestTier: BoundedLru<ArtworkBitmaps.Key, V>? = null
         for (tier in arrayOf(thumbs, heroes)) {
@@ -52,17 +59,41 @@ class ArtworkTieredCache<V : Any>(
             }
         }
         // Read through the tier: the larger entry counts as just used.
-        return best?.let { bestTier?.get(it) }
+        val found = best?.let { bestTier?.get(it) }
+        if (found != null) {
+            if (bestTier === thumbs) thumbHits.incrementAndGet() else heroHits.incrementAndGet()
+        } else {
+            misses.incrementAndGet()
+        }
+        return found
     }
 
     override fun store(key: ArtworkBitmaps.Key, value: V) = tierFor(key).put(key, value)
 
     fun thumbSize(): Int = thumbs.size()
     fun heroSize(): Int = heroes.size()
+    fun thumbWeightBytes(): Long = thumbs.totalWeight()
+    fun heroWeightBytes(): Long = heroes.totalWeight()
+
+    /** Trims UI-hidden bitmaps: keeps the latest hero (no flash on return) and shrinks thumbs to 25%. */
+    fun trimForUiHidden() {
+        heroes.trimTo(1, heroBytes)
+        thumbs.trimTo(THUMB_CAPACITY / 4, thumbBytes / 4)
+    }
+
+    /** Clears both tiers on background memory pressure. */
+    fun clearAll() {
+        heroes.clear()
+        thumbs.clear()
+    }
+
+    fun statsSummary(): String =
+        "thumbs=${thumbs.size()}/${thumbs.totalWeight() / 1024}KB(hits=${thumbHits.get()}) " +
+            "heroes=${heroes.size()}/${heroes.totalWeight() / 1024}KB(hits=${heroHits.get()}) misses=${misses.get()}"
 
     companion object {
-        /** Decodes up to this side (px) are thumbnails; larger ones are heroes. */
-        const val THUMB_MAX_SIDE_PX = 384
+        /** Decodes up to this side (px) are thumbnails (covers list rows and 144dp 3.5x cards); larger ones are heroes. */
+        const val THUMB_MAX_SIDE_PX = 512
         const val THUMB_CAPACITY = 96
         const val HERO_CAPACITY = 4
         private const val MIB = 1024L * 1024L

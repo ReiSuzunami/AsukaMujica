@@ -3,6 +3,7 @@ package mygo_core.runtime
 import android.app.ActivityManager
 import android.content.Context
 import android.content.SharedPreferences
+import android.net.ConnectivityManager
 import android.util.Log
 import androidx.core.content.edit
 import java.io.File
@@ -49,6 +50,9 @@ internal class EngineLifecycle(
     private val initMutex = Mutex()
     @Volatile private var initialized = false
     @Volatile private var discovered = false
+    @Volatile private var lastAppliedSystemProxy = ""
+
+    val isInitialized: Boolean get() = initialized
 
     /** MyGoHost.init: initializes the engine (idempotent per parameters); data is its JSON. */
     suspend fun init(appVersion: String, language: String, memoryLimitBytes: Long): CallResult = callResult {
@@ -75,8 +79,9 @@ internal class EngineLifecycle(
             NativeBridge.init(pluginsDir.absolutePath, dataDir.absolutePath, appVersion, language, limit),
         )
         initialized = true
-        applySystemProxy()
+        refreshSystemProxy()
         clearLegacyGithubMirror()
+        NetworkRecoveryWatcher.install(context)
         return data
     }
 
@@ -110,16 +115,31 @@ internal class EngineLifecycle(
         }
     }
 
-    /** Android's system HTTP proxy (Wi-Fi proxy settings), for Go's transport. VPNs need nothing. */
-    private fun applySystemProxy() {
-        val host = System.getProperty("http.proxyHost").orEmpty().trim()
-        val port = System.getProperty("http.proxyPort").orEmpty().trim().toIntOrNull()
-        if (host.isEmpty() || port == null || port <= 0) return
-        val url = "http://${if (host.contains(':') && !host.startsWith("[")) "[$host]" else host}:$port"
+    /**
+     * Syncs Android's system HTTP proxy into Go's transport, clearing it when removed.
+     * When [useExplicit] is true, uses the authoritative [ConnectivityManager] / [LinkProperties]
+     * proxy directly instead of racing against ActivityThread's System property updates.
+     */
+    fun refreshSystemProxy(explicitHost: String? = null, explicitPort: Int = -1, useExplicit: Boolean = false) {
+        if (!initialized) return
+        val next = if (useExplicit) {
+            formatSystemProxyUrl(explicitHost, if (explicitPort > 0) explicitPort.toString() else null)
+        } else {
+            val cmProxy = runCatching {
+                (context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager)?.defaultProxy
+            }.getOrNull()
+            if (cmProxy != null && !cmProxy.host.isNullOrBlank() && cmProxy.port > 0) {
+                formatSystemProxyUrl(cmProxy.host, cmProxy.port.toString())
+            } else {
+                formatSystemProxyUrl(System.getProperty("http.proxyHost"), System.getProperty("http.proxyPort"))
+            }
+        }
+        if (next == lastAppliedSystemProxy) return
         try {
-            unwrap(NativeBridge.setHttpProxy(url))
+            unwrap(NativeBridge.setHttpProxy(next))
+            lastAppliedSystemProxy = next
         } catch (e: Exception) {
-            Log.w(TAG, "system proxy not applied: ${describeSanitized(e)}")
+            Log.w(TAG, "system proxy not updated: ${describeSanitized(e)}")
         }
     }
 
@@ -178,6 +198,14 @@ internal class EngineLifecycle(
             totalRamBytes < 3L * GIB -> 64L * MIB
             totalRamBytes < 6L * GIB -> 128L * MIB
             else -> 256L * MIB
+        }
+
+        /** Formats Android's `http.proxyHost`/`http.proxyPort` system properties, or `""` when unset. */
+        fun formatSystemProxyUrl(rawHost: String?, rawPort: String?): String {
+            val host = rawHost.orEmpty().trim()
+            val port = rawPort.orEmpty().trim().toIntOrNull()
+            if (host.isEmpty() || port == null || port <= 0) return ""
+            return "http://${if (host.contains(':') && !host.startsWith("[")) "[$host]" else host}:$port"
         }
     }
 }

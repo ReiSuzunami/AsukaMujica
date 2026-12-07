@@ -76,11 +76,11 @@ component CarouselCard(pid: string, item: models.CarouselItem) {
   let env = environment()
   let card = Ref()
   Column {
-    ref: card; width: 152; gap: 4; role: .button; label: item.name
+    ref: card; width: 144; gap: 4; role: .button; label: item.name
     opacity: if card.pressed { 0.86 } else { 1.0 }
     transform: Transform(scale: if card.pressed && !env.reduceMotion { 0.97 } else { 1.0 })
     on press { emit open }
-    components.Artwork(pid, item.cover) { seedKey: item.key; monogram: item.name.slice(0, 1); size: 152; cornerRadius: 20 }
+    components.Artwork(pid, item.cover) { seedKey: item.key; monogram: item.name.slice(0, 1); size: 144; cornerRadius: 20 }
     Text(item.name) { font: Font(style: .subheadline, weight: .medium); lines: 1 }
     Text(item.subtitle) { font: .footnote; color: theme.hexColor(app.themeTokens.onSurfaceVariant, .secondaryLabel); lines: 1 }
   }

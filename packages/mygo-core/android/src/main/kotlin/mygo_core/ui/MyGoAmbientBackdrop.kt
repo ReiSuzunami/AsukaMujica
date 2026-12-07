@@ -461,11 +461,13 @@ class AmbientBackdropView(context: Context) : FrameLayout(context) {
         refreshColors()
     }
 
-    private companion object {
+    internal companion object {
         /** Blurred 64px squares (16 KiB each), shared by every backdrop. */
         val cache = BoundedLru<ArtworkBitmaps.Key, ArtworkBitmaps.Entry>(
             AmbientBackdropMath.BLUR_CACHE_CAPACITY, 1L shl 20,
         ) { it.bitmap.allocationByteCount.toLong() }
+
+        fun trimMemory() = cache.clear()
     }
 }
 

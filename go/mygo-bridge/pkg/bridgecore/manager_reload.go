@@ -168,6 +168,7 @@ func (m *Manager) reloadPluginOpLocked(pluginID string, dataReset bool, onlyIfId
 	m.plugins[pluginID] = fresh
 	m.fingerprints[pluginID] = fp
 	delete(m.pendingSwap, pluginID)
+	delete(m.vmWarm, pluginID)
 	snap := m.snapshotOfLocked(pluginID, fresh, dataReset)
 	m.mu.Unlock()
 
@@ -178,9 +179,10 @@ func (m *Manager) reloadPluginOpLocked(pluginID string, dataReset bool, onlyIfId
 
 // ClosePlugin shuts down a plugin's running VM without retiring or removing it.
 func (m *Manager) ClosePlugin(pluginID string) {
-	m.mu.RLock()
+	m.mu.Lock()
 	p := m.plugins[pluginID]
-	m.mu.RUnlock()
+	delete(m.vmWarm, pluginID)
+	m.mu.Unlock()
 	if p != nil {
 		p.Close()
 	}
@@ -217,6 +219,7 @@ func (m *Manager) CloseAll() {
 	m.cancelledAttempts = map[string]struct{}{}
 	m.cancelledOrder = nil
 	m.pendingSwap = map[string]bool{}
+	m.vmWarm = map[string]bool{}
 	m.mu.Unlock()
 
 	for _, c := range cancelled {
@@ -252,6 +255,7 @@ func (m *Manager) RemovePlugin(pluginID string) error {
 	delete(m.fingerprints, pluginID)
 	delete(m.pendingSwap, pluginID)
 	delete(m.signIns, pluginID)
+	delete(m.vmWarm, pluginID)
 	m.mu.Unlock()
 	if att != nil {
 		att.cancelled.Store(true)

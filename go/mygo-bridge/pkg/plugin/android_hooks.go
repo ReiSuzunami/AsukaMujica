@@ -165,6 +165,15 @@ func SetHTTPProxy(raw string) error {
 	return nil
 }
 
+// FlushIdleConnections closes idle pooled HTTP/TLS sockets on sharedTransport
+// after Android network transitions or Doze wakeups so subsequent plugin calls
+// never stall on stale half-open connections.
+func FlushIdleConnections() {
+	if sharedTransport != nil {
+		sharedTransport.CloseIdleConnections()
+	}
+}
+
 func newPluginHTTPClient() *http.Client {
 	return &http.Client{
 		Timeout:       10 * time.Minute,

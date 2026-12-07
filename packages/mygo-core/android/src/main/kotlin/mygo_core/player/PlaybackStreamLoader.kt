@@ -1,10 +1,12 @@
 package mygo_core.player
 
+import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.source.MediaSource
 import kotlinx.coroutines.CancellationException
@@ -18,23 +20,15 @@ import mygo_core.QueueTrack
 import mygo_core.runtime.BridgeCoordinator
 import mygo_core.runtime.TrackDownloader
 import mygo_core.runtime.VirtualSpawnManager
+import mygo_core.ui.AppVisibility
 import org.json.JSONObject
 
 private const val TAG = "MyGoPlayer"
 
 /**
- * The current track's lifecycle: [load] (each load captures one immutable
- * [LoadContext] used for stream(), its relay, the cache key and the cover;
- * nothing of it is applied once a newer load started), the hand-off to the
- * player, the player's events, and the end of the track or the queue.
- *
- * Automatic advances that fail in a row stop after min(entries, 5), so a queue
- * of unplayable (VIP-only, offline) tracks never loops stream() forever.
- *
- * Sole owner of [loadJob], [loadReason], [loadGen], [loading], [current],
- * [playerErrored] and [replaying]: main thread only, except [loadGen]
- * (@Volatile, read on IO by [PlaybackSessionHolder]). Others change them only
- * through this class's methods.
+ * Manages the active track's load lifecycle, stream() hand-off, ExoPlayer events,
+ * mid-track recovery, and autonomous queue advancement. Main thread only except
+ * [loadGen] (@Volatile, read on IO by [PlaybackSessionHolder]).
  */
 @OptIn(UnstableApi::class)
 internal class PlaybackStreamLoader(private val svc: MyGoMediaSessionService) {
@@ -65,43 +59,44 @@ internal class PlaybackStreamLoader(private val svc: MyGoMediaSessionService) {
     /** The player failed on the current track: play() resolves it afresh. */
     var playerErrored = false
         private set
-    /**
-     * The current entry is being replayed from its prepared stream (repeat one,
-     * or repeat all over one entry): a failure before it starts (an expired
-     * URL) resolves it afresh ([PlayQueue.afterReplayFailure]).
-     */
     private var replaying = false
     private var manualCrossfadePending = false
+    private val recovery = StreamRecoveryPolicy()
+    private val pendingRecoveryState = PendingRecoveryState()
+    private var pendingRecovery: Runnable? = null
     private val playerEvents = PlayerEvents()
 
-    // ---- transitions other owners ask for ---------------------------------------------
+    val hasPendingRecovery: Boolean get() = pendingRecoveryState.active
 
-    /** A stop (or destroy) supersedes any load in flight. */
-    fun supersede() {
-        loadJob?.cancel()
-        loadGen++
+    private fun cancelPendingRecovery() {
+        pendingRecovery?.let { mainHandler.removeCallbacks(it) }
+        pendingRecovery = null
+        pendingRecoveryState.take()
     }
 
-    fun clearPlayerError() {
-        playerErrored = false
+    fun settleRecoveryAsPaused(): Boolean {
+        val snap = pendingRecoveryState.take() ?: return false
+        pendingRecovery?.let { mainHandler.removeCallbacks(it) }; pendingRecovery = null
+        loading = false; playerErrored = false; current = null
+        status.resumeAt(snap.resumePosMs)
+        exo.stop(); exo.clearMediaItems()
+        svc.sessions.releaseResolveWakeLock()
+        persist(immediate = true, positionMs = snap.resumePosMs); publish()
+        return true
     }
 
-    /** Nothing is loaded (or loading) any more. */
-    fun forgetCurrent() {
-        current = null
-        loading = false
+    /** Retargets the pending recovery seek position if the listener seeks during backoff. */
+    fun updatePendingRecoveryPosition(positionMs: Long): Boolean {
+        val clamped = pendingRecoveryState.updateSeek(positionMs) ?: return false
+        status.resumeAt(clamped); persist(immediate = false, positionMs = clamped); publish()
+        return true
     }
 
-    /** A remote device took ctx's track ([PlaybackRemoteController.startRemote]). */
-    fun handOffRemote(loaded: Loaded) {
-        current = loaded
-        loading = false
-    }
-
-    /** The remote device moved to another entry of its slice. */
-    fun followRemote(loaded: Loaded) {
-        current = loaded
-    }
+    fun supersede() { cancelPendingRecovery(); loadJob?.cancel(); loadGen++ }
+    fun clearPlayerError() { playerErrored = false }
+    fun forgetCurrent() { current = null; loading = false }
+    fun handOffRemote(loaded: Loaded) { current = loaded; loading = false }
+    fun followRemote(loaded: Loaded) { current = loaded }
 
     /** ctx's load hands loaded and its source to the player ([PlaybackStreamResolver]). */
     fun handOff(loaded: Loaded, source: MediaSource, startPositionMs: Long) {
@@ -125,6 +120,7 @@ internal class PlaybackStreamLoader(private val svc: MyGoMediaSessionService) {
         streams.resolveStandbyTrack(track, pq.quality, loadGen + 1L)
 
     fun acceptCrossfadedTrack(loaded: Loaded, item: MediaItem, lateArtwork: Deferred<String?>?): Long {
+        cancelPendingRecovery(); recovery.reset()
         loadJob?.cancel()
         val gen = ++loadGen
         val adopted = loaded.withLoadGen(gen)
@@ -155,7 +151,14 @@ internal class PlaybackStreamLoader(private val svc: MyGoMediaSessionService) {
 
     // ---- loading a track ---------------------------------------------------------------
 
-    fun load(itemId: String, startPositionMs: Long, reason: LoadReason): Deferred<Unit> {
+    fun load(
+        itemId: String,
+        startPositionMs: Long,
+        reason: LoadReason,
+        preservePlayedReported: Boolean = false,
+    ): Deferred<Unit> {
+        cancelPendingRecovery()
+        if (reason != LoadReason.RECOVER) recovery.reset()
         loadJob?.cancel()
         val gen = ++loadGen
         pq.moveTo(itemId)
@@ -164,7 +167,6 @@ internal class PlaybackStreamLoader(private val svc: MyGoMediaSessionService) {
             return CompletableDeferred(Unit)
         }
         val quality = pq.quality
-        // A downloaded track plays from disk: no engine, no session, never on a remote device.
         val offline = track.pluginId == TrackDownloader.OFFLINE_PLUGIN_ID
         val remoteMode = track.remoteMode && !offline
         loadReason = reason
@@ -184,10 +186,10 @@ internal class PlaybackStreamLoader(private val svc: MyGoMediaSessionService) {
         svc.remotes.stopRemotePolling()
         svc.remotes.leaveForLoad(remoteMode, track.pluginId)
         if (remoteMode) {
-            // A remote device is the player: nothing local plays (nor holds the foreground).
             exo.stop()
             exo.clearMediaItems()
         } else {
+            svc.updateWakeModeForTrack(track)
             showPending(track)
             svc.sessions.acquireResolveWakeLock()
         }
@@ -196,158 +198,124 @@ internal class PlaybackStreamLoader(private val svc: MyGoMediaSessionService) {
         publish()
 
         val job = scope.async {
+            var recoveryScheduled = false
             try {
                 if (offline) {
-                    // Works with the Go engine never started: no switchSession, no ensureInitialized.
-                    // A session the previous track held is let go (only while this load is current).
                     if (gen == loadGen) releaseHeldSession()
                     val ctx = LoadContext(
-                        pluginId = TrackDownloader.OFFLINE_PLUGIN_ID,
-                        trackId = track.trackId,
-                        itemId = track.itemId,
-                        quality = quality,
-                        sessionGen = 0L,
-                        loadGen = gen,
+                        pluginId = TrackDownloader.OFFLINE_PLUGIN_ID, trackId = track.trackId,
+                        itemId = track.itemId, quality = quality, sessionGen = 0L, loadGen = gen,
                     )
                     streams.startOffline(track, ctx, startPositionMs)
                     return@async
                 }
                 svc.sessions.switchSession(track.pluginId, gen)
-                // The one snapshot this load uses from here on.
                 val ctx = LoadContext(
-                    pluginId = track.pluginId,
-                    trackId = track.trackId,
-                    itemId = track.itemId,
-                    quality = quality,
+                    pluginId = track.pluginId, trackId = track.trackId,
+                    itemId = track.itemId, quality = quality,
                     sessionGen = withContext(Dispatchers.IO) { BridgeCoordinator.sessionGen(track.pluginId) },
                     loadGen = gen,
                 )
                 if (track.remoteMode) {
                     svc.remotes.startRemote(track, ctx, startPositionMs)
                 } else {
-                    streams.startStream(track, ctx, startPositionMs)
+                    streams.startStream(track, ctx, startPositionMs, preservePlayedReported)
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
                 if (gen == loadGen) {
-                    loading = false
-                    status.setError(t)
-                    Log.w(TAG, "loading a track failed (${status.lastErrorCode}): ${status.lastError}")
-                    releaseHeldSession()
-                    if (reason == LoadReason.AUTO) {
-                        // The placeholder keeps the session in the foreground until the next entry loads (or it stops).
-                        mainHandler.post { advanceAfterFailure(gen) }
+                    val code = BridgeCoordinator.codeOf(t)
+                    val decision = if (reason == LoadReason.RECOVER) {
+                        recovery.onRecoverResolveFailure(code, offline, desiredPlaying)
                     } else {
-                        clearPending()
+                        StreamRecoveryPolicy.Decision(false)
+                    }
+                    releaseHeldSession()
+                    if (decision.retry) {
+                        recoveryScheduled = true
+                        Log.w(TAG, "recovery stream() failed ($code); retrying in ${decision.delayMs}ms")
+                        scheduleRecovery(gen, track, startPositionMs, preservePlayedReported, decision.delayMs)
+                    } else {
+                        loading = false
+                        status.setError(t)
+                        Log.w(TAG, "loading a track failed (${status.lastErrorCode}): ${status.lastError}")
+                        if (reason == LoadReason.AUTO) mainHandler.post { advanceAfterFailure(gen) } else clearPending()
                     }
                     publish()
                 }
                 throw t
             } finally {
-                // Only the load still current lets go: a newer one holds the lock for itself.
-                if (gen == loadGen) svc.sessions.releaseResolveWakeLock()
+                if (gen == loadGen && !recoveryScheduled) svc.sessions.releaseResolveWakeLock()
             }
         }
         loadJob = job
         return job
     }
 
-    /**
-     * While track's stream() resolves, the player holds a placeholder of it
-     * (its metadata, a source that never finishes preparing: buffering)
-     * instead of an empty timeline: an empty one makes Media3 remove the
-     * notification and leave the foreground, and the player give up audio
-     * focus and its wake lock, between two tracks of a background auto-next.
-     * The previous track stops at once; playWhenReady follows the listener.
-     */
+    private fun scheduleRecovery(gen: Long, track: QueueTrack, resumePosMs: Long, playedReported: Boolean, delayMs: Long) {
+        cancelPendingRecovery()
+        val pos = resumePosMs.coerceAtLeast(0L)
+        pendingRecoveryState.arm(gen, track.itemId, pos, playedReported)
+        status.resumeAt(pos); loading = true; playerErrored = false; status.clearError()
+        showPending(track); svc.sessions.acquireResolveWakeLock()
+        val task = Runnable {
+            pendingRecovery = null
+            if (gen != loadGen || svc.destroyed) { pendingRecoveryState.take(); return@Runnable }
+            if (!desiredPlaying) { settleRecoveryAsPaused(); return@Runnable }
+            val snap = pendingRecoveryState.take() ?: return@Runnable
+            load(snap.itemId, snap.resumePosMs, LoadReason.RECOVER, preservePlayedReported = snap.playedReported)
+        }
+        pendingRecovery = task
+        mainHandler.postDelayed(task, delayMs)
+    }
+
+    /** Keeps a placeholder timeline while resolving so Media3 retains foreground notification & focus. */
     private fun showPending(track: QueueTrack) {
-        val placeholder = MediaItem.Builder()
-            .setMediaId(track.itemId)
-            .setMediaMetadata(trackMetadata(track, ""))
-            .build()
+        val placeholder = MediaItem.Builder().setMediaId(track.itemId).setMediaMetadata(trackMetadata(track, "")).build()
         exo.setMediaSource(PendingMediaSource(placeholder))
         exo.playWhenReady = desiredPlaying
         exo.prepare()
     }
 
-    /** Drops the placeholder of a load that ended without a track (nothing real was handed to the player). */
-    private fun clearPending() {
-        if (current != null) return
-        exo.stop()
-        exo.clearMediaItems()
-    }
+    private fun clearPending() { if (current == null) { exo.stop(); exo.clearMediaItems() } }
 
     private fun isCurrent(ctx: LoadContext): Boolean =
-        if (ctx.pluginId == TrackDownloader.OFFLINE_PLUGIN_ID) {
-            ctx.loadGen == loadGen
-        } else {
-            ctx.isCurrent(loadGen, BridgeCoordinator.sessionGen(ctx.pluginId))
-        }
+        if (ctx.pluginId == TrackDownloader.OFFLINE_PLUGIN_ID) ctx.loadGen == loadGen
+        else ctx.isCurrent(loadGen, BridgeCoordinator.sessionGen(ctx.pluginId))
 
-    /**
-     * Whether ctx's load may go on: false once a newer load (or a stop) took
-     * over, which then owns the loading flag, the player and the held session.
-     * A new session generation meanwhile (a sign-in, a setting) doesn't stop
-     * it; sign-out and uninstall stop the plugin's playback explicitly.
-     */
     fun stillLoading(ctx: LoadContext): Boolean = ctx.loadGen == loadGen
 
-    /**
-     * ctx's load ends without handing anything to the player: unless a newer
-     * load took over, it is no longer loading and its engine session is
-     * released (a failure's own error, if any, is set by [load]).
-     */
     fun abandonLoad(ctx: LoadContext) {
         if (ctx.loadGen != loadGen) return
-        loading = false
-        releaseHeldSession()
-        publish()
+        loading = false; releaseHeldSession(); publish()
     }
 
-    /**
-     * A replay of the current entry failed before it started: a fresh stream()
-     * for it the first time in a row, then the circuit breaker's way on
-     * ([PlayQueue.afterReplayFailure]).
-     */
     private fun recoverReplay(gen: Long) {
         if (gen != loadGen) return
         replaying = false
         val next = pq.afterReplayFailure()
         if (next == null) {
             Log.w(TAG, "stopped replaying after ${pq.consecutiveErrors} failed attempt(s) in a row")
-            status.wantPlaying(false)
-            persist(immediate = true)
-            publish()
+            status.wantPlaying(false); persist(immediate = true); publish()
             return
         }
         load(next, 0L, LoadReason.AUTO)
     }
 
-    /**
-     * An automatic load (or its first playback) of gen failed: the next entry,
-     * unless min(entries, 5) automatic loads failed in a row (then it stops,
-     * keeping the error shown).
-     */
     private fun advanceAfterFailure(gen: Long) {
         if (gen != loadGen) return
         val next = if (pq.recordAutoFailure()) pq.nextAfterFailure() else null
         if (next == null) {
             Log.w(TAG, "stopped advancing after ${pq.consecutiveErrors} failed track(s) in a row")
-            status.wantPlaying(false)
-            clearPending()
-            persist(immediate = true)
-            publish()
+            status.wantPlaying(false); clearPending(); persist(immediate = true); publish()
             return
         }
         load(next, 0L, LoadReason.AUTO)
     }
 
-    fun releaseCurrentRelay() {
-        current?.relayInstanceId?.let { VirtualSpawnManager.releaseRelay(it) }
-    }
+    fun releaseCurrentRelay() { current?.relayInstanceId?.let { VirtualSpawnManager.releaseRelay(it) } }
 
-    /** Lets go of the current downloaded track's SAF folder reference (idempotent). */
     fun releaseCurrentOfflineTree() {
         val cur = current ?: return
         val tree = cur.offlineTreeUri ?: return
@@ -373,19 +341,28 @@ internal class PlaybackStreamLoader(private val svc: MyGoMediaSessionService) {
                 onTrackEnded()
                 return
             }
+            if (playbackState == Player.STATE_READY && !AppVisibility.isForeground && exo.isPlaying) {
+                svc.crossfade.syncBackgroundWake()
+            }
             publish()
+        }
+
+        override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+            if (!AppVisibility.isForeground && exo.isPlaying) svc.crossfade.syncBackgroundWake()
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             if (isPlaying) {
                 svc.crossfade.onActivePlayingStarted()
                 replaying = false
+                recovery.onPlayingStarted(SystemClock.uptimeMillis())
                 current?.let {
                     it.started = true
                     pq.resetErrors()
                     reportPlayed(it)
                 }
             } else {
+                recovery.onPlayingStopped()
                 AudioEnergyTap.reset()
                 persist(immediate = false)
             }
@@ -406,11 +383,18 @@ internal class PlaybackStreamLoader(private val svc: MyGoMediaSessionService) {
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             if (PlaybackStatus.clearsDesiredPlaying(playWhenReady, reason)) {
                 status.wantPlaying(false); svc.crossfade.cancelDecks()
+                if (settleRecoveryAsPaused()) return
             }
             publish()
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            val prevCur = current
+            val resumePos = if (prevCur != null && !prevCur.started && loadReason == LoadReason.RECOVER) {
+                status.resumePositionMs
+            } else {
+                exo.currentPosition.coerceAtLeast(0L)
+            }
             loading = false
             playerErrored = true
             status.setError(
@@ -420,27 +404,37 @@ internal class PlaybackStreamLoader(private val svc: MyGoMediaSessionService) {
                 MyGoMediaSessionService.playerErrorCode(error.errorCode),
             )
             Log.w(TAG, "playback error (${status.lastErrorCode}): ${status.lastError}")
-            persist(immediate = false)
+            persist(immediate = false, positionMs = resumePos)
             releaseCurrentRelay()
-            // The failed source is never reused (a retry loads, and resolves a downloaded track, afresh):
-            // a downloaded track's folder reference goes now, not when playback later moves on.
             releaseCurrentOfflineTree()
-            current?.let {
+            if (prevCur != null) {
                 current = Loaded(
-                    it.track, it.ctx, it.artworkPath, it.playedReported,
-                    started = it.started, offlineTreeUri = null,
+                    prevCur.track, prevCur.ctx, prevCur.artworkPath, prevCur.playedReported,
+                    started = prevCur.started, offlineTreeUri = null,
                 )
             }
             releaseHeldSession()
-            publish()
             val cur = current
+            if (cur != null && (cur.started || loadReason == LoadReason.RECOVER) && remote == null) {
+                val httpStatus = StreamRecoveryPolicy.extractHttpStatusCode(error)
+                val decision = recovery.onMidTrackError(
+                    errorCode = error.errorCode, httpStatusCode = httpStatus,
+                    isOffline = cur.track.pluginId == TrackDownloader.OFFLINE_PLUGIN_ID,
+                    desiredPlaying = desiredPlaying, nowMs = SystemClock.uptimeMillis(),
+                )
+                if (decision.retry) {
+                    val gen = loadGen
+                    Log.i(TAG, "scheduling mid-track recovery #${recovery.attempts} in ${decision.delayMs}ms at ${resumePos}ms")
+                    scheduleRecovery(gen, cur.track, resumePos, cur.playedReported, decision.delayMs)
+                    publish()
+                    return
+                }
+            }
+            publish()
             if (cur != null && !cur.started) {
                 val gen = loadGen
                 when {
-                    // A replay of the prepared stream (repeat one) failed: its URL most
-                    // likely expired, so resolve it afresh (circuit breaker included).
                     replaying -> mainHandler.post { recoverReplay(gen) }
-                    // An automatically reached track that never started is a failed load.
                     loadReason == LoadReason.AUTO -> mainHandler.post { advanceAfterFailure(gen) }
                 }
             }
@@ -478,19 +472,8 @@ internal class PlaybackStreamLoader(private val svc: MyGoMediaSessionService) {
     }
 
     private fun stopAfterQueueEnd() {
-        // Keep the queue (play() restarts its last track); release the relay and the engine session.
-        status.wantPlaying(false)
-        exo.pause()
-        releaseCurrentRelay()
-        current?.let {
-            current = Loaded(
-                it.track, it.ctx, it.artworkPath, it.playedReported,
-                started = it.started, offlineTreeUri = it.offlineTreeUri,
-            )
-        }
-        status.resumeAt(0L)
-        persist(immediate = true, positionMs = 0L)
-        releaseHeldSession()
-        publish()
+        status.wantPlaying(false); exo.pause(); releaseCurrentRelay()
+        current?.let { current = Loaded(it.track, it.ctx, it.artworkPath, it.playedReported, started = it.started, offlineTreeUri = it.offlineTreeUri) }
+        status.resumeAt(0L); persist(immediate = true, positionMs = 0L); releaseHeldSession(); publish()
     }
 }

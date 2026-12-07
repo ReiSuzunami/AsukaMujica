@@ -80,6 +80,7 @@ pub component AppSettingsBody {
   let resetDirRef = Ref()
   let repoRowRef = Ref()
   let updateRowRef = Ref()
+  let batteryRowRef = Ref()
   let activeDl = app.activeDownloadCount()
   let cardBg = theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
   let trackBg = theme.hexColor(app.themeTokens.surfaceContainerHigh, .secondaryBackground)
@@ -195,6 +196,34 @@ pub component AppSettingsBody {
           components.SegmentOption(id: "smoke", title: tr.settingsSeekbarSmoke()),
         ], if app.seekbarStyle == "smoke" { "smoke" } else { "wavy" }) {
           on choose(id) { app.setSeekbarStyle(id) }
+        }
+      }
+      SettingDivider()
+      if app.batteryOptimizationIgnored {
+        Row {
+          ref: batteryRowRef
+          minHeight: 46; padding: [8, 14]; gap: 10; align: .center
+          opacity: if batteryRowRef.pressed { 0.74 } else { 1.0 }
+          role: .button; label: "{tr.settingsBackgroundPlayback()}: {tr.settingsBatteryUnrestricted()}"
+          on press { app.haptic("tick"); let _ = app.openBatteryOptimizationSettings() }
+          Text(tr.settingsBackgroundPlayback()) { grow: 1; minWidth: 0; font: Font(size: 14, weight: .medium); lines: 1 }
+          Row {
+            radius: 999; padding: [4, 10]; shrink: 0
+            background: theme.hexColor(app.themeTokens.secondaryContainer, .secondaryBackground)
+            Text(tr.settingsBatteryUnrestricted()) {
+              font: Font(size: 12, weight: .medium)
+              color: theme.hexColor(app.themeTokens.onSecondaryContainer, .label)
+            }
+          }
+        }
+      } else {
+        Row {
+          minHeight: 54; padding: [8, 14]; gap: 10; align: .center
+          Column { grow: 1; minWidth: 0; gap: 2
+            Text(tr.settingsBackgroundPlayback()) { font: Font(size: 14, weight: .medium); lines: 1 }
+            Text(tr.settingsBatteryRestrictedHint()) { font: Font(size: 12); lines: 2; color: variantColor }
+          }
+          InlineAction(tr.settingsBatteryConfigure()) { on activate { let _ = app.openBatteryOptimizationSettings() } }
         }
       }
     }

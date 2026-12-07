@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/AsukaMujica/mygo-bridge/pkg/i18n"
 	"github.com/AsukaMujica/mygo-bridge/pkg/music"
@@ -105,6 +106,12 @@ type Manager struct {
 	cancelledOrder      []string                  // bounded FIFO for cancelledAttempts
 	pendingSwap         map[string]bool           // reload deferred until playbackRefs == 0 && signIns == nil
 	reloading           map[string]chan struct{}  // in-flight reload barrier so getPlugin waits instead of returning notFound
+	inFlight            map[string]int            // active JS-entering calls per plugin (blocks concurrent TrimMemory close)
+	vmWarm              map[string]bool           // plugins whose JS VM may have been started since last close/reload
+	lastUsed            map[string]int64          // UnixNano of last JS call start/finish per plugin (idle eviction threshold)
+	closing             map[string]chan struct{}  // in-flight background VM close barrier so Call waits until Close finishes
+	lastTrimNano        atomic.Int64              // UnixNano of last runtime.GC + FreeOSMemory (throttle guard)
+	idleEvictAfter      time.Duration             // non-aggressive TrimMemory idle age threshold (0 => default 2m)
 	signInPrompt        func(pluginID string, prompt music.SignInPrompt)
 	signInPromptAttempt func(pluginID, attemptID string, prompt music.SignInPrompt)
 	onCancelWebSignIn   func(pluginID, attemptID string)
@@ -125,6 +132,10 @@ func NewManager() *Manager {
 		cancelledAttempts: map[string]struct{}{},
 		pendingSwap:       map[string]bool{},
 		reloading:         map[string]chan struct{}{},
+		inFlight:          map[string]int{},
+		vmWarm:            map[string]bool{},
+		lastUsed:          map[string]int64{},
+		closing:           map[string]chan struct{}{},
 		opMus:             map[string]*sync.Mutex{},
 	}
 }

@@ -43,7 +43,9 @@ object BridgeCoordinator {
 
     /** Lets a component that starts without Asuka's host (the service) provide the context. */
     fun attach(context: Context) {
-        if (appContext == null) appContext = context.applicationContext
+        val app = context.applicationContext
+        if (appContext == null) appContext = app
+        NetworkRecoveryWatcher.install(app)
     }
 
     val context: Context
@@ -478,4 +480,20 @@ object BridgeCoordinator {
     }
 
     fun sha256(s: String): String = ArtworkCachePaths.sha256(s)
+
+    /** Closes idle Go plugin VMs and releases free heap pages to Android when initialized. */
+    fun trimMemory(aggressive: Boolean): String =
+        if (engine.isInitialized) runCatching { NativeBridge.trimMemory(aggressive) }.getOrDefault("") else ""
+
+    /** Refreshes Go's system HTTP proxy and/or closes stale pooled sockets after network switches. */
+    fun onNetworkChanged(
+        flushPools: Boolean = true,
+        updateProxy: Boolean = true,
+        proxyHost: String? = null,
+        proxyPort: Int = -1,
+    ) {
+        if (!engine.isInitialized) return
+        if (updateProxy) engine.refreshSystemProxy(proxyHost, proxyPort, useExplicit = proxyHost != null)
+        if (flushPools) runCatching { NativeBridge.flushConnections() }
+    }
 }

@@ -238,3 +238,7 @@ func TestPickAssetAndroid(t *testing.T) {
 		t.Fatalf("expected generic zip index 1, got %d", got)
 	}
 }
+
+func TestFlushIdleConnectionsSafe(t *testing.T) {
+	FlushIdleConnections()
+}

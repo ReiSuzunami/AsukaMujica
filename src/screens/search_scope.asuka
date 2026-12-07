@@ -187,7 +187,7 @@ component ScopeChip(title: string, selected: bool, pluginId: string = "", status
   }
 }
 
-/// Horizontally scrollable scope chip strip mounted inside the result list header
+/// Horizontally scrollable scope chip strip pinned below SearchTabBar
 /// when two or more installed sources declare `search`.
 pub component SearchScopeBar(
   plugins: [models.PluginSnapshot],
@@ -198,30 +198,37 @@ pub component SearchScopeBar(
   use app: stores.AppStore
   event selectScope(next: string)
   let allTitle = tr.searchScopeAll()
-  Scroll {
-    horizontal: true
-    Row {
-      padding: [0, side]; gap: 8
-      ScopeChip(allTitle, scope == "all") {
-        on activate { app.haptic("tick"); emit selectScope("all") }
-      }
-      for p in plugins key p.id {
-        ScopeChip(
-          p.displayName(),
-          scope == p.id,
-          pluginId: p.id,
-          status: statuses[p.id] ?? "idle",
-          a11yLabel: if (statuses[p.id] ?? "idle") == "loading" {
-            tr.searchSourceLoadingA11y(name: p.displayName())
-          } else if (statuses[p.id] ?? "idle") == "error" {
-            tr.searchSourceFailedA11y(name: p.displayName())
-          } else {
-            p.displayName()
-          },
-        ) {
-          on activate { app.haptic("tick"); emit selectScope(p.id) }
+  View {
+    Scroll {
+      horizontal: true
+      Row {
+        padding: [0, side]; gap: 8
+        ScopeChip(allTitle, scope == "all") {
+          on activate { app.haptic("tick"); emit selectScope("all") }
+        }
+        for p in plugins key p.id {
+          ScopeChip(
+            p.displayName(),
+            scope == p.id,
+            pluginId: p.id,
+            status: statuses[p.id] ?? "idle",
+            a11yLabel: if (statuses[p.id] ?? "idle") == "loading" {
+              tr.searchSourceLoadingA11y(name: p.displayName())
+            } else if (statuses[p.id] ?? "idle") == "error" {
+              tr.searchSourceFailedA11y(name: p.displayName())
+            } else {
+              p.displayName()
+            },
+          ) {
+            on activate { app.haptic("tick"); emit selectScope(p.id) }
+          }
         }
       }
+    }
+    View {
+      absolute: true; left: 0; right: 0; bottom: 0; height: 1
+      background: theme.hexColor(app.themeTokens.outlineVariant, .separator).opacity(0.22)
+      a11yHidden: true
     }
   }
 }

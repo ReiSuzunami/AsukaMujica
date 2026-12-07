@@ -1,5 +1,6 @@
 package mygo_core.player
 
+import android.os.SystemClock
 import android.util.Log
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
@@ -16,6 +17,7 @@ import kotlinx.coroutines.withContext
 import mygo_core.MyGoError
 import mygo_core.QueueTrack
 import mygo_core.runtime.BridgeCoordinator
+import mygo_core.ui.AppVisibility
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -75,6 +77,13 @@ internal class PlaybackRemoteController(private val svc: MyGoMediaSessionService
     var remote: Remote? = null
         private set
     private var remotePoll: Job? = null
+    private var visibilityHooked = false
+    private val onVisibility: (Boolean) -> Unit = { foreground ->
+        val r = remote
+        if (foreground && r != null && !svc.destroyed) {
+            startRemotePolling(r, immediate = true)
+        }
+    }
 
     /** Keeps the device's slice converging on the queue's ([syncRemoteQueue]). */
     private val remoteQueueSync = RemoteQueueSync(
@@ -340,12 +349,33 @@ internal class PlaybackRemoteController(private val svc: MyGoMediaSessionService
         }
     }
 
-    /** remoteState every second while playing (every 5 s while paused, to notice remote changes). */
-    private fun startRemotePolling(r: Remote) {
+    /** remoteState polling adapted to playback state and foreground visibility ([RemotePollPolicy]). */
+    private fun startRemotePolling(r: Remote, immediate: Boolean = false) {
+        if (!visibilityHooked && !svc.destroyed) {
+            visibilityHooked = true
+            AppVisibility.addListener(onVisibility)
+        }
         remotePoll?.cancel()
         remotePoll = scope.launch {
+            var bgPausedSince = 0L
+            var first = immediate
             while (isActive && remote === r) {
-                delay(if (r.playing) 1_000L else 5_000L)
+                if (first) {
+                    first = false
+                } else {
+                    val fg = AppVisibility.isForeground
+                    val bgPausedMs = if (!r.playing && !fg) {
+                        val now = SystemClock.uptimeMillis()
+                        if (bgPausedSince == 0L) bgPausedSince = now
+                        (now - bgPausedSince).coerceAtLeast(0L)
+                    } else {
+                        bgPausedSince = 0L
+                        0L
+                    }
+                    val waitMs = RemotePollPolicy.nextDelayMs(r.playing, fg, bgPausedMs) ?: break
+                    delay(waitMs)
+                }
+                if (remote !== r) break
                 if (!remoteSessionCurrent(r)) {
                     dropExpiredRemote(r)
                     break
@@ -422,6 +452,12 @@ internal class PlaybackRemoteController(private val svc: MyGoMediaSessionService
     fun stopRemotePolling() {
         remotePoll?.cancel()
         remotePoll = null
+    }
+
+    fun release() {
+        stopRemotePolling()
+        AppVisibility.removeListener(onVisibility)
+        visibilityHooked = false
     }
 
     /**

@@ -69,6 +69,11 @@ object NativeBridge {
     fun closeAll() {
         if (loadError == null) nativeCloseAll()
     }
+    fun trimMemory(aggressive: Boolean): String =
+        guard { nativeTrimMemory(if (aggressive) 1 else 0) }
+    fun flushConnections() {
+        if (loadError == null) nativeFlushConnections()
+    }
     fun removePlugin(pluginId: String): String = guard { nativeRemovePlugin(enc(pluginId)) }
     fun communitySearch(query: String, page: Int): String = guard { nativeCommunitySearch(enc(query), page) }
     fun communityRefresh(query: String, page: Int): String = guard { nativeCommunityRefresh(enc(query), page) }
@@ -175,6 +180,8 @@ object NativeBridge {
     @JvmStatic private external fun nativeReloadPlugin(pluginId: ByteArray): ByteArray?
     @JvmStatic private external fun nativeClosePlugin(pluginId: ByteArray)
     @JvmStatic private external fun nativeCloseAll()
+    @JvmStatic private external fun nativeTrimMemory(aggressive: Int): ByteArray?
+    @JvmStatic private external fun nativeFlushConnections()
     @JvmStatic private external fun nativeRemovePlugin(pluginId: ByteArray): ByteArray?
     @JvmStatic private external fun nativeCommunitySearch(query: ByteArray, page: Int): ByteArray?
     @JvmStatic private external fun nativeCommunityRefresh(query: ByteArray, page: Int): ByteArray?

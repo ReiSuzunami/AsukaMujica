@@ -209,6 +209,14 @@ fn bridgeOpenExternalUrl(url: string) -> bool {
   do { let host = try mygo_core.MyGoHost(); return try host.openExternalUrl(url) } catch _ { return false }
 }
 
+fn bridgeIsBatteryOptimizationIgnored() -> bool {
+  do { let host = try mygo_core.MyGoHost(); return try host.isBatteryOptimizationIgnored() } catch _ { return false }
+}
+
+fn bridgeOpenBatteryOptimizationSettings() -> bool {
+  do { let host = try mygo_core.MyGoHost(); return try host.openBatteryOptimizationSettings() } catch _ { return false }
+}
+
 /// True when the release resolved a direct APK asset link eligible for in-app downloading.
 pub fn canDownloadUpdateInApp(info: mygo_core.AppUpdateInfo) -> bool {
   let u = info.downloadUrl.trim().lower()

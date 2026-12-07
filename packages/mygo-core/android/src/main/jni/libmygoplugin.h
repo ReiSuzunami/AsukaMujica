@@ -128,6 +128,8 @@ extern char* mygo_release_session(char* pluginID);
 extern char* mygo_reload_plugin(char* pluginID);
 extern void mygo_close_plugin(char* pluginID);
 extern void mygo_close_all(void);
+extern char* mygo_trim_memory(int aggressive);
+extern void mygo_flush_connections(void);
 extern char* mygo_remove_plugin(char* pluginID);
 extern char* mygo_community_search(char* query, int page);
 extern char* mygo_community_refresh(char* query, int page);

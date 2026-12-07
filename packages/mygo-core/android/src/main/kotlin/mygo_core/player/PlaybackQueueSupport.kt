@@ -270,3 +270,43 @@ fun remoteAdvanceIndex(
 fun audioCacheKey(pluginId: String, trackId: String, quality: String, sessionGen: Long): String =
     AudioCache.pluginPrefix(pluginId) +
         BridgeCoordinator.sha256("${pluginId.length}:$pluginId|${trackId.length}:$trackId|${quality.length}:$quality|$sessionGen")
+
+/**
+ * Resolves the cold-start resume position from the structural queue file and
+ * the lightweight position checkpoint: prefers [savedPosMs] only when it
+ * matches the restored [queueItemId] and [queueVersion] (never a stale track).
+ */
+fun resolveHydratedPosition(
+    queueItemId: String,
+    queueVersion: Long,
+    filePosMs: Long,
+    savedItemId: String?,
+    savedVersion: Long,
+    savedPosMs: Long,
+): Long {
+    if (queueItemId.isNotEmpty() && savedItemId == queueItemId && savedVersion == queueVersion && savedPosMs >= 0L) {
+        return savedPosMs
+    }
+    return filePosMs.coerceAtLeast(0L)
+}
+
+/**
+ * Polling cadence for [PlaybackRemoteController]: 1 s while playing on screen,
+ * 5 s in background (or paused on screen), 30 s when paused in background, and
+ * auto-stops after [MAX_BG_PAUSED_MS] continuously paused in background.
+ */
+object RemotePollPolicy {
+    const val FG_PLAYING_MS = 1_000L
+    const val BG_PLAYING_MS = 5_000L
+    const val FG_PAUSED_MS = 5_000L
+    const val BG_PAUSED_MS = 30_000L
+    const val MAX_BG_PAUSED_MS = 10L * 60_000L
+
+    fun nextDelayMs(playing: Boolean, foreground: Boolean, bgPausedElapsedMs: Long): Long? = when {
+        playing && foreground -> FG_PLAYING_MS
+        playing -> BG_PLAYING_MS
+        foreground -> FG_PAUSED_MS
+        bgPausedElapsedMs >= MAX_BG_PAUSED_MS -> null
+        else -> BG_PAUSED_MS
+    }
+}

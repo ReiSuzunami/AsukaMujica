@@ -3,30 +3,21 @@ package mygo_core.player
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.C
-import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import mygo_core.runtime.BridgeCoordinator
 import mygo_core.runtime.TrackDownloader
 import mygo_core.runtime.VirtualSpawnManager
+import mygo_core.ui.AppVisibility
 import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Coordinates smooth fade-in/out, loudness normalization, and dual-deck crossfade
- * for [MyGoMediaSessionService].
- *
- * Dual-deck lifecycle invariants (main thread only):
- * - At most one [retiring] deck fades out while the active `svc.exo` plays/fades in.
- * - At most one [standby] deck pre-resolves and pre-buffers the next track for auto-next.
- * - Every deck owns its own [DeckLoudnessEffect], plugin session token, relay, and SAF tree
- *   reference and releases them cleanly on completion, cancellation, focus loss, or destroy.
- * - Track boundaries with a staged hot-update (`pendingSwap`) bypass standby crossfade so
- *   the normal `load() -> switchSession()` path drains session refs and applies the swap.
+ * for [MyGoMediaSessionService] (main thread only; at most one retiring and one standby deck).
  */
 @OptIn(UnstableApi::class)
 internal class CrossfadeController(private val svc: MyGoMediaSessionService) {
@@ -57,29 +48,6 @@ internal class CrossfadeController(private val svc: MyGoMediaSessionService) {
         triggerScheduled = false
         onPlaybackTick()
     }
-
-    private class RetiringDeck(
-        val pluginId: String,
-        val downloadId: String,
-        val player: ExoPlayer,
-        val relayInstanceId: Long?,
-        val offlineTreeUri: String?,
-        val normScale: Float,
-        val loudness: DeckLoudnessEffect,
-        val ramp: DeckGainRamp,
-        var heldSessionPluginId: String? = null,
-        var released: Boolean = false,
-    )
-
-    private class StandbyDeck(
-        val loaded: Loaded,
-        val player: ExoPlayer,
-        val item: MediaItem,
-        val lateArtwork: Deferred<String?>?,
-        var heldSessionPluginId: String?,
-        var ready: Boolean = false,
-        var failed: Boolean = false,
-    )
 
     fun hasPendingPause(): Boolean = pendingPauseAction != null
 
@@ -123,34 +91,24 @@ internal class CrossfadeController(private val svc: MyGoMediaSessionService) {
         val next = FadeCurves.clampCrossfadeMs(ms)
         if (crossfadeMs == next) return
         crossfadeMs = next
-        if (next <= 0L) cancelPreload() else onPlaybackTick()
+        if (next <= 0L) cancelPreload() else { onPlaybackTick(); syncBackgroundWake() }
     }
 
     fun setNormalizeEnabled(enabled: Boolean) {
-        if (normalizeEnabled == enabled) return
-        normalizeEnabled = enabled
-        applyActiveGain()
+        if (normalizeEnabled != enabled) { normalizeEnabled = enabled; applyActiveGain() }
     }
 
     fun setUserVolume(volume: Double) {
         userVolume = volume.coerceIn(0.0, 1.0).toFloat()
         applyActiveGain()
-        retiring?.let { r ->
-            r.player.volume = (userVolume * r.normScale * r.ramp.level).coerceIn(0f, 1f)
-        }
+        retiring?.let { r -> r.player.volume = (userVolume * r.normScale * r.ramp.level).coerceIn(0f, 1f) }
     }
-
-    // ---- active deck volume & fades -----------------------------------------------------
 
     fun setActiveNormalization(gainDb: Double, peak: Double) {
-        activeNormLinear = LoudnessNormalizer.computeGain(gainDb, peak)
-        applyActiveGain()
+        activeNormLinear = LoudnessNormalizer.computeGain(gainDb, peak); applyActiveGain()
     }
 
-    fun resetActiveNormalization() {
-        activeNormLinear = 1.0
-        applyActiveGain()
-    }
+    fun resetActiveNormalization() { activeNormLinear = 1.0; applyActiveGain() }
 
     private fun normSplitFor(linearGain: Double): LoudnessNormalizer.GainSplit =
         if (normalizeEnabled) LoudnessNormalizer.splitGain(linearGain) else LoudnessNormalizer.GainSplit(1f, 0)
@@ -258,7 +216,7 @@ internal class CrossfadeController(private val svc: MyGoMediaSessionService) {
         if (hasPendingSwap(current.track.pluginId, nextPluginId)) return false
         val fadeMs = minOf(crossfadeMs, FadeCurves.MANUAL_CROSSFADE_CAP_MS)
         val outgoing = svc.exo
-        val fresh = svc.buildExoPlayer(handleAudioFocus = false)
+        val fresh = svc.buildExoPlayer(handleAudioFocus = false, wakeMode = C.WAKE_MODE_LOCAL)
         val deck = startRetiringDeck(outgoing, current, fadeMs)
         svc.sessions.detachActiveForRetiring { detached ->
             svc.mainHandler.post { attachRetiringSessionToken(deck, detached) }
@@ -293,10 +251,11 @@ internal class CrossfadeController(private val svc: MyGoMediaSessionService) {
         ) {
             CrossfadePolicy.Action.NONE -> {
                 if (standby != null && standby?.loaded?.track?.itemId != nextId) cancelPreload()
+                if (!AppVisibility.isForeground) syncBackgroundWake()
             }
             CrossfadePolicy.Action.PRELOAD -> {
                 if (nextId != null) ensurePreload(nextId)
-                scheduleExactTrigger(duration, pos)
+                scheduleExactTrigger(duration, pos, ready)
             }
             CrossfadePolicy.Action.TRIGGER -> {
                 if (nextId != null) triggerAutoCrossfade(nextId)
@@ -304,10 +263,37 @@ internal class CrossfadeController(private val svc: MyGoMediaSessionService) {
         }
     }
 
-    private fun scheduleExactTrigger(durationMs: Long, positionMs: Long) {
+    fun cancelScheduledWake() {
+        svc.mainHandler.removeCallbacks(triggerCheck)
+        triggerScheduled = false
+    }
+
+    /** Arms one exact delayed wake for background crossfade (zero 1 s polling). */
+    fun syncBackgroundWake() {
+        cancelScheduledWake()
+        if (AppVisibility.isForeground || crossfadeMs <= 0L || svc.destroyed || !svc.isPlayerInitialized()) return
+        val cur = svc.loader.current ?: return
+        if (svc.remotes.remote != null || svc.loader.loading || pendingPauseAction != null) return
+        val nextId = svc.pq.next(auto = true)
+        val duration = svc.exo.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: cur.track.durationMs
+        val pos = svc.exo.currentPosition.coerceAtLeast(0L)
+        val preStarted = nextId != null && (preloadItemId == nextId || standby?.loaded?.track?.itemId == nextId)
+        val ready = nextId != null && standby?.let { it.loaded.track.itemId == nextId && it.ready && !it.failed } == true
+        val delayMs = CrossfadePolicy.nextWakeDelayMs(
+            crossfadeMs, duration, pos, svc.exo.isPlaying, remoteMode = false,
+            hasNextTrack = nextId != null, preloadStarted = preStarted, standbyReady = ready,
+            desiredPlaying = svc.status.desiredPlaying,
+        ) ?: return
+        triggerScheduled = true
+        svc.mainHandler.postDelayed(triggerCheck, delayMs)
+    }
+
+    private fun scheduleExactTrigger(durationMs: Long, positionMs: Long, standbyReady: Boolean) {
         if (triggerScheduled || crossfadeMs <= 0L) return
         val untilTrigger = (durationMs - positionMs - crossfadeMs).coerceAtLeast(0L)
-        if (untilTrigger in 1L..2_500L) {
+        if (untilTrigger <= 0L) return
+        val shouldSchedule = if (AppVisibility.isForeground) untilTrigger <= 2_500L else standbyReady
+        if (shouldSchedule) {
             triggerScheduled = true
             svc.mainHandler.postDelayed(triggerCheck, untilTrigger)
         }
@@ -342,7 +328,7 @@ internal class CrossfadeController(private val svc: MyGoMediaSessionService) {
                 tree = resolved.loaded.offlineTreeUri
                 if (svc.destroyed || gen != preloadGen || preloadItemId != nextItemId) return@launch
 
-                val p = svc.buildExoPlayer(handleAudioFocus = false)
+                val p = svc.buildExoPlayer(handleAudioFocus = false, wakeMode = C.WAKE_MODE_LOCAL)
                 player = p
                 p.volume = 0f
                 val deck = StandbyDeck(resolved.loaded, p, resolved.item, resolved.lateArtwork, retainedRef.get())
@@ -430,6 +416,7 @@ internal class CrossfadeController(private val svc: MyGoMediaSessionService) {
         val retiringFx = DeckLoudnessEffect()
         retiringFx.apply(outgoing.audioSessionId, normSplit.boostMillibels)
         svc.detachFromActivePlayer(outgoing)
+        runCatching { outgoing.setWakeMode(C.WAKE_MODE_NONE) }
         runCatching { outgoing.setAudioAttributes(svc.mediaAudioAttributes(), false) }
         val startVol = activeRamp.level
         var holder: RetiringDeck? = null
@@ -467,8 +454,7 @@ internal class CrossfadeController(private val svc: MyGoMediaSessionService) {
     private fun clearPreloadTracking(cancelJob: Boolean) {
         if (cancelJob) preloadJob?.cancel()
         preloadJob = null; preloadItemId = ""; preloadPluginId = ""; preloadDownloadId = ""
-        svc.mainHandler.removeCallbacks(triggerCheck)
-        triggerScheduled = false
+        cancelScheduledWake()
     }
 
     fun cancelPreload() {
@@ -489,7 +475,7 @@ internal class CrossfadeController(private val svc: MyGoMediaSessionService) {
         if (pendingPauseAction == null && pendingFadeInMs <= 0L && activeRamp.level < 1f) activeRamp.snap(1f)
     }
 
-    fun onSeekOrQueueChanged() { cancelPreload() }
+    fun onSeekOrQueueChanged() { cancelPreload(); syncBackgroundWake() }
 
     fun release() {
         pendingPauseAction = null; pendingFadeInMs = 0L; pendingFadeInCrossfade = false

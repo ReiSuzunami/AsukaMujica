@@ -9,6 +9,7 @@ package mygo_core
 import mygo_core.auth.AuthManager
 import mygo_core.auth.QrExport
 import mygo_core.player.PlayerController
+import mygo_core.runtime.BatteryKeepAlive
 import mygo_core.runtime.BridgeCoordinator
 import mygo_core.runtime.LocalImport
 import mygo_core.runtime.TrackDownloader
@@ -115,6 +116,12 @@ private class KotlinMyGoHost : MyGoHost {
         BridgeCoordinator.watchAppUpdateDownload(onState)
 
     override fun openExternalUrl(url: String): Boolean = BridgeCoordinator.openExternalUrl(url)
+
+    override fun isBatteryOptimizationIgnored(): Boolean =
+        BatteryKeepAlive.isOptimizationIgnored(BridgeCoordinator.context)
+
+    override fun openBatteryOptimizationSettings(): Boolean =
+        BatteryKeepAlive.openSettings(BridgeCoordinator.context)
 }
 
 fun makeMyGoHost(): MyGoHost = KotlinMyGoHost()

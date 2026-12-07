@@ -25,7 +25,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 private const val TAG = "MyGoPlayer"
-private const val POSITION_DEBOUNCE_MS = 500L
+private const val POSITION_PREFS = "mygo_playback_pos"
+private const val POS_KEY_ITEM_ID = "itemId"
+private const val POS_KEY_QUEUE_VERSION = "queueVersion"
+private const val POS_KEY_MS = "positionMs"
+private const val BG_POSITION_CHECKPOINT_MS = 60_000L
 
 /** Media3's unnamed default channel earlier builds posted to; deleted once ours exists. */
 private const val LEGACY_NOTIFICATION_CHANNEL_ID = "default_channel_id"
@@ -122,18 +126,21 @@ internal fun ensurePlaybackChannel(context: Context) {
 internal fun launchIntent(context: Context): PendingIntent? = buildHostLaunchPendingIntent(context)
 
 /**
- * The position ticker's one-second steps: the queue position is persisted
- * every [PERSIST_EVERY] ticks whatever happens, while the UI's position is
- * published only while the app is on screen (nobody draws it otherwise).
+ * The foreground position ticker's one-second steps: lightweight position
+ * checkpoints run every [PERSIST_EVERY] ticks (SharedPreferences.apply(), zero
+ * full-queue JSON writes), while background playback disables the 1 s ticker
+ * entirely ([shouldRunTicker]) to avoid idle CPU wakeups.
  */
-internal class PositionTickPolicy {
+internal class PositionTickPolicy(private val persistEvery: Int = PERSIST_EVERY) {
     private var ticks = 0
 
-    /** One tick: (persist, publish). */
-    fun tick(foreground: Boolean): Pair<Boolean, Boolean> = ((++ticks % PERSIST_EVERY) == 0) to foreground
+    /** One tick: (persistPosition, publishToUi). */
+    fun tick(foreground: Boolean): Pair<Boolean, Boolean> = ((++ticks % persistEvery) == 0) to foreground
 
     companion object {
-        const val PERSIST_EVERY = 5
+        const val PERSIST_EVERY = 30
+
+        fun shouldRunTicker(playingLocally: Boolean, foreground: Boolean): Boolean = playingLocally && foreground
     }
 }
 
@@ -160,9 +167,26 @@ internal class PlaybackStatePublisher(private val svc: MyGoMediaSessionService) 
 
     private var tickJob: Job? = null
     private val tickPolicy = PositionTickPolicy()
-    /** The app came back on screen: the UI gets a fresh position now, not on the next tick. */
+    private var bgCheckpointScheduled = false
+    private val bgCheckpoint = object : Runnable {
+        override fun run() {
+            bgCheckpointScheduled = false
+            if (svc.destroyed || AppVisibility.isForeground || remote != null || !exo.isPlaying) return
+            persistPosition()
+            bgCheckpointScheduled = true
+            svc.mainHandler.postDelayed(this, BG_POSITION_CHECKPOINT_MS)
+        }
+    }
+    /** Visibility changes: foreground resumes UI ticks immediately; background stops ticks and saves position once. */
     private val onVisibility: (Boolean) -> Unit = { foreground ->
-        if (foreground && !svc.destroyed && (remote != null || exo.isPlaying)) publish()
+        if (!svc.destroyed) {
+            if (foreground) {
+                if (remote != null || exo.isPlaying) publish() else updateTicker()
+            } else {
+                if (remote != null || exo.isPlaying) persistPosition()
+                updateTicker()
+            }
+        }
     }
 
     /** Hooked at the first publish (the player exists by then), unhooked by [release]. */
@@ -171,6 +195,18 @@ internal class PlaybackStatePublisher(private val svc: MyGoMediaSessionService) 
     /** The service is going (onDestroy): no visibility change reaches it any more. */
     fun release() {
         AppVisibility.removeListener(onVisibility)
+        cancelBgCheckpoint()
+    }
+
+    private fun cancelBgCheckpoint() {
+        svc.mainHandler.removeCallbacks(bgCheckpoint)
+        bgCheckpointScheduled = false
+    }
+
+    private fun ensureBgCheckpoint() {
+        if (bgCheckpointScheduled || svc.destroyed) return
+        bgCheckpointScheduled = true
+        svc.mainHandler.postDelayed(bgCheckpoint, BG_POSITION_CHECKPOINT_MS)
     }
 
     private var hydrated = false
@@ -192,7 +228,18 @@ internal class PlaybackStatePublisher(private val svc: MyGoMediaSessionService) 
         val raw = store.read() ?: migrateLegacy()
         if (raw != null) {
             try {
-                pq.restore(JSONObject(raw))?.let { status.resumeAt(it) }
+                pq.restore(JSONObject(raw))?.let { filePos ->
+                    val posPrefs = svc.getSharedPreferences(POSITION_PREFS, Context.MODE_PRIVATE)
+                    val pos = resolveHydratedPosition(
+                        queueItemId = pq.currentItemId,
+                        queueVersion = pq.version,
+                        filePosMs = filePos,
+                        savedItemId = posPrefs.getString(POS_KEY_ITEM_ID, null),
+                        savedVersion = posPrefs.getLong(POS_KEY_QUEUE_VERSION, -1L),
+                        savedPosMs = posPrefs.getLong(POS_KEY_MS, -1L),
+                    )
+                    status.resumeAt(pos)
+                }
             } catch (e: Exception) {
                 Log.w(TAG, "persisted queue unreadable: ${e.javaClass.simpleName}")
             }
@@ -232,10 +279,28 @@ internal class PlaybackStatePublisher(private val svc: MyGoMediaSessionService) 
         }
     }
 
-    /** Queues the state for writing on IO: at once (queue, mode, track changes) or debounced (position). */
+    /** Lightweight position-only checkpoint (SharedPreferences.apply(), zero JSON serialization or fsync). */
+    fun persistPosition(positionMs: Long = svc.currentPosition()) {
+        val pos = positionMs.coerceAtLeast(0L)
+        runCatching {
+            svc.getSharedPreferences(POSITION_PREFS, Context.MODE_PRIVATE).edit {
+                putString(POS_KEY_ITEM_ID, pq.currentItemId)
+                putLong(POS_KEY_QUEUE_VERSION, pq.version)
+                putLong(POS_KEY_MS, pos)
+            }
+        }
+    }
+
+    /**
+     * Persists playback state: structural/lifecycle changes (`immediate = true`) write
+     * the full queue snapshot to [MyGoMediaSessionService.STATE_FILE] on IO; position-only
+     * checkpoints (`immediate = false`) write only the lightweight [POSITION_PREFS] entry.
+     */
     fun persist(immediate: Boolean, positionMs: Long = svc.currentPosition()) {
-        if (!this::writer.isInitialized) return
-        writer.submit(pq.toJson(positionMs).toString(), if (immediate) 0L else POSITION_DEBOUNCE_MS)
+        val pos = positionMs.coerceAtLeast(0L)
+        persistPosition(pos)
+        if (!immediate || !this::writer.isInitialized) return
+        writer.submit(pq.toJson(pos).toString(), 0L)
     }
 
     // ---- state ------------------------------------------------------------------------------
@@ -288,7 +353,11 @@ internal class PlaybackStatePublisher(private val svc: MyGoMediaSessionService) 
             common.copy(
                 playing = exo.isPlaying,
                 loading = loading || exo.playbackState == Player.STATE_BUFFERING,
-                positionMs = if (cur != null) exo.currentPosition.coerceAtLeast(0L) else status.resumePositionMs,
+                positionMs = if (cur != null && !loading && !svc.loader.hasPendingRecovery) {
+                    exo.currentPosition.coerceAtLeast(0L)
+                } else {
+                    status.resumePositionMs
+                },
                 durationMs = duration,
                 canSeek = cur != null && !loading && exo.isCurrentMediaItemSeekable,
                 remoteMode = false,
@@ -299,23 +368,37 @@ internal class PlaybackStatePublisher(private val svc: MyGoMediaSessionService) 
         svc.refreshQueueCommands()
     }
 
-    /** Position updates for the UI, once a second while playing and on screen (persisted every 5 s regardless). */
+    /**
+     * Foreground-only 1 s position ticker (updates UI and checkpoints lightweight position
+     * every 30 s). Background playback runs zero 1 s ticks; crossfade uses a single-shot wake.
+     */
     private fun updateTicker() {
-        val playing = remote == null && exo.isPlaying
-        if (playing && tickJob?.isActive != true) {
-            tickJob = scope.launch {
-                while (isActive) {
-                    delay(1_000L)
-                    if (remote != null || !exo.isPlaying) break
-                    svc.crossfade.onPlaybackTick()
-                    val (persistNow, publishNow) = tickPolicy.tick(AppVisibility.isForeground)
-                    if (persistNow) persist(immediate = false)
-                    if (publishNow) publish()
+        val playingLocally = remote == null && exo.isPlaying
+        val runForegroundTicker = PositionTickPolicy.shouldRunTicker(playingLocally, AppVisibility.isForeground)
+        if (runForegroundTicker) {
+            cancelBgCheckpoint()
+            if (tickJob?.isActive != true) {
+                tickJob = scope.launch {
+                    while (isActive) {
+                        delay(1_000L)
+                        if (remote != null || !exo.isPlaying || !AppVisibility.isForeground) break
+                        svc.crossfade.onPlaybackTick()
+                        val (persistNow, publishNow) = tickPolicy.tick(AppVisibility.isForeground)
+                        if (persistNow) persistPosition()
+                        if (publishNow) publish()
+                    }
                 }
             }
-        } else if (!playing) {
+        } else {
             tickJob?.cancel()
             tickJob = null
+            if (playingLocally) {
+                ensureBgCheckpoint()
+                svc.crossfade.syncBackgroundWake()
+            } else {
+                cancelBgCheckpoint()
+                svc.crossfade.cancelScheduledWake()
+            }
         }
     }
 }

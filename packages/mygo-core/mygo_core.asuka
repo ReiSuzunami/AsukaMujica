@@ -251,6 +251,10 @@ pub platform interface MyGoHost {
   async fn watchAppUpdateDownload(onState: fn(AppUpdateDownloadState))
   /// Opens an allowlisted external HTTPS URL in the browser; false if rejected or unhandled.
   fn openExternalUrl(url: string) -> bool
+  /// Whether the app is exempted from Android Doze / battery optimization restrictions.
+  fn isBatteryOptimizationIgnored() -> bool
+  /// Opens Android's battery optimization settings (or app details fallback); false if unhandled.
+  fn openBatteryOptimizationSettings() -> bool
 }
 
 /// Marketplace, GitHub discovery, 302 update checking, SAF local import, and atomic installation.

@@ -45,6 +45,27 @@ class BoundedLru<K : Any, V : Any>(
     @Synchronized fun keys(): List<K> = map.keys.toList()
 
     @Synchronized fun totalWeight(): Long = weight
+
+    /** Drops eldest entries until size <= maxEntries and totalWeight <= maxTargetWeight. */
+    @Synchronized fun trimTo(maxEntries: Int, maxTargetWeight: Long) {
+        val targetCount = max(0, maxEntries)
+        val targetWeight = max(0L, maxTargetWeight)
+        if (targetCount == 0 || targetWeight == 0L) {
+            clear()
+            return
+        }
+        val it = map.entries.iterator()
+        while ((map.size > targetCount || weight > targetWeight) && it.hasNext()) {
+            val eldest = it.next()
+            weight -= weigh(eldest.value)
+            it.remove()
+        }
+    }
+
+    @Synchronized fun clear() {
+        map.clear()
+        weight = 0L
+    }
 }
 
 /**

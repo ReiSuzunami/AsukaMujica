@@ -94,14 +94,20 @@ class MotionBudgetTest {
     }
 
     @Test
-    fun positionTicksPersistAlwaysAndPublishOnlyOnScreen() {
-        val p = PositionTickPolicy()
+    fun positionTicksPersistLightweightAndDisableTickerInBackground() {
+        assertTrue(PositionTickPolicy.shouldRunTicker(playingLocally = true, foreground = true))
+        assertFalse(PositionTickPolicy.shouldRunTicker(playingLocally = true, foreground = false))
+        assertFalse(PositionTickPolicy.shouldRunTicker(playingLocally = false, foreground = true))
+
+        val p = PositionTickPolicy(persistEvery = 5)
         val background = List(10) { p.tick(foreground = false) }
         assertEquals(listOf(4, 9), background.withIndex().filter { it.value.first }.map { it.index })
         assertTrue(background.none { it.second })
-        val foreground = List(5) { p.tick(foreground = true) }
+
+        val def = PositionTickPolicy()
+        val foreground = List(PositionTickPolicy.PERSIST_EVERY) { def.tick(foreground = true) }
         assertTrue(foreground.all { it.second })
-        assertEquals(listOf(4), foreground.withIndex().filter { it.value.first }.map { it.index })
+        assertEquals(listOf(PositionTickPolicy.PERSIST_EVERY - 1), foreground.withIndex().filter { it.value.first }.map { it.index })
     }
 
     // ---- lyrics: instant re-center when shown -------------------------------------------------------------

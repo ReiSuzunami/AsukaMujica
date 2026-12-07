@@ -100,6 +100,11 @@ func (m *Manager) SignIn(pluginID, attemptID string) (*SignInResult, error) {
 			m.mu.Unlock()
 			continue
 		}
+		if closeCh := m.closing[pluginID]; closeCh != nil {
+			m.mu.Unlock()
+			<-closeCh
+			continue
+		}
 		if m.signIns[pluginID] != nil {
 			m.mu.Unlock()
 			return nil, fmt.Errorf("%w: sign-in already in progress for %s", ErrPluginBusy, pluginID)
@@ -107,6 +112,7 @@ func (m *Manager) SignIn(pluginID, attemptID string) (*SignInResult, error) {
 		ctx, cancel = context.WithCancel(context.Background())
 		att = &signInAttempt{attemptID: attemptID, cancel: cancel}
 		m.signIns[pluginID] = att
+		m.vmWarm[pluginID] = true
 		m.mu.Unlock()
 		break
 	}

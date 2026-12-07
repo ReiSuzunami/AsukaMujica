@@ -69,6 +69,7 @@ typedef char *(*fn_s1_t)(char *);
 typedef char *(*fn_s2_t)(char *, char *);
 typedef char *(*fn_s3_t)(char *, char *, char *);
 typedef char *(*fn_si_t)(char *, int);
+typedef char *(*fn_i_t)(int);
 typedef void (*fn_v0_t)(void);
 typedef void (*fn_v1_t)(char *);
 
@@ -93,6 +94,8 @@ static struct {
     fn_s1_t reload_plugin;
     fn_v1_t close_plugin;
     fn_v0_t close_all;
+    fn_i_t trim_memory;
+    fn_v0_t flush_connections;
     fn_s1_t remove_plugin;
     fn_si_t community_search;
     fn_si_t community_refresh;
@@ -129,6 +132,8 @@ SAME_TYPE(fn_s1_t, mygo_release_session);
 SAME_TYPE(fn_s1_t, mygo_reload_plugin);
 SAME_TYPE(fn_v1_t, mygo_close_plugin);
 SAME_TYPE(fn_v0_t, mygo_close_all);
+SAME_TYPE(fn_i_t, mygo_trim_memory);
+SAME_TYPE(fn_v0_t, mygo_flush_connections);
 SAME_TYPE(fn_s1_t, mygo_remove_plugin);
 SAME_TYPE(fn_si_t, mygo_community_search);
 SAME_TYPE(fn_si_t, mygo_community_refresh);
@@ -220,6 +225,8 @@ static int load_engine(void) {
     SYM(reload_plugin, "mygo_reload_plugin");
     SYM(close_plugin, "mygo_close_plugin");
     SYM(close_all, "mygo_close_all");
+    SYM(trim_memory, "mygo_trim_memory");
+    SYM(flush_connections, "mygo_flush_connections");
     SYM(remove_plugin, "mygo_remove_plugin");
     SYM(community_search, "mygo_community_search");
     SYM(community_refresh, "mygo_community_refresh");
@@ -598,6 +605,18 @@ static void n_close_all(JNIEnv *env, jclass cls) {
     if (g_engine_ok) E.close_all();
 }
 
+static jbyteArray n_trim_memory(JNIEnv *env, jclass cls, jint aggressive) {
+    (void)cls;
+    if (!g_engine_ok) return not_loaded(env);
+    return take_result(env, E.trim_memory((int)aggressive));
+}
+
+static void n_flush_connections(JNIEnv *env, jclass cls) {
+    (void)env;
+    (void)cls;
+    if (g_engine_ok) E.flush_connections();
+}
+
 #define B "[B"
 static const JNINativeMethod kMethods[] = {
     {"nativeStatus", "()" B, (void *)n_status},
@@ -619,6 +638,8 @@ static const JNINativeMethod kMethods[] = {
     {"nativeReloadPlugin", "(" B ")" B, (void *)n_reload_plugin},
     {"nativeClosePlugin", "(" B ")V", (void *)n_close_plugin},
     {"nativeCloseAll", "()V", (void *)n_close_all},
+    {"nativeTrimMemory", "(I)" B, (void *)n_trim_memory},
+    {"nativeFlushConnections", "()V", (void *)n_flush_connections},
     {"nativeRemovePlugin", "(" B ")" B, (void *)n_remove_plugin},
     {"nativeCommunitySearch", "(" B "I)" B, (void *)n_community_search},
     {"nativeCommunityRefresh", "(" B "I)" B, (void *)n_community_refresh},

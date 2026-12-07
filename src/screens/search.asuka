@@ -334,6 +334,9 @@ pub component SearchBody(request: async fn(string, string) -> mygo_core.CallResu
         }
       }
       SearchTabBar(kind, side) { on selectKind(next) { kind = next } }
+      if multiCapable && !submitted.isEmpty() {
+        SearchScopeBar(searchable, effectiveScope, chipStatuses, side) { on selectScope(next) { scope = next } }
+      }
       Column { padding: [0, side]
         if !suggestions.isEmpty() && query != submitted {
           Column {
@@ -381,9 +384,6 @@ pub component SearchBody(request: async fn(string, string) -> mygo_core.CallResu
           }
           contentOpacity: if contentDimmed { 0.55 } else { 1.0 }
           header: Column {
-            if multiCapable {
-              SearchScopeBar(searchable, effectiveScope, chipStatuses, side) { on selectScope(next) { scope = next } }
-            }
             if kind == "tracks" && !displaySection.tracks.isEmpty() && displaySection.tracks.all(t => t.unavailable) && (!isAllScope || allSettled) {
               Row { margin: [8, side]; padding: 16; gap: 8; align: .center; radius: 12; background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
                 Text(tr.searchAllUnavailableHint()) { grow: 1; minWidth: 0; font: .footnote }

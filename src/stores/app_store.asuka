@@ -101,6 +101,7 @@ pub store AppStore {
   state communityWarmed = false
   pub state downloadDirLabel = "Music/AsukaMujica"
   pub state downloadDirCustom = false
+  pub state batteryOptimizationIgnored = false
   pub state downloads: [mygo_core.DownloadItem] = []
   pub state contentGeneration = 0
   state enqueuedDownloadIds: [string] = []
@@ -122,7 +123,7 @@ pub store AppStore {
       initialized = true; initError = ""; initStatus = "OK"
       appVersion = bridgeAppVersion()
       isolatedWebSignIn = try host.supportsIsolatedWebSignIn()
-      refreshDownloadDir(); await refreshPlugins()
+      refreshBatteryOptimization(); refreshDownloadDir(); await refreshPlugins()
       if let active = activePlugin() { await refreshAccount(active.id) }
     } catch e { initError = e.message; initStatus = e.message }
   }
@@ -321,6 +322,8 @@ pub store AppStore {
   pub fn setAutoCheckUpdates(enabled: bool) { autoCheckUpdates = enabled; savedAutoUpdate.value = enabled }
   pub fn skipUpdateVersion(version: string) { skippedUpdateVersion = version; savedSkippedUpdate.value = version; updateSheetOpen = false }
   pub fn openExternalUrl(url: string) -> bool = bridgeOpenExternalUrl(url)
+  pub fn refreshBatteryOptimization() { batteryOptimizationIgnored = bridgeIsBatteryOptimizationIgnored() }
+  pub fn openBatteryOptimizationSettings() -> bool = bridgeOpenBatteryOptimizationSettings()
   pub async fn startUpdateDownload(info: mygo_core.AppUpdateInfo) -> mygo_core.CallResult =
     await bridgeStartAppUpdateDownload(info.latestVersion, info.downloadUrl, info.checksumUrl, info.apkAssetName)
   pub fn cancelUpdateDownload() { bridgeCancelAppUpdateDownload() }

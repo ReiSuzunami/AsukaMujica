@@ -30,8 +30,11 @@ import okhttp3.Response
 object HeadersStay {
     const val MAX_REDIRECTS = 10
 
+    @Volatile private var clientInitialized = false
+
     /** The process-wide client: one connection pool, redirects followed by [Redirects]. */
     val client: OkHttpClient by lazy {
+        clientInitialized = true
         OkHttpClient.Builder()
             .followRedirects(false)
             .followSslRedirects(false)
@@ -39,6 +42,11 @@ object HeadersStay {
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .build()
+    }
+
+    /** Drops idle keep-alive sockets after network transitions so streams never hang on dead routes. */
+    fun evictIdleConnections() {
+        if (clientInitialized) runCatching { client.connectionPool.evictAll() }
     }
 
     private val CREDENTIAL_NAMES = setOf("cookie", "authorization", "proxy-authorization")

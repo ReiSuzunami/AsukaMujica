@@ -21,6 +21,42 @@ component PageDots(isLyrics: bool, activeColor: Color) {
   }
 }
 
+/// Leaf lyrics view isolating 1 Hz `player.positionMs` reactivity from NowPlayingOverlay.
+/// Freezes the last seen position while hidden so reopening lyrics never jumps back to line 0.
+component NowPlayingLyrics(live: bool) {
+  event tapEmpty
+  use app: stores.AppStore
+  use player: stores.PlayerStore
+  let env = environment()
+  let p = player.playback
+  let pal = player.albumPalette
+  state frozenMs = 0
+  let shownPos = if live { player.positionMs } else { frozenMs }
+  task((live, shownPos)) { if live { frozenMs = shownPos } }
+  task(player.trackKey()) { frozenMs = 0 }
+  if player.lyricsLoading {
+    Column {
+      grow: 1; align: .center; justify: .center
+      mygo_core.MyGoLoadingIndicator {
+        width: 48; height: 48; label: tr.playerLoading(); reduceMotion: env.reduceMotion
+        indicatorColor: pal.primary; containerColor: pal.surfaceContainer
+      }
+    }
+  } else {
+    mygo_core.MyGoLyricsView {
+      grow: 1; linesJson: player.lyricsJson
+      positionMs: shownPos
+      playing: p.playing; canSeek: p.canSeek
+      reduceMotion: env.reduceMotion; trackKey: player.trackKey(); lyricsStyle: app.lyricsStyle
+      activeColor: pal.onSurface; inactiveColor: pal.onSurface
+      chipBgColor: pal.primaryContainer; chipFgColor: pal.onPrimaryContainer
+      backToCurrentLabel: tr.playerBackToCurrent(); emptyLabel: tr.emptyLyrics()
+      on seekTo(ms) { player.seekTo(ms) }
+      on tapEmpty { emit tapEmpty }
+    }
+  }
+}
+
 pub component NowPlayingOverlay {
   event removeItem(item: mygo_core.QueueTrack, index: int)
   event toggleLike
@@ -245,19 +281,7 @@ pub component NowPlayingOverlay {
             panAxis: .horizontal; on pan(g) { swipeCoverLyrics(g, false) }
             hidden: !lyricsLayerVisible; a11yHidden: !lyricsMode
             opacity: if lyricsMode { 1.0 } else { 0.0 }
-            if player.lyricsLoading {
-              Column { grow: 1; align: .center; justify: .center
-                mygo_core.MyGoLoadingIndicator { width: 48; height: 48; label: tr.playerLoading(); reduceMotion: env.reduceMotion; indicatorColor: pal.primary; containerColor: pal.surfaceContainer }
-              }
-            } else {
-              mygo_core.MyGoLyricsView {
-                grow: 1; linesJson: player.lyricsJson; positionMs: player.positionMs; playing: p.playing; canSeek: p.canSeek
-                reduceMotion: env.reduceMotion; trackKey: player.trackKey(); lyricsStyle: app.lyricsStyle; activeColor: pal.onSurface; inactiveColor: pal.onSurface
-                chipBgColor: pal.primaryContainer; chipFgColor: pal.onPrimaryContainer; backToCurrentLabel: tr.playerBackToCurrent(); emptyLabel: tr.emptyLyrics()
-                on seekTo(ms) { player.seekTo(ms) }
-                on tapEmpty { switchPage("cover", true) }
-              }
-            }
+            NowPlayingLyrics(lyricsLayerVisible) { on tapEmpty { switchPage("cover", true) } }
           }
           // Layer 1: Non-interactive decorative fading Cover Artwork (100% touch pass-through
           // so fading Cover never steals touches from visible Lyrics at any duration scale).
@@ -304,19 +328,7 @@ pub component NowPlayingOverlay {
           hidden: !lyricsLayerVisible; a11yHidden: !lyricsMode
           opacity: if lyricsMode { 1.0 } else { 0.0 }
           transform: Transform(y: if lyricsMode { 0.0 } else { 20.0 })
-          if player.lyricsLoading {
-            Column { grow: 1; align: .center; justify: .center
-              mygo_core.MyGoLoadingIndicator { width: 48; height: 48; label: tr.playerLoading(); reduceMotion: env.reduceMotion; indicatorColor: pal.primary; containerColor: pal.surfaceContainer }
-            }
-          } else {
-            mygo_core.MyGoLyricsView {
-              grow: 1; linesJson: player.lyricsJson; positionMs: player.positionMs; playing: p.playing; canSeek: p.canSeek
-              reduceMotion: env.reduceMotion; trackKey: player.trackKey(); lyricsStyle: app.lyricsStyle; activeColor: pal.onSurface; inactiveColor: pal.onSurface
-              chipBgColor: pal.primaryContainer; chipFgColor: pal.onPrimaryContainer; backToCurrentLabel: tr.playerBackToCurrent(); emptyLabel: tr.emptyLyrics()
-              on seekTo(ms) { player.seekTo(ms) }
-              on tapEmpty { switchPage("cover", true) }
-            }
-          }
+          NowPlayingLyrics(lyricsLayerVisible) { on tapEmpty { switchPage("cover", true) } }
         }
         // Layer 1: Static-layout Cover stage (`stageH` never depends on `lyricsMode`, zero
         // feedback loop). Empty pass-through in Lyrics mode so touches go straight to Lyrics.
@@ -378,19 +390,7 @@ pub component NowPlayingOverlay {
             Column {
               width: availW; height: max(180.0, availH - 180.0); padding: [0, subPad]
               panAxis: .horizontal; on pan(g) { swipeCoverLyrics(g, false) }
-              if player.lyricsLoading {
-                Column { grow: 1; align: .center; justify: .center
-                  mygo_core.MyGoLoadingIndicator { width: 48; height: 48; label: tr.playerLoading(); reduceMotion: env.reduceMotion; indicatorColor: pal.primary; containerColor: pal.surfaceContainer }
-                }
-              } else {
-                mygo_core.MyGoLyricsView {
-                  grow: 1; linesJson: player.lyricsJson; positionMs: player.positionMs; playing: p.playing; canSeek: p.canSeek
-                  reduceMotion: env.reduceMotion; trackKey: player.trackKey(); lyricsStyle: app.lyricsStyle; activeColor: pal.onSurface; inactiveColor: pal.onSurface
-                  chipBgColor: pal.primaryContainer; chipFgColor: pal.onPrimaryContainer; backToCurrentLabel: tr.playerBackToCurrent(); emptyLabel: tr.emptyLyrics()
-                  on seekTo(ms) { player.seekTo(ms) }
-                  on tapEmpty { switchPage("cover", true) }
-                }
-              }
+              NowPlayingLyrics(true) { on tapEmpty { switchPage("cover", true) } }
             }
           } else {
             View { grow: 1; minHeight: 8; maxHeight: 32 }

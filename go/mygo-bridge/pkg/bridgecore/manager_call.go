@@ -37,10 +37,18 @@ func (m *Manager) Call(pluginID, method string, paramsJSON []byte) (any, error) 
 }
 
 func (m *Manager) callOnce(pluginID, method string, paramsJSON []byte) (any, error) {
-	p, err := m.getPlugin(pluginID)
+	if method == "signIn" {
+		res, err := m.SignIn(pluginID, "")
+		if err != nil {
+			return nil, err
+		}
+		return res.Account, nil
+	}
+	p, release, err := m.acquirePlugin(pluginID)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 
 	unmarshal := func(dst any) error {
 		if len(paramsJSON) == 0 || string(paramsJSON) == "null" {
@@ -50,13 +58,7 @@ func (m *Manager) callOnce(pluginID, method string, paramsJSON []byte) (any, err
 	}
 
 	switch method {
-	// Account & settings (4)
-	case "signIn":
-		res, err := m.SignIn(pluginID, "")
-		if err != nil {
-			return nil, err
-		}
-		return res.Account, nil
+	// Account & settings (3; signIn handled above)
 	case "signOut":
 		return nil, p.SignOut()
 	case "account":

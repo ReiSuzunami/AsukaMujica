@@ -24,7 +24,7 @@ import org.json.JSONObject
 
 private const val ARTWORK_WAIT_MS = 1_500L
 
-internal enum class LoadReason { USER, AUTO }
+internal enum class LoadReason { USER, AUTO, RECOVER }
 
 /** The current track as handed to the player. Main thread only. */
 internal class Loaded(
@@ -123,7 +123,12 @@ internal class PlaybackStreamResolver(
         }
     }
 
-    suspend fun startStream(track: QueueTrack, ctx: LoadContext, startPositionMs: Long) {
+    suspend fun startStream(
+        track: QueueTrack,
+        ctx: LoadContext,
+        startPositionMs: Long,
+        preservePlayedReported: Boolean = false,
+    ) {
         // The cover, meanwhile (authenticated, session-isolated, under this load's generation).
         val artwork = if (track.artworkUrl.isBlank()) null else PlayerController.background.async {
             runCatching { BridgeCoordinator.resolveArtworkFor(ctx.pluginId, track.artworkUrl, 600L, ctx.sessionGen) }
@@ -157,7 +162,7 @@ internal class PlaybackStreamResolver(
             if (!stillLoading(ctx)) return
             val loaded = Loaded(
                 track, ctx, artPath,
-                playedReported = false,
+                playedReported = preservePlayedReported,
                 relayInstanceId = stream.relayInstanceId,
                 gainDb = stream.gainDb,
                 peak = stream.peak,

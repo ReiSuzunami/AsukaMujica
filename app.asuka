@@ -201,22 +201,27 @@ component RootShell {
   task { await player.watchStateLoop() }
   task(player.nowPlayingOpen) { if player.nowPlayingOpen { await player.watchAudioOutputLoop() } }
   task(player.playback.queueVersion) { await player.syncQueue() }
-  let extrasKey = "{player.trackKey()}|{app.pluginById(player.playback.pluginId).isSome()}|{app.signInSuccessTick}"
-  task(extrasKey) { await player.loadLyrics(app) }
-  task(extrasKey) { await player.loadLiked(app) }
+  state isForeground = true
+  let extrasKey = "{isForeground}|{player.trackKey()}|{app.pluginById(player.playback.pluginId).isSome()}|{app.signInSuccessTick}"
+  task(extrasKey) { if isForeground { await player.loadLyrics(app) } }
+  task(extrasKey) { if isForeground { await player.loadLiked(app) } }
   task(app.signInSuccessTick) { if !app.lastSucceededPluginId.isEmpty() { await app.refreshAccount(app.lastSucceededPluginId) } }
   task(app.themeMode) { app.applyThemeMode() }
   let env = environment()
   task(app.initialized) { if app.initialized { app.refreshThemeTokens(env.dark) } }
   onLifecycle(l => {
     if l == .foreground {
+      isForeground = true
       app.refreshThemeTokens(env.dark)
+      app.refreshBatteryOptimization()
       if app.updateDownload.status == "permissionRequired" { let _ = app.installDownloadedUpdate(false) }
+    } else if l == .background {
+      isForeground = false
     }
   })
   task(env.dark) { app.refreshThemeTokens(env.dark) }
-  task("{player.artworkKey()}|{player.playback.artworkPath}|{app.contentGeneration}|{app.downloads.count()}") { await player.resolveFallbackArtwork(app) }
-  task((player.effectiveArtworkPath(), env.dark, app.themeTokens)) { await player.refreshAlbumPalette(env.dark, app.themeTokens) }
+  task("{isForeground}|{player.artworkKey()}|{player.playback.artworkPath}|{app.contentGeneration}|{app.downloads.count()}") { if isForeground { await player.resolveFallbackArtwork(app) } }
+  task((isForeground, player.effectiveArtworkPath(), env.dark, app.themeTokens)) { if isForeground { await player.refreshAlbumPalette(env.dark, app.themeTokens) } }
   state miniVisible = false
   task(player.hasTrack()) {
     animate(theme.motion(theme.spatialDefault, env.reduceMotion)) {

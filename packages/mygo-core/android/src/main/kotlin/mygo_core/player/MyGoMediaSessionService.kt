@@ -1,12 +1,15 @@
 package mygo_core.player
 
+import android.app.ForegroundServiceStartNotAllowedException
 import android.content.Intent
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
@@ -28,33 +31,9 @@ import mygo_core.runtime.BridgeCoordinator
 import mygo_core.runtime.TrackDownloader
 
 /**
- * The process-wide player: owns ExoPlayer, the MediaSession, the queue
- * ([PlayQueue]: entries with stable itemIds, the play order, repeat and
- * shuffle), live stream() resolution, played() reports and PlaybackRemote
- * polling, so lockscreen / notification / Bluetooth / Android Auto controls
- * keep working (and the next track's stream is resolved) with no AsukaActivity
- * alive.
- *
- * ExoPlayer holds only the current track (stream URLs expire, so the next one
- * is resolved when it is reached) and never repeats or shuffles anything
- * itself: [QueuePlayer] answers repeat / shuffle / next / previous from the
- * service's queue, so every controller changes the service's state.
- *
- * Each load captures one immutable [LoadContext] ([PlaybackStreamLoader]). A
- * new session generation (sign-in, a setting) never cuts the playing track;
- * sign-out, uninstall and a clean-reset install stop the plugin's playback
- * explicitly ([stopPluginPlayback]). The queue state is persisted and
- * hydrated by [PlaybackStatePublisher], so a cold start shows the last track
- * and a media button resumes it ([SessionCallback.onPlaybackResumption]).
- *
- * This class keeps the lifecycle and the main-thread command facade; each
- * piece of state has one owner, changed only through that owner's methods:
- * the load and current track ([PlaybackStreamLoader]), the remote device
- * ([PlaybackRemoteController]), the held engine session and resolve wake lock
- * ([PlaybackSessionHolder]), the listener status ([PlaybackStatus]) and the
- * published state, ticker and persistence ([PlaybackStatePublisher]).
- *
- * Every field below is touched on the main thread only, except where noted.
+ * Process-wide Media3 playback service owning ExoPlayer, MediaSession, [PlayQueue],
+ * autonomous stream() resolution, played() reporting, and PlaybackRemote control.
+ * Main thread only except where noted.
  */
 @OptIn(UnstableApi::class)
 class MyGoMediaSessionService : MediaSessionService() {
@@ -88,6 +67,19 @@ class MyGoMediaSessionService : MediaSessionService() {
 
         /** Only the system, trusted controllers (Bluetooth, SystemUI, Auto) and this app may connect. */
         fun controllerAllowed(isTrusted: Boolean, uid: Int, myUid: Int): Boolean = isTrusted || uid == myUid
+
+        /** True when [onTaskRemoved] should keep the service alive (active local or playing remote playback). */
+        fun keepAliveOnTaskRemoved(
+            remoteActive: Boolean,
+            remotePlaying: Boolean,
+            localPlayWhenReady: Boolean,
+            mediaItemCount: Int,
+            playbackState: Int,
+        ): Boolean {
+            if (remoteActive) return remotePlaying
+            return localPlayWhenReady && mediaItemCount > 0 &&
+                playbackState != Player.STATE_ENDED && playbackState != Player.STATE_IDLE
+        }
 
         /** PlaybackState.errorCode of a player error: network / HTTP failures are "unavailable". */
         fun playerErrorCode(errorCode: Int): String =
@@ -138,8 +130,13 @@ class MyGoMediaSessionService : MediaSessionService() {
     internal fun mediaSession(): MediaSession? = session
     internal fun mediaAudioAttributes(): AudioAttributes = mygoMediaAudioAttributes()
 
-    internal fun buildExoPlayer(handleAudioFocus: Boolean): ExoPlayer =
-        buildMyGoExoPlayer(this, handleAudioFocus) { it === exo }
+    internal fun buildExoPlayer(handleAudioFocus: Boolean, wakeMode: Int = C.WAKE_MODE_LOCAL): ExoPlayer =
+        buildMyGoExoPlayer(this, handleAudioFocus, wakeMode) { it === exo }
+
+    internal fun updateWakeModeForTrack(track: QueueTrack?) {
+        if (!this::exo.isInitialized) return
+        exo.setWakeMode(wakeModeForTrack(track?.pluginId.orEmpty(), track?.remoteMode == true))
+    }
 
     internal fun detachFromActivePlayer(player: ExoPlayer) {
         player.removeListener(loader.playerListener())
@@ -147,6 +144,7 @@ class MyGoMediaSessionService : MediaSessionService() {
 
     internal fun swapActivePlayer(next: ExoPlayer, takeAudioFocus: Boolean) {
         exo = next
+        updateWakeModeForTrack(pq.current())
         next.setAudioAttributes(mediaAudioAttributes(), takeAudioFocus)
         next.addListener(loader.playerListener())
         queuePlayer = QueuePlayer(next, sessionHost)
@@ -170,6 +168,11 @@ class MyGoMediaSessionService : MediaSessionService() {
                 .build()
                 .apply { setSmallIcon(R.drawable.ic_mygo_media_notification) },
         )
+        setListener(object : Listener {
+            override fun onForegroundServiceStartNotAllowedException() {
+                Log.w(TAG, "foreground playback service promotion denied by OS")
+            }
+        })
         exo = buildExoPlayer(handleAudioFocus = true)
         exo.addListener(loader.playerListener())
         PlayerController.hydrateAudioSettings(this)
@@ -200,26 +203,35 @@ class MyGoMediaSessionService : MediaSessionService() {
      * stopped service alive.
      */
     override fun onTaskRemoved(rootIntent: Intent?) {
-        if (remotes.remote != null) return
-        val idle = !exo.playWhenReady ||
-            exo.mediaItemCount == 0 ||
-            exo.playbackState == Player.STATE_ENDED ||
-            exo.playbackState == Player.STATE_IDLE
-        if (!idle) return
+        val r = remotes.remote
+        val keep = keepAliveOnTaskRemoved(
+            remoteActive = r != null,
+            remotePlaying = r?.playing == true,
+            localPlayWhenReady = exo.playWhenReady,
+            mediaItemCount = exo.mediaItemCount,
+            playbackState = exo.playbackState,
+        )
+        if (keep) return
+        remotes.stopRemotePolling()
         PlayerController.releaseController()
         // Players are already paused here; this also ends Media3's
         // user-engaged foreground grace period before stopSelf().
         pauseAllPlayersAndStopSelf()
     }
 
-    /**
-     * Reposts the playback notification (e.g. right after POST_NOTIFICATIONS
-     * was granted, so the shade and lock-screen player appear without a track
-     * change). Main thread (posts itself there otherwise); never throws.
-     *
-     * Goes through [triggerNotificationUpdate]: calling onUpdateNotification
-     * directly only flags Media3's default hook and posts nothing.
-     */
+    override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
+        try {
+            super.onUpdateNotification(session, startInForegroundRequired)
+        } catch (e: RuntimeException) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && e is ForegroundServiceStartNotAllowedException) {
+                Log.w(TAG, "foreground promotion denied by OS; retrying non-foreground notification")
+                runCatching { super.onUpdateNotification(session, false) }
+            } else {
+                throw e
+            }
+        }
+    }
+
     internal fun refreshNotification() {
         if (Looper.myLooper() != Looper.getMainLooper()) {
             mainHandler.post { refreshNotification() }
@@ -240,7 +252,7 @@ class MyGoMediaSessionService : MediaSessionService() {
         likeController.release()
         AudioEnergyTap.reset()
         loader.supersede() // an in-flight load must not retain a session after this
-        remotes.stopRemotePolling()
+        remotes.release()
         sessions.releaseResolveWakeLock()
         scope.cancel()
         session?.release()
@@ -256,9 +268,13 @@ class MyGoMediaSessionService : MediaSessionService() {
         super.onDestroy()
     }
 
-    /** Where the current entry is: the device's, the player's, else where it resumes. */
+    /** Where the current entry is: the device's, the active player's, else where it resumes. */
     internal fun currentPosition(): Long = remotes.remote?.positionMs
-        ?: if (loader.current != null && this::exo.isInitialized) exo.currentPosition.coerceAtLeast(0L) else status.resumePositionMs
+        ?: if (loader.current != null && !loader.loading && !loader.hasPendingRecovery && this::exo.isInitialized) {
+            exo.currentPosition.coerceAtLeast(0L)
+        } else {
+            status.resumePositionMs
+        }
 
     /** The session's next / previous commands follow the queue ([PlaybackStatePublisher.publish]). */
     internal fun refreshQueueCommands() {
@@ -267,41 +283,14 @@ class MyGoMediaSessionService : MediaSessionService() {
 
     // ---- commands (main thread) ---------------------------------------------------
 
-    /** Replaces the queue and starts startIndex; completes once it plays (or fails). */
     internal fun setQueue(tracks: List<QueueTrack>, startIndex: Int, quality: String): Deferred<Unit> =
         queueCommands.setQueue(tracks, startIndex, quality)
-
-    /** Inserts track right after the current entry (display order and play order); its entry. */
     internal fun enqueueNext(track: QueueTrack): QueueTrack = queueCommands.enqueueNext(track)
-
-    /** Inserts track at display index (clamped) in the (hydrated) queue, e.g. a removal's undo; its entry. */
     internal fun insertAt(track: QueueTrack, index: Int): QueueTrack = queueCommands.insertAt(track, index)
-
-    /** Appends tracks after the (hydrated) queue; their entries. */
     internal fun append(tracks: List<QueueTrack>): List<QueueTrack> = queueCommands.append(tracks)
-
-    /**
-     * Removes itemId. A non-current entry goes without touching playback; the
-     * current one hands over to the entry after it (loaded only if something
-     * was loaded or loading), or playback stops when nothing follows. Null
-     * when itemId isn't queued, else the load (or a completed one).
-     */
     internal fun remove(itemId: String): Deferred<Unit>? = queueCommands.remove(itemId)
-
-    /** Plays the entry itemId (exactly that entry, even when its trackId is queued twice). */
     internal fun playItem(itemId: String): Deferred<Unit>? = queueCommands.playItem(itemId)
-
-    /**
-     * A MiniPlayer queue step ([PlayQueue.step]): desiredPlaying is left as it
-     * is (a step while paused stays paused) and there is no 3-second restart
-     * rule ([skipPrev] keeps it for transport and notification controls). The
-     * move is committed and published before this returns (load() moves the
-     * queue, persists and publishes synchronously, then resolves in the
-     * background); nothing here waits for the load. The selected itemId, ""
-     * for a boundary no-op, null when the explicit itemId isn't queued.
-     */
     internal fun stepQueue(delta: Int, itemId: String): String? = queueCommands.stepQueue(delta, itemId)
-
     internal fun queueSnapshot(): QueueSnapshot = queueCommands.queueSnapshot()
 
     internal fun play() {
@@ -336,6 +325,7 @@ class MyGoMediaSessionService : MediaSessionService() {
     internal fun pause() {
         resumption.onPause()
         status.wantPlaying(false)
+        if (loader.settleRecoveryAsPaused()) return
         val r = remotes.liveRemote()
         if (r != null) {
             remotes.pause(r)
@@ -356,6 +346,7 @@ class MyGoMediaSessionService : MediaSessionService() {
             remotes.seekTo(r, positionMs)
             return
         }
+        if (loader.updatePendingRecoveryPosition(positionMs)) return
         if (loader.current == null) {
             // Nothing loaded (cold start): where play() will start.
             status.resumeAt(positionMs.coerceAtLeast(0L))

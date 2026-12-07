@@ -24,10 +24,11 @@ type SetSettingResult struct {
 }
 
 func (m *Manager) SetSetting(pluginID, key, value string) (*SetSettingResult, error) {
-	p, err := m.getPlugin(pluginID)
+	p, release, err := m.acquirePlugin(pluginID)
 	if err != nil {
 		return &SetSettingResult{Persisted: false}, err
 	}
+	defer release()
 	persisted, err := p.SetSettingWithStatus(key, value)
 	return &SetSettingResult{Persisted: persisted}, err
 }
@@ -42,10 +43,11 @@ func (m *Manager) GrantProcess(pluginID string, granted bool) error {
 
 // HeadersFor resolves requestHeaders for image or audio requests for pluginID.
 func (m *Manager) HeadersFor(pluginID, rawURL, kind string) (map[string]string, error) {
-	p, err := m.getPlugin(pluginID)
+	p, release, err := m.acquirePlugin(pluginID)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return nil, err

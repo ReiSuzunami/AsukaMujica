@@ -2,6 +2,9 @@ package mygo_core.player
 
 import android.os.Handler
 import android.os.SystemClock
+import androidx.media3.common.MediaItem
+import androidx.media3.exoplayer.ExoPlayer
+import kotlinx.coroutines.Deferred
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -59,6 +62,30 @@ internal object CrossfadePolicy {
         if (standbyReady && remaining <= crossfadeMs) return Action.TRIGGER
         if (remaining <= crossfadeMs + PRELOAD_LEAD_MS) return Action.PRELOAD
         return Action.NONE
+    }
+
+    /**
+     * Exact milliseconds until the next background crossfade milestone (PRELOAD or TRIGGER),
+     * or null when no timer is needed (crossfade off, paused, remote, no next track, short
+     * or unknown duration, or preload already in-flight/failed awaiting its own callback).
+     */
+    fun nextWakeDelayMs(
+        crossfadeMs: Long,
+        durationMs: Long,
+        positionMs: Long,
+        playing: Boolean,
+        remoteMode: Boolean,
+        hasNextTrack: Boolean,
+        preloadStarted: Boolean,
+        standbyReady: Boolean,
+        desiredPlaying: Boolean = true,
+    ): Long? {
+        if (crossfadeMs <= 0L || !playing || !desiredPlaying || remoteMode || !hasNextTrack) return null
+        if (durationMs <= 0L || durationMs < crossfadeMs * MIN_TRACK_DURATION_MULTIPLIER) return null
+        val remaining = (durationMs - positionMs).coerceAtLeast(0L)
+        if (!preloadStarted) return (remaining - (crossfadeMs + PRELOAD_LEAD_MS)).coerceAtLeast(0L)
+        if (standbyReady) return (remaining - crossfadeMs).coerceAtLeast(0L)
+        return null
     }
 }
 
@@ -153,3 +180,28 @@ internal class DeckGainRamp(
         const val FRAME_MS = 16L
     }
 }
+
+/** Outgoing deck fading to silence during a manual skip or auto-next crossfade. */
+internal class RetiringDeck(
+    val pluginId: String,
+    val downloadId: String,
+    val player: ExoPlayer,
+    val relayInstanceId: Long?,
+    val offlineTreeUri: String?,
+    val normScale: Float,
+    val loudness: DeckLoudnessEffect,
+    val ramp: DeckGainRamp,
+    var heldSessionPluginId: String? = null,
+    var released: Boolean = false,
+)
+
+/** Pre-buffered next-track deck waiting to take over at the auto-next crossfade boundary. */
+internal class StandbyDeck(
+    val loaded: Loaded,
+    val player: ExoPlayer,
+    val item: MediaItem,
+    val lateArtwork: Deferred<String?>?,
+    var heldSessionPluginId: String?,
+    var ready: Boolean = false,
+    var failed: Boolean = false,
+)

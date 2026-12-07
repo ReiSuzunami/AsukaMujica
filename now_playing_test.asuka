@@ -141,3 +141,67 @@ test "cold-start playback retries lyrics and like status once plugin discovery a
   expect(calls.count() == 5)
   expect(player.lyrics.isEmpty() && player.lyricsTrackKey.isEmpty() && !player.liked && !player.likedKnown && player.likedTrackKey.isEmpty())
 }
+
+test "PlayerStore skips duplicate initial isLiked when service owns it but still refreshes after sign-in" {
+  let app = stores.AppStore()
+  app.plugins = [models.PluginSnapshot(id: "netease", exports: ["isLiked", "like"])]
+  let player = stores.PlayerStore()
+  var s = stores.idlePlaybackState()
+  s.pluginId = "netease"; s.trackId = "t1"; s.likeSupported = true; s.likeKnown = true; s.liked = false
+  player.applyPlaybackSnapshot(s)
+
+  var calls = 0
+  await player.loadLikedWith(app, (pid, method, params) => {
+    calls += 1
+    return mygo_core.CallResult(ok: true, code: "", message: "", data: r#"{"t1":true}"#)
+  })
+  // Adopted from NotificationLikeController with zero duplicate RPC.
+  expect(calls == 0 && player.likedKnown && !player.liked)
+
+  // After sign-in, loadLikedWith MUST refresh and update liked status.
+  app.signInSuccessTick += 1
+  await player.loadLikedWith(app, (pid, method, params) => {
+    calls += 1
+    return mygo_core.CallResult(ok: true, code: "", message: "", data: r#"{"t1":true}"#)
+  }, serviceWaitMs: 10)
+  expect(calls == 1 && player.likedKnown && player.liked)
+
+  // If service like query failed/timed out (likeSupported == true, likeKnown == false),
+  // UI waits briefly and then falls back to querying isLiked itself.
+  var s2 = stores.idlePlaybackState()
+  s2.pluginId = "netease"; s2.trackId = "t2"; s2.likeSupported = true; s2.likeKnown = false
+  player.applyPlaybackSnapshot(s2)
+  await player.loadLikedWith(app, (pid, method, params) => {
+    calls += 1
+    return mygo_core.CallResult(ok: true, code: "", message: "", data: r#"{"t2":true}"#)
+  }, serviceWaitMs: 10)
+  expect(calls == 2 && player.likedKnown && player.liked)
+}
+
+test "resolveFallbackArtwork preserves cached path on same-track foreground return without flicker" {
+  let app = stores.AppStore()
+  let player = stores.PlayerStore()
+  var qItem = stores.toQueueTrack("demo", models.Track(id: "t1", name: "Song"), false)
+  qItem.itemId = "i1"; qItem.artworkUrl = "https://img.example/cover.jpg"
+  player.queue = [qItem]
+  var s = stores.idlePlaybackState()
+  s.pluginId = "demo"; s.trackId = "t1"; s.currentItemId = "i1"; s.queueIndex = 0
+  player.playback = s
+  await player.resolveFallbackArtwork(app)
+  player.fallbackArtworkPath = "/cached/cover.jpg"
+  // Re-running on foreground return for the exact same artworkKey must NOT wipe fallbackArtworkPath.
+  await player.resolveFallbackArtwork(app)
+  expect(player.fallbackArtworkPath == "/cached/cover.jpg" && player.effectiveArtworkPath() == "/cached/cover.jpg")
+}
+
+test "AppSettingsBody renders Background Playback status and updates when unrestricted" {
+  let app = stores.AppStore()
+  let player = stores.PlayerStore()
+  app.batteryOptimizationIgnored = false
+  let ui = mount(screens.AppSettingsBody(), provide: [app, player])
+  ui.expect("Background Playback")
+  ui.expect("Settings")
+  app.batteryOptimizationIgnored = true
+  await ui.idle()
+  ui.expect("Unrestricted")
+}

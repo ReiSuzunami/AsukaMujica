@@ -142,6 +142,51 @@ component MetaActionButtons(
   }
 }
 
+/// Leaf seekbar + elapsed/duration row isolating 1 Hz `player.positionMs` updates from CoverControls.
+component SeekProgressSection(
+  sidePad: float,
+  seekShiftY: float,
+  timeShiftY: float,
+  fg: Color,
+  secondary: Color,
+  primary: Color,
+) {
+  use app: stores.AppStore
+  use player: stores.PlayerStore
+  let env = environment()
+  let p = player.playback
+  let pal = player.albumPalette
+  state dragMs: int? = none
+  state pendingCommitMs: int? = none
+  let shownMs = dragMs ?? player.positionMs
+  fn clearSeek() { pendingCommitMs = none; dragMs = none }
+  task(player.trackKey()) { clearSeek() }
+  task(pendingCommitMs) {
+    if let target = pendingCommitMs {
+      if abs(player.positionMs - target) >= 1500 { await sleep(1200ms) }
+      if pendingCommitMs == target { clearSeek() }
+    }
+  }
+  task(player.positionMs) { if let target = pendingCommitMs, abs(player.positionMs - target) < 1500 { clearSeek() } }
+  Column {
+    padding: [0, sidePad]
+    transform: Transform(y: seekShiftY)
+    mygo_core.MyGoWavySeekbar {
+      height: 48; margin: [0, -2, 0, -2]; positionMs: player.positionMs; durationMs: p.durationMs; playing: p.playing; canSeek: p.canSeek; reduceMotion: env.reduceMotion
+      activeColor: pal.primary; inactiveColor: pal.trackInactive; thumbColor: pal.primary; trackKey: player.trackKey(); seekbarStyle: app.seekbarStyle
+      on seekStart { pendingCommitMs = none; dragMs = player.positionMs }; on seekPreview(ms) { dragMs = ms }
+      on seekCommit(ms) { dragMs = ms; pendingCommitMs = ms; player.seekTo(ms) }; on seekCancel { clearSeek() }; on seekRejected { clearSeek() }
+    }
+    Row { padding: [0, 0]; margin: [-8, 0, -2, 0]; align: .center; transform: Transform(y: timeShiftY)
+      Text(models.formatDuration(shownMs)) { minWidth: 40; font: theme.tabularTimeFont; color: secondary }
+      Row { grow: 1; minWidth: 0; padding: [0, 6]; justify: .center; align: .center
+        AudioOutputBadge(fg, secondary, primary, pal.primary, pal.onSurfaceVariant)
+      }
+      Text(models.formatDuration(p.durationMs)) { minWidth: 40; textAlign: .end; font: theme.tabularTimeFont; color: secondary }
+    }
+  }
+}
+
 pub component CoverControls(
   compact: bool,
   lyricsMode: bool = false,
@@ -210,11 +255,6 @@ pub component CoverControls(
   state metaWrapperW = 0.0
   state metaAreaW = 0.0
   state textCompact = peek(lyricsMode)
-  state dragMs: int? = none
-  state pendingCommitMs: int? = none
-  let shownMs = dragMs ?? player.positionMs
-  fn clearSeek() { pendingCommitMs = none; dragMs = none }
-  task(player.trackKey()) { clearSeek() }
   // Delay inner TextView ellipsis tightening/widening by the actual Android-scaled VPA
   // duration so TextView never re-measures mid-flight at 0.5x/1x/2x, while settling
   // instantaneously when reduced motion, 0x scale, or the no-morph Scroll fallback is active.
@@ -227,13 +267,6 @@ pub component CoverControls(
     if waitMs > 0 { await sleep(waitMs * 1ms) }
     textCompact = lyricsMode
   }
-  task(pendingCommitMs) {
-    if let target = pendingCommitMs {
-      if abs(player.positionMs - target) >= 1500 { await sleep(1200ms) }
-      if pendingCommitMs == target { clearSeek() }
-    }
-  }
-  task(player.positionMs) { if let target = pendingCommitMs, abs(player.positionMs - target) < 1500 { clearSeek() } }
   async fn skip(next: bool) {
     let valid = if next { player.canSkipNext() } else { player.canSkipPrev() }
     app.haptic(if valid { "confirm" } else { "reject" })
@@ -391,23 +424,7 @@ pub component CoverControls(
         }
       }
     }
-    Column {
-      padding: [0, sidePad]
-      transform: Transform(y: seekShiftY)
-      mygo_core.MyGoWavySeekbar {
-        height: 48; margin: [0, -2, 0, -2]; positionMs: player.positionMs; durationMs: p.durationMs; playing: p.playing; canSeek: p.canSeek; reduceMotion: env.reduceMotion
-        activeColor: pal.primary; inactiveColor: pal.trackInactive; thumbColor: pal.primary; trackKey: player.trackKey(); seekbarStyle: app.seekbarStyle
-        on seekStart { pendingCommitMs = none; dragMs = player.positionMs }; on seekPreview(ms) { dragMs = ms }
-        on seekCommit(ms) { dragMs = ms; pendingCommitMs = ms; player.seekTo(ms) }; on seekCancel { clearSeek() }; on seekRejected { clearSeek() }
-      }
-      Row { padding: [0, 0]; margin: [-8, 0, -2, 0]; align: .center; transform: Transform(y: timeShiftY)
-        Text(models.formatDuration(shownMs)) { minWidth: 40; font: theme.tabularTimeFont; color: secondary }
-        Row { grow: 1; minWidth: 0; padding: [0, 6]; justify: .center; align: .center
-          AudioOutputBadge(fg, secondary, primary, pal.primary, pal.onSurfaceVariant)
-        }
-        Text(models.formatDuration(p.durationMs)) { minWidth: 40; textAlign: .end; font: theme.tabularTimeFont; color: secondary }
-      }
-    }
+    SeekProgressSection(sidePad, seekShiftY, timeShiftY, fg, secondary, primary)
     Row {
       height: basePlaySize; justify: .center; align: .center; gap: if compact { 18 } else { 24 }
       transform: Transform(y: transportShiftY)

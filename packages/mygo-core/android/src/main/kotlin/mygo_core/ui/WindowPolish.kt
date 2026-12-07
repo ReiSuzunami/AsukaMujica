@@ -2,7 +2,7 @@ package mygo_core.ui
 
 import android.app.Activity
 import android.app.Application
-import android.content.ComponentCallbacks
+import android.content.ComponentCallbacks2
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -155,15 +155,17 @@ object WindowPolish {
         }
     }
 
-    /** An in-place configuration change: re-polish the current activity once it has re-styled itself. */
-    private val configCallbacks = object : ComponentCallbacks {
+    /** In-place configuration changes and Android 14+ memory trim callbacks. */
+    private val configCallbacks = object : ComponentCallbacks2 {
         override fun onConfigurationChanged(newConfig: Configuration) {
             if (!shouldForceOpaqueNavBar(Build.VERSION.SDK_INT)) return
             main.post { AsukaModules.activity?.let { applyNavBarPolish(it) } }
         }
 
+        override fun onTrimMemory(level: Int) = MemoryTrimCoordinator.onTrimMemory(level)
+
         @Deprecated("Deprecated in Java")
-        override fun onLowMemory() = Unit
+        override fun onLowMemory() = MemoryTrimCoordinator.onLowMemory()
     }
 
     /** Registers the lifecycle callbacks once; a no-op before the host starts. */
@@ -179,6 +181,7 @@ object WindowPolish {
         }
         app.registerActivityLifecycleCallbacks(callbacks)
         app.registerComponentCallbacks(configCallbacks)
+        MemoryTrimCoordinator.install()
         main.post {
             // The activity already running was created (and started) before we could hook it.
             AppVisibility.startTracking(AsukaModules.activity)

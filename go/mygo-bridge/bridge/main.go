@@ -241,6 +241,19 @@ func mygo_close_all() {
 	mgr.CloseAll()
 }
 
+//export mygo_trim_memory
+func mygo_trim_memory(aggressive C.int) (ret *C.char) {
+	defer recoverCJSON(&ret)
+	res := mgr.TrimMemory(aggressive != 0)
+	return cJSON(res, nil)
+}
+
+//export mygo_flush_connections
+func mygo_flush_connections() {
+	defer recoverVoid()
+	plugin.FlushIdleConnections()
+}
+
 //export mygo_remove_plugin
 func mygo_remove_plugin(pluginID *C.char) (ret *C.char) {
 	defer recoverCJSON(&ret)

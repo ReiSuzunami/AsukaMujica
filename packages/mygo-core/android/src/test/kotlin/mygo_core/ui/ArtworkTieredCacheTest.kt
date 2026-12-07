@@ -49,9 +49,44 @@ class ArtworkTieredCacheTest {
         for (i in 0 until ArtworkTieredCache.THUMB_CAPACITY + 10) cache.store(key(128, "/t$i"), "t$i")
         assertEquals(ArtworkTieredCache.THUMB_CAPACITY, cache.thumbSize())
         assertEquals(ArtworkTieredCache.HERO_CAPACITY, cache.heroSize())
-        // 384 is the last thumbnail side.
-        cache.store(key(384, "/edge"), "edge")
+        // 512 is the last thumbnail side (covers 144dp cards at 3.5x); 768+ live in hero tier.
+        cache.store(key(512, "/edge"), "edge")
         assertEquals(ArtworkTieredCache.HERO_CAPACITY, cache.heroSize())
+        assertEquals("edge", cache.lookup(key(512, "/edge")))
+        cache.store(key(768, "/big"), "big")
+        assertEquals(ArtworkTieredCache.HERO_CAPACITY, cache.heroSize())
+        assertEquals("big", cache.lookup(key(768, "/big")))
+    }
+
+    @Test
+    fun trimForUiHiddenAndClearAllReleaseCachedEntries() {
+        val cache = ArtworkTieredCache<String>(100L, 100L) { 10L }
+        for (i in 0 until 8) cache.store(key(256, "/t$i"), "t$i")
+        for (i in 0 until 4) cache.store(key(1024, "/h$i"), "h$i")
+        assertEquals(8, cache.thumbSize())
+        assertEquals(4, cache.heroSize())
+
+        // UI_HIDDEN keeps the latest hero (no flash on foreground return) and shrinks thumbs to <= 25% weight.
+        cache.trimForUiHidden()
+        assertEquals(1, cache.heroSize())
+        assertEquals("h3", cache.lookup(key(1024, "/h3")))
+        assertTrue(cache.thumbWeightBytes() <= 25L)
+
+        // BACKGROUND / onLowMemory clears both tiers completely.
+        cache.clearAll()
+        assertEquals(0, cache.heroSize())
+        assertEquals(0, cache.thumbSize())
+        assertEquals(0L, cache.thumbWeightBytes())
+        assertEquals(0L, cache.heroWeightBytes())
+    }
+
+    @Test
+    fun memoryTrimLevelClassificationMatchesAndroid14PlusContract() {
+        assertEquals(MemoryTrimCoordinator.Action.NONE, MemoryTrimCoordinator.classifyTrimLevel(5))
+        assertEquals(MemoryTrimCoordinator.Action.NONE, MemoryTrimCoordinator.classifyTrimLevel(15))
+        assertEquals(MemoryTrimCoordinator.Action.UI_HIDDEN, MemoryTrimCoordinator.classifyTrimLevel(20))
+        assertEquals(MemoryTrimCoordinator.Action.BACKGROUND, MemoryTrimCoordinator.classifyTrimLevel(40))
+        assertEquals(MemoryTrimCoordinator.Action.BACKGROUND, MemoryTrimCoordinator.classifyTrimLevel(80))
     }
 
     @Test

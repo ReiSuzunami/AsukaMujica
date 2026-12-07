@@ -16,6 +16,7 @@ import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.PI
 import kotlin.math.sqrt
+import mygo_core.runtime.TrackDownloader
 
 /**
  * Lock-free audio bass energy bridge between ExoPlayer's [AudioLevelTapProcessor]
@@ -207,6 +208,18 @@ internal fun mygoMediaAudioAttributes(): AudioAttributes = AudioAttributes.Build
     .build()
 
 /**
+ * Selects ExoPlayer wake mode for a track: local offline files and remote-device
+ * entries need only CPU wake ([C.WAKE_MODE_LOCAL]), avoiding unnecessary Wi-Fi locks;
+ * active online streaming uses [C.WAKE_MODE_NETWORK].
+ */
+internal fun wakeModeForTrack(pluginId: String, remoteMode: Boolean): Int =
+    if (remoteMode || pluginId.isEmpty() || pluginId == TrackDownloader.OFFLINE_PLUGIN_ID) {
+        C.WAKE_MODE_LOCAL
+    } else {
+        C.WAKE_MODE_NETWORK
+    }
+
+/**
  * Builds an [ExoPlayer] instance equipped with an [AudioLevelTapProcessor] so
  * the Smoke Comet seekbar reads live bass energy with zero RECORD_AUDIO permission.
  */
@@ -214,6 +227,7 @@ internal fun mygoMediaAudioAttributes(): AudioAttributes = AudioAttributes.Build
 internal fun buildMyGoExoPlayer(
     context: Context,
     handleAudioFocus: Boolean,
+    wakeMode: Int = C.WAKE_MODE_LOCAL,
     isPrimary: (ExoPlayer) -> Boolean,
 ): ExoPlayer {
     var built: ExoPlayer? = null
@@ -232,7 +246,7 @@ internal fun buildMyGoExoPlayer(
     return ExoPlayer.Builder(context, renderers)
         .setAudioAttributes(mygoMediaAudioAttributes(), handleAudioFocus)
         .setHandleAudioBecomingNoisy(true)
-        .setWakeMode(C.WAKE_MODE_NETWORK)
+        .setWakeMode(wakeMode)
         .build()
         .also {
             built = it

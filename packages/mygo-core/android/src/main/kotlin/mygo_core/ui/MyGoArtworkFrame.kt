@@ -455,7 +455,7 @@ class ArtworkFrameView(context: Context) : View(context) {
         invalidate()
     }
 
-    private companion object {
+    internal companion object {
         val springInterpolator = TimeInterpolator { ArtworkFrameSpec.springDamped(it) }
 
         /** Decoded covers shared by every frame: list thumbnails and a few heroes in their own tiers. */
@@ -464,6 +464,12 @@ class ArtworkFrameView(context: Context) : View(context) {
                 it.bitmap.allocationByteCount.toLong()
             }
         }
+
+        fun trimMemory(aggressive: Boolean) {
+            if (aggressive) cache.clearAll() else cache.trimForUiHidden()
+        }
+
+        fun cacheStats(): String = cache.statsSummary()
     }
 }
 
