@@ -117,7 +117,7 @@ pub store AppStore {
   pub async fn bootstrap() {
     do {
       let host = try mygo_core.MyGoHost()
-      let res = try await host.init("0.1.25", effectiveBridgeLanguage(), 0)
+      let res = try await host.init("0.1.26", effectiveBridgeLanguage(), 0)
       if !res.ok { initError = formatError(res.code, res.message); initStatus = initError; return }
       initialized = true; initError = ""; initStatus = "OK"
       appVersion = bridgeAppVersion()

@@ -1,0 +1,78 @@
+import mygo_core
+import ../stores
+import ../theme
+
+/// Deterministic 0..7 palette index matching ArtworkFrameSpec.paletteIndex (FNV-1a 32-bit).
+pub fn sourceBadgePaletteIndex(seedKey: string) -> int {
+  var h = 0x811C9DC5
+  for c in seedKey {
+    h = ((h ^ c.code()) * 0x01000193) & 0xFFFFFFFF
+  }
+  return (h ^ (h >> 16)) & 7
+}
+
+let darkBgHex: [string] = [
+  "#2D406D", "#6B2937", "#1C4E2A", "#653500",
+  "#582F61", "#004B60", "#70290C", "#433577",
+]
+let darkFgHex: [string] = [
+  "#EDF2FC", "#FDEDEF", "#EBF5ED", "#FBF0E4",
+  "#F7EEF9", "#E7F4F9", "#FFEEE8", "#F1F0FF",
+]
+let lightBgHex: [string] = [
+  "#BCD1FD", "#FFBDC5", "#B3DEBB", "#F7C791",
+  "#E8C1F1", "#A0DCEF", "#FFBEA6", "#D0C8FF",
+]
+let lightFgHex: [string] = [
+  "#223154", "#531F2A", "#163C20", "#4E2800",
+  "#44244B", "#003A4A", "#561F09", "#33295C",
+]
+
+/// Compact high-contrast source badge for 18–24dp inline attribution and filter chips.
+/// Renders the plugin's declared manifest `icon` when present, falling back cleanly
+/// to a solid seed-matched tile with an optically centered bold monogram.
+pub component SourceBadge(pluginId: string, name: string, size: float = 20.0) {
+  use app: stores.AppStore
+  let env = environment()
+  let iconUrl = app.pluginById(pluginId)?.icon ?? ""
+  let reqPx = int(size * env.scale)
+  let iconKey = "{pluginId}|{iconUrl}|{app.contentGeneration}"
+  state resolvedIcon = ""
+  state loadedKey = ""
+  task("{pluginId}|{iconUrl}|{reqPx}|{app.contentGeneration}") {
+    if iconUrl.isEmpty() {
+      resolvedIcon = ""
+      loadedKey = ""
+      return
+    }
+    if loadedKey != iconKey { resolvedIcon = "" }
+    let next = await app.resolveArtwork(pluginId, iconUrl, reqPx)
+    loadedKey = iconKey
+    resolvedIcon = next
+  }
+  let path = if loadedKey == iconKey { resolvedIcon } else { "" }
+  let idx = sourceBadgePaletteIndex(pluginId)
+  let bg = theme.hexColor(if env.dark { darkBgHex[idx] } else { lightBgHex[idx] }, .secondaryBackground)
+  let fg = theme.hexColor(if env.dark { darkFgHex[idx] } else { lightFgHex[idx] }, .label)
+  let raw = name.trim()
+  let glyph = (if !raw.isEmpty() { raw } else { pluginId }).slice(0, 1).upper()
+  let radius = size * 0.30
+  let scale = max(1.0, env.fontScale)
+  let fontSize = min(size * 0.60, ((size - 4.0) * 0.80) / scale)
+  if !path.isEmpty() {
+    mygo_core.MyGoArtworkFrame {
+      width: size; height: size; shrink: 0
+      artworkPath: path; seedKey: pluginId; monogram: glyph
+      sizeDp: size; cornerRadiusDp: radius; visualScale: 1; cornerMotionMs: 0; glowColor: ""; showGlow: false; dark: env.dark
+    }
+  } else {
+    Row {
+      width: size; height: size; shrink: 0; radius: radius; clip: true
+      align: .center; justify: .center; background: bg; a11yHidden: true
+      Text(glyph) {
+        font: Font(size: fontSize, weight: .bold)
+        color: fg; lines: 1; textAlign: .center
+      }
+    }
+  }
+}

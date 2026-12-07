@@ -56,6 +56,9 @@
   "searchKindPlaylists": "Playlists",
   "searchKindShows": "Podcasts",
   "searchSuggestions": "Suggestions",
+  "searchScopeAll": "All",
+  "searchSourceLoadingA11y": "{name}, loading",
+  "searchSourceFailedA11y": "{name}, search failed",
 
   "libraryNotSignedIn": "Not signed in",
   "librarySignIn": "Sign In",

@@ -70,13 +70,15 @@ internal class ArtworkFallbackRenderer(private val context: Context) {
         val side = min(w, h).toFloat()
         val cx = w / 2f
         val cy = h / 2f
-        // Vinyl micro-grooves: concentric hairlines, all inside the rounded rect.
-        groovePaint.strokeWidth = max(1f, side * 0.004f)
-        val spacing = max(2f * density, side * 0.022f)
-        var radius = side * 0.18f
-        while (radius <= side * 0.48f) {
-            canvas.drawCircle(cx, cy, radius, groovePaint)
-            radius += spacing
+        // Vinyl micro-grooves: skip on compact <=28dp tiles where hairlines muddy small glyphs.
+        if (side > 28f * density) {
+            groovePaint.strokeWidth = max(1f, side * 0.004f)
+            val spacing = max(2f * density, side * 0.022f)
+            var radius = side * 0.18f
+            while (radius <= side * 0.48f) {
+                canvas.drawCircle(cx, cy, radius, groovePaint)
+                radius += spacing
+            }
         }
         if (monogram.isNotEmpty()) {
             glyphPaint.textSize = side * ArtworkFrameSpec.monogramScale(monogram)

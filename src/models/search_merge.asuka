@@ -1,0 +1,321 @@
+/// Multi-source aggregated search ranking, clustering, tail-append, and queue folding.
+
+pub struct SourceSearchBatch {
+  pluginId: string = ""
+  pluginOrder: int = 0
+  isActive: bool = false
+  offset: int = 0
+  tracks: [Track] = []
+  albums: [Album] = []
+  artists: [Artist] = []
+  playlists: [Playlist] = []
+  shows: [Show] = []
+}
+
+pub struct FoldedTrackQueue {
+  tracks: [Track] = []
+  startIndex: int = 0
+}
+
+/// Stable track cluster key (title + first artist; duration checked separately).
+pub fn trackClusterKey(track: Track) -> string = "{searchNorm(track.name)}|{firstArtistNorm(track.artists)}"
+
+fn trackSameCluster(keyA: string, durA: int, keyB: string, durB: int) -> bool {
+  if keyA != keyB { return false }
+  if durA > 0 && durB > 0 && abs(durA - durB) > 3000 { return false }
+  return true
+}
+
+fn scoreTrack(qNorm: string, qTokens: [string], rawQuery: string, t: Track, rank: int) -> float {
+  let (base, ornament) = splitTitleOrnaments(t.name)
+  let tBase = searchNorm(base)
+  let tFull = searchNorm(t.name)
+  let aNorm = searchNorm(t.artistNames())
+  let albNorm = searchNorm(t.albumName())
+  var rel = max(searchSim(qNorm, tBase), searchSim(qNorm, tFull))
+  if !aNorm.isEmpty() {
+    rel = max(rel, max(searchSim(qNorm, "{aNorm}{tBase}"), searchSim(qNorm, "{tBase}{aNorm}")))
+    rel = max(rel, max(searchSim(qNorm, "{aNorm}{tFull}"), searchSim(qNorm, "{tFull}{aNorm}")))
+  }
+  if qTokens.count() >= 2 {
+    rel = max(rel, 0.9 * tokenMatchRatio(qTokens, [tFull, aNorm, albNorm]))
+  }
+  let noise = trackNoisePenalty(ornament, rawQuery)
+  let shortPen = if t.duration > 0 && t.duration < 45000 { 0.15 } else { 0.0 }
+  return 0.55 * rel + 0.45 * posScore(rank) - noise - shortPen
+}
+
+fn scoreAlbum(qNorm: string, qTokens: [string], a: Album, rank: int) -> float {
+  let (base, _) = splitTitleOrnaments(a.name)
+  let tBase = searchNorm(base)
+  let tFull = searchNorm(a.name)
+  let aNorm = searchNorm(a.artistNames())
+  var rel = max(searchSim(qNorm, tBase), searchSim(qNorm, tFull))
+  if !aNorm.isEmpty() {
+    rel = max(rel, max(searchSim(qNorm, "{aNorm}{tBase}"), searchSim(qNorm, "{tBase}{aNorm}")))
+  }
+  if qTokens.count() >= 2 {
+    rel = max(rel, 0.9 * tokenMatchRatio(qTokens, [tFull, aNorm]))
+  }
+  return 0.55 * rel + 0.45 * posScore(rank)
+}
+
+fn scoreSimple(qNorm: string, qTokens: [string], name: string, extra: string, rank: int) -> float {
+  let n = searchNorm(name)
+  let e = searchNorm(extra)
+  var rel = searchSim(qNorm, n)
+  if !e.isEmpty() { rel = max(rel, searchSim(qNorm, "{e}{n}")) }
+  if qTokens.count() >= 2 {
+    rel = max(rel, 0.9 * tokenMatchRatio(qTokens, [n, e]))
+  }
+  return 0.55 * rel + 0.45 * posScore(rank)
+}
+
+struct RankedMeta {
+  playable: bool
+  score: float
+  isActive: bool
+  pluginOrder: int
+  rank: int
+}
+
+fn metaBetter(a: RankedMeta, b: RankedMeta) -> bool {
+  if a.playable != b.playable { return a.playable }
+  if abs(a.score - b.score) > 0.000001 { return a.score > b.score }
+  if a.isActive != b.isActive { return a.isActive }
+  if a.pluginOrder != b.pluginOrder { return a.pluginOrder < b.pluginOrder }
+  return a.rank < b.rank
+}
+
+struct ScoredTrack { track: Track; meta: RankedMeta; key: string }
+struct TrackCluster { key: string; repDur: int; members: [ScoredTrack] }
+
+/// Merges, deduplicates, scores, and clusters tracks across sources.
+pub fn mergeSearchTracks(query: string, batches: [SourceSearchBatch], seenKeys: [string] = []) -> [Track] {
+  let qNorm = searchNorm(query)
+  let qTokens = queryTokens(query)
+  var seen: [string: bool] = [:]
+  for k in seenKeys { seen[k] = true }
+  var scored: [ScoredTrack] = []
+  for b in batches {
+    for (i, raw) in b.tracks.enumerated() {
+      let pid = if !b.pluginId.isEmpty() { b.pluginId } else { raw.source }
+      let dk = "{pid}|{raw.id}"
+      if seen[dk] ?? false { continue }
+      seen[dk] = true
+      var t = raw
+      t.source = pid
+      let r = b.offset + i
+      let s = scoreTrack(qNorm, qTokens, query, t, r)
+      scored.push(ScoredTrack(
+        track: t,
+        meta: RankedMeta(playable: !t.unavailable, score: s, isActive: b.isActive, pluginOrder: b.pluginOrder, rank: r),
+        key: trackClusterKey(t),
+      ))
+    }
+  }
+  let byScore = scored.sorted(by: (a, b) => {
+    if abs(a.meta.score - b.meta.score) > 0.000001 { return a.meta.score > b.meta.score }
+    return metaBetter(a.meta, b.meta)
+  })
+  var clusters: [TrackCluster] = []
+  for item in byScore {
+    var placed = false
+    for ci in 0..<clusters.count() {
+      if trackSameCluster(clusters[ci].key, clusters[ci].repDur, item.key, item.track.duration) {
+        clusters[ci].members.push(item)
+        if clusters[ci].repDur <= 0 && item.track.duration > 0 { clusters[ci].repDur = item.track.duration }
+        placed = true
+        break
+      }
+    }
+    if !placed { clusters.push(TrackCluster(key: item.key, repDur: item.track.duration, members: [item])) }
+  }
+  for ci in 0..<clusters.count() {
+    clusters[ci].members = clusters[ci].members.sorted(by: (a, b) => metaBetter(a.meta, b.meta))
+  }
+  let sortedClusters = clusters.sorted(by: (a, b) => metaBetter(a.members[0].meta, b.members[0].meta))
+  var out: [Track] = []
+  for c in sortedClusters { for m in c.members { out.push(m.track) } }
+  return out
+}
+
+struct ScoredAlbum { album: Album; meta: RankedMeta; key: string }
+struct AlbumCluster { key: string; members: [ScoredAlbum] }
+
+pub fn mergeSearchAlbums(query: string, batches: [SourceSearchBatch], seenKeys: [string] = []) -> [Album] {
+  let qNorm = searchNorm(query)
+  let qTokens = queryTokens(query)
+  var seen: [string: bool] = [:]
+  for k in seenKeys { seen[k] = true }
+  var scored: [ScoredAlbum] = []
+  for b in batches {
+    for (i, raw) in b.albums.enumerated() {
+      let pid = if !b.pluginId.isEmpty() { b.pluginId } else { raw.source }
+      let dk = "{pid}|{raw.id}"
+      if seen[dk] ?? false { continue }
+      seen[dk] = true
+      var a = raw; a.source = pid
+      let r = b.offset + i
+      let s = scoreAlbum(qNorm, qTokens, a, r)
+      scored.push(ScoredAlbum(album: a, meta: RankedMeta(playable: true, score: s, isActive: b.isActive, pluginOrder: b.pluginOrder, rank: r), key: "{searchNorm(a.name)}|{firstArtistNorm(a.artists)}"))
+    }
+  }
+  let byScore = scored.sorted(by: (a, b) => metaBetter(a.meta, b.meta))
+  var clusters: [AlbumCluster] = []
+  for item in byScore {
+    if let ci = clusters.index(c => c.key == item.key) { clusters[ci].members.push(item) }
+    else { clusters.push(AlbumCluster(key: item.key, members: [item])) }
+  }
+  let sortedClusters = clusters.sorted(by: (a, b) => metaBetter(a.members[0].meta, b.members[0].meta))
+  var out: [Album] = []
+  for c in sortedClusters { for m in c.members { out.push(m.album) } }
+  return out
+}
+
+struct ScoredArtist { artist: Artist; meta: RankedMeta; key: string }
+struct ArtistCluster { key: string; members: [ScoredArtist] }
+
+pub fn mergeSearchArtists(query: string, batches: [SourceSearchBatch], seenKeys: [string] = []) -> [Artist] {
+  let qNorm = searchNorm(query)
+  let qTokens = queryTokens(query)
+  var seen: [string: bool] = [:]
+  for k in seenKeys { seen[k] = true }
+  var scored: [ScoredArtist] = []
+  for b in batches {
+    for (i, raw) in b.artists.enumerated() {
+      let pid = if !b.pluginId.isEmpty() { b.pluginId } else { raw.source }
+      let dk = "{pid}|{raw.id}"
+      if seen[dk] ?? false { continue }
+      seen[dk] = true
+      var a = raw; a.source = pid
+      let r = b.offset + i
+      let s = scoreSimple(qNorm, qTokens, a.name, "", r)
+      scored.push(ScoredArtist(artist: a, meta: RankedMeta(playable: true, score: s, isActive: b.isActive, pluginOrder: b.pluginOrder, rank: r), key: searchNorm(a.name)))
+    }
+  }
+  let byScore = scored.sorted(by: (a, b) => metaBetter(a.meta, b.meta))
+  var clusters: [ArtistCluster] = []
+  for item in byScore {
+    if let ci = clusters.index(c => c.key == item.key) { clusters[ci].members.push(item) }
+    else { clusters.push(ArtistCluster(key: item.key, members: [item])) }
+  }
+  let sortedClusters = clusters.sorted(by: (a, b) => metaBetter(a.members[0].meta, b.members[0].meta))
+  var out: [Artist] = []
+  for c in sortedClusters { for m in c.members { out.push(m.artist) } }
+  return out
+}
+
+struct ScoredPlaylist { playlist: Playlist; meta: RankedMeta }
+
+pub fn mergeSearchPlaylists(query: string, batches: [SourceSearchBatch], seenKeys: [string] = []) -> [Playlist] {
+  let qNorm = searchNorm(query)
+  let qTokens = queryTokens(query)
+  var seen: [string: bool] = [:]
+  for k in seenKeys { seen[k] = true }
+  var scored: [ScoredPlaylist] = []
+  for b in batches {
+    for (i, raw) in b.playlists.enumerated() {
+      let pid = if !b.pluginId.isEmpty() { b.pluginId } else { raw.source }
+      let dk = "{pid}|{raw.id}"
+      if seen[dk] ?? false { continue }
+      seen[dk] = true
+      var p = raw; p.source = pid
+      let r = b.offset + i
+      let s = scoreSimple(qNorm, qTokens, p.name, "", r)
+      scored.push(ScoredPlaylist(playlist: p, meta: RankedMeta(playable: true, score: s, isActive: b.isActive, pluginOrder: b.pluginOrder, rank: r)))
+    }
+  }
+  return scored.sorted(by: (a, b) => metaBetter(a.meta, b.meta)).map(x => x.playlist)
+}
+
+struct ScoredShow { show: Show; meta: RankedMeta }
+
+pub fn mergeSearchShows(query: string, batches: [SourceSearchBatch], seenKeys: [string] = []) -> [Show] {
+  let qNorm = searchNorm(query)
+  let qTokens = queryTokens(query)
+  var seen: [string: bool] = [:]
+  for k in seenKeys { seen[k] = true }
+  var scored: [ScoredShow] = []
+  for b in batches {
+    for (i, raw) in b.shows.enumerated() {
+      let pid = if !b.pluginId.isEmpty() { b.pluginId } else { raw.source }
+      let dk = "{pid}|{raw.id}"
+      if seen[dk] ?? false { continue }
+      seen[dk] = true
+      var s = raw; s.source = pid
+      let r = b.offset + i
+      let sc = scoreSimple(qNorm, qTokens, s.name, s.publisher, r)
+      scored.push(ScoredShow(show: s, meta: RankedMeta(playable: true, score: sc, isActive: b.isActive, pluginOrder: b.pluginOrder, rank: r)))
+    }
+  }
+  return scored.sorted(by: (a, b) => metaBetter(a.meta, b.meta)).map(x => x.show)
+}
+
+/// Merges batches for one search kind into a Section.
+pub fn mergeSearchSection(query: string, kind: string, batches: [SourceSearchBatch]) -> Section = match kind {
+  "tracks" => Section(tracks: mergeSearchTracks(query, batches))
+  "albums" => Section(albums: mergeSearchAlbums(query, batches))
+  "artists" => Section(artists: mergeSearchArtists(query, batches))
+  "playlists" => Section(playlists: mergeSearchPlaylists(query, batches))
+  "shows" => Section(shows: mergeSearchShows(query, batches))
+  _ => Section()
+}
+
+/// Freezes already-displayed items and appends newly ranked batches to the tail,
+/// deduplicating against existing `(pluginId, id)` keys.
+pub fn appendSearchSection(query: string, kind: string, existing: Section, batches: [SourceSearchBatch]) -> Section = match kind {
+  "tracks" => Section(tracks: existing.tracks + mergeSearchTracks(query, batches, existing.tracks.map(t => "{t.source}|{t.id}")))
+  "albums" => Section(albums: existing.albums + mergeSearchAlbums(query, batches, existing.albums.map(a => "{a.source}|{a.id}")))
+  "artists" => Section(artists: existing.artists + mergeSearchArtists(query, batches, existing.artists.map(a => "{a.source}|{a.id}")))
+  "playlists" => Section(playlists: existing.playlists + mergeSearchPlaylists(query, batches, existing.playlists.map(p => "{p.source}|{p.id}")))
+  "shows" => Section(shows: existing.shows + mergeSearchShows(query, batches, existing.shows.map(s => "{s.source}|{s.id}")))
+  _ => existing
+}
+
+struct QueueCluster { key: string; repDur: int; indices: [int] }
+
+/// Builds a collapsed playback queue from merged track rows:
+/// - Skips unavailable tracks and tracks whose remote/local mode differs from the tapped track.
+/// - Emits at most one track per song cluster (exact tapped track for its cluster;
+///   same plugin as tapped track when available in other clusters, else first playable member).
+pub fn foldMergedTrackQueue(tracks: [Track], tappedIndex: int, remotePlugins: [string]) -> FoldedTrackQueue {
+  if tappedIndex < 0 || tappedIndex >= tracks.count() { return FoldedTrackQueue() }
+  let tapped = tracks[tappedIndex]
+  if tapped.unavailable { return FoldedTrackQueue() }
+  let tappedPid = tapped.source
+  let tappedRemote = remotePlugins.contains(tappedPid)
+  var clusters: [QueueCluster] = []
+  var tappedCluster = -1
+  for (idx, t) in tracks.enumerated() {
+    let key = trackClusterKey(t)
+    var placed = -1
+    for ci in 0..<clusters.count() {
+      if trackSameCluster(clusters[ci].key, clusters[ci].repDur, key, t.duration) {
+        clusters[ci].indices.push(idx)
+        if clusters[ci].repDur <= 0 && t.duration > 0 { clusters[ci].repDur = t.duration }
+        placed = ci
+        break
+      }
+    }
+    if placed < 0 {
+      placed = clusters.count()
+      clusters.push(QueueCluster(key: key, repDur: t.duration, indices: [idx]))
+    }
+    if idx == tappedIndex { tappedCluster = placed }
+  }
+  var out: [Track] = []
+  var startIndex = 0
+  for (ci, c) in clusters.enumerated() {
+    if ci == tappedCluster {
+      startIndex = out.count()
+      out.push(tapped)
+      continue
+    }
+    let eligible = c.indices.map(i => tracks[i]).filter(t => !t.unavailable && remotePlugins.contains(t.source) == tappedRemote)
+    if eligible.isEmpty() { continue }
+    let preferred = eligible.find(t => t.source == tappedPid) ?? eligible[0]
+    out.push(preferred)
+  }
+  return FoldedTrackQueue(tracks: out, startIndex: startIndex)
+}

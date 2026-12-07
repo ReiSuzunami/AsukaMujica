@@ -1,0 +1,227 @@
+import mygo_core
+import ../components
+import ../models
+import ../stores
+import ../theme
+
+/// Cached per-source search state for the current query + kind.
+pub struct SourceSearchCache {
+  status: string = "idle"
+  section: models.Section = models.Section()
+  offset: int = 0
+  requestedOffset: int = 0
+  more: bool = false
+  code: string = ""
+  message: string = ""
+}
+
+pub fn sectionItemCount(s: models.Section) -> int =
+  s.tracks.count() + s.albums.count() + s.artists.count() + s.playlists.count() + s.shows.count()
+
+pub fn sectionHasPlayable(kind: string, s: models.Section) -> bool {
+  if kind == "tracks" { return s.tracks.any(t => !t.unavailable) }
+  return sectionItemCount(s) > 0
+}
+
+/// Stamps owning pluginId onto every item of a decoded SearchResult.
+pub fn stampSearchResult(pid: string, res: models.SearchResult) -> models.Section = models.Section(
+  tracks: res.tracks.map(raw => { var t = raw; t.source = pid; return t }),
+  albums: res.albums.map(raw => { var a = raw; a.source = pid; return a }),
+  artists: res.artists.map(raw => { var a = raw; a.source = pid; return a }),
+  playlists: res.playlists.map(raw => { var p = raw; p.source = pid; return p }),
+  shows: res.shows.map(raw => { var s = raw; s.source = pid; return s }),
+)
+
+pub fn appendRawSection(base: models.Section, add: models.Section) -> models.Section = models.Section(
+  tracks: base.tracks + add.tracks,
+  albums: base.albums + add.albums,
+  artists: base.artists + add.artists,
+  playlists: base.playlists + add.playlists,
+  shows: base.shows + add.shows,
+)
+
+pub fn buildSourceBatch(
+  pid: string,
+  order: int,
+  isActive: bool,
+  offset: int,
+  s: models.Section,
+) -> models.SourceSearchBatch = models.SourceSearchBatch(
+  pluginId: pid,
+  pluginOrder: order,
+  isActive: isActive,
+  offset: offset,
+  tracks: s.tracks,
+  albums: s.albums,
+  artists: s.artists,
+  playlists: s.playlists,
+  shows: s.shows,
+)
+
+component SearchTab(title: string, selected: bool, showFallbackBar: bool) {
+  use app: stores.AppStore
+  event choose
+  event measured(x: float, width: float)
+  let tabRef = Ref()
+  let ink = theme.hexColor(if selected { app.themeTokens.primary } else { app.themeTokens.onSurfaceVariant }, .label)
+  Column {
+    ref: tabRef; height: 48; padding: [0, 6]; radius: 12; clip: true
+    role: .button; label: title; a11ySelected: selected
+    opacity: if tabRef.pressed { 0.72 } else { 1.0 }
+    on press { app.haptic("tick"); emit choose }
+    on layout(frame) { if frame.width > 0.0 { emit measured(frame.x, frame.width) } }
+    justify: .center
+    Text(title) { font: Font(style: .subheadline, weight: if selected { .semibold } else { .regular }); color: ink }
+    if showFallbackBar && selected {
+      View { absolute: true; left: 4; right: 4; bottom: 0; height: 3; radius: 2; background: ink; a11yHidden: true }
+    }
+  }
+}
+
+struct SearchKindSpec { id: string; title: string }
+
+pub component SearchTabBar(kind: string, side: float) {
+  use app: stores.AppStore
+  event selectKind(next: string)
+  let env = environment()
+  let tabs: [SearchKindSpec] = [
+    SearchKindSpec(id: "tracks", title: tr.searchKindTracks()),
+    SearchKindSpec(id: "albums", title: tr.searchKindAlbums()),
+    SearchKindSpec(id: "artists", title: tr.searchKindArtists()),
+    SearchKindSpec(id: "playlists", title: tr.searchKindPlaylists()),
+    SearchKindSpec(id: "shows", title: tr.searchKindShows()),
+  ]
+  state tabX: [string: float] = [:]
+  state tabW: [string: float] = [:]
+  state indX = 0.0
+  state indW = 0.0
+  fn moveTo(id: string, animated: bool) {
+    if let x = tabX[id], let w = tabW[id], w > 0.0 {
+      let targetX = x + 4.0
+      let targetW = max(12.0, w - 8.0)
+      if animated && indW > 0.0 { animate(theme.motion(theme.tabSlide, env.reduceMotion)) { indX = targetX; indW = targetW } }
+      else { indX = targetX; indW = targetW }
+    }
+  }
+  task(kind) { moveTo(kind, true) }
+  View {
+    View { absolute: true; left: side; right: side; bottom: 0; height: 1; background: theme.hexColor(app.themeTokens.outlineVariant, .separator).opacity(0.35) }
+    Scroll {
+      horizontal: true
+      View {
+        Row {
+          padding: [0, side]; gap: 24
+          for tab in tabs key tab.id {
+            SearchTab(tab.title, kind == tab.id, indW <= 0.0) {
+              on measured(x, w) {
+                let prevX = tabX[tab.id] ?? -1.0; let prevW = tabW[tab.id] ?? -1.0
+                if abs(x - prevX) > 0.5 || abs(w - prevW) > 0.5 {
+                  tabX[tab.id] = x; tabW[tab.id] = w
+                  if tab.id == kind { moveTo(kind, indW > 0.0) }
+                }
+              }
+              on choose { moveTo(tab.id, true); emit selectKind(tab.id) }
+            }
+          }
+        }
+        if indW > 0.0 {
+          View {
+            absolute: true; left: 0; bottom: 0; height: 3; width: indW; radius: 2
+            background: theme.hexColor(app.themeTokens.primary, .accent); transform: Transform(x: indX); a11yHidden: true
+          }
+        }
+      }
+    }
+  }
+}
+
+/// Outlined/filled M3 filter chip with a state-invariant 20dp leading slot for
+/// source badge, loading spinner, or error glyph (omitted on the "All" chip).
+component ScopeChip(title: string, selected: bool, pluginId: string = "", status: string = "idle", a11yLabel: string = "") {
+  use app: stores.AppStore
+  event activate
+  let t = app.themeTokens
+  let env = environment()
+  let bg = if selected { theme.hexColor(t.secondaryContainer, .secondaryBackground) } else { #00000000 }
+  let fg = theme.hexColor(if selected { t.onSecondaryContainer } else { t.onSurfaceVariant }, .label)
+  let outline = if selected { #00000000 } else { theme.hexColor(t.outlineVariant, .separator).opacity(0.65) }
+  state tint = bg
+  state ink = fg
+  state stroke = outline
+  task(bg) { animate(theme.motion(theme.effectsFast, environment().reduceMotion)) { tint = bg } }
+  task(fg) { animate(theme.motion(theme.effectsFast, environment().reduceMotion)) { ink = fg } }
+  task(outline) { animate(theme.motion(theme.effectsFast, environment().reduceMotion)) { stroke = outline } }
+  let btn = Ref()
+  let hasSlot = !pluginId.isEmpty()
+  Row {
+    ref: btn
+    role: .button; label: if !a11yLabel.isEmpty() { a11yLabel } else { title }; a11ySelected: selected
+    on press { emit activate }
+    minHeight: 48; padding: [4, 0]; align: .center; justify: .center
+    Row {
+      height: 32; radius: 999; clip: true
+      padding: if hasSlot { [0, 12, 0, 8] } else { [0, 14] }
+      gap: 6; align: .center; justify: .center
+      background: tint; border: 1.0; borderColor: stroke
+      opacity: if btn.pressed { 0.86 } else { 1.0 }
+      transform: Transform(scale: if btn.pressed && !env.reduceMotion { 0.96 } else { 1.0 })
+      if hasSlot {
+        Row {
+          width: 20; height: 20; shrink: 0; align: .center; justify: .center; a11yHidden: true
+          if status == "loading" {
+            mygo_core.MyGoLoadingIndicator {
+              width: 20; height: 20; sizeDp: 20; label: ""
+              indicatorColor: if selected { t.onSecondaryContainer } else { t.primary }
+              containerColor: "#00000000"
+              reduceMotion: env.reduceMotion
+            }
+          } else if status == "error" {
+            Symbol("exclamationmark.circle") { width: 20; height: 20; color: theme.hexColor(t.error, .label) }
+          } else {
+            components.SourceBadge(pluginId, title, 20.0)
+          }
+        }
+      }
+      Text(title) { font: Font(style: .footnote, weight: if selected { .semibold } else { .medium }); color: ink; lines: 1 }
+    }
+  }
+}
+
+/// Horizontally scrollable scope chip strip mounted inside the result list header
+/// when two or more installed sources declare `search`.
+pub component SearchScopeBar(
+  plugins: [models.PluginSnapshot],
+  scope: string,
+  statuses: [string: string],
+  side: float,
+) {
+  use app: stores.AppStore
+  event selectScope(next: string)
+  let allTitle = tr.searchScopeAll()
+  Scroll {
+    horizontal: true
+    Row {
+      padding: [0, side]; gap: 8
+      ScopeChip(allTitle, scope == "all") {
+        on activate { app.haptic("tick"); emit selectScope("all") }
+      }
+      for p in plugins key p.id {
+        ScopeChip(
+          p.displayName(),
+          scope == p.id,
+          pluginId: p.id,
+          status: statuses[p.id] ?? "idle",
+          a11yLabel: if (statuses[p.id] ?? "idle") == "loading" {
+            tr.searchSourceLoadingA11y(name: p.displayName())
+          } else if (statuses[p.id] ?? "idle") == "error" {
+            tr.searchSourceFailedA11y(name: p.displayName())
+          } else {
+            p.displayName()
+          },
+        ) {
+          on activate { app.haptic("tick"); emit selectScope(p.id) }
+        }
+      }
+    }
+  }
+}

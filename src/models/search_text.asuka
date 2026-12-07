@@ -1,0 +1,160 @@
+/// Text normalization, ornament splitting, similarity, and noise-penalty helpers
+/// for multi-source aggregated search ranking and clustering.
+
+fn isStripPunct(c: char) -> bool = match c {
+  '·' | '・' | '-' | '_' | '\'' | '"' | '‘' | '’' | '“' | '”' | '.' | ',' | '!' | '?' | '/' | '&'
+    | '(' | ')' | '（' | '）' | '【' | '】' | '[' | ']' | '「' | '」' | '『' | '』'
+    | '~' | '～' | ':' | '：' | ';' | '；' | '—' | '–' | '…' | '、' | '。' | '！' | '？' | '《' | '》' | '+' => true
+  _ => false
+}
+
+fn mapNormalizedChar(c: char) -> char {
+  let cp = c.code()
+  if cp >= 0xFF01 && cp <= 0xFF5E { return char(cp - 0xFEE0) }
+  if cp >= 0x30A1 && cp <= 0x30F6 { return char(cp - 0x60) }
+  return c
+}
+
+/// Normalizes text for cross-source matching: full-width ASCII -> half-width,
+/// Katakana -> Hiragana, lowercase, and strip whitespace & punctuation.
+pub fn searchNorm(raw: string) -> string {
+  var out = ""
+  for c in raw {
+    let cp = c.code()
+    if cp == 0x3000 || c.isWhitespace() { continue }
+    let m = mapNormalizedChar(c)
+    if m.isWhitespace() || isStripPunct(m) { continue }
+    out += m.lower()
+  }
+  return out
+}
+
+fn isOpenBracket(c: char) -> bool = c == '(' || c == '（' || c == '【' || c == '[' || c == '「' || c == '『'
+fn isCloseBracket(c: char) -> bool = c == ')' || c == '）' || c == '】' || c == ']' || c == '」' || c == '』'
+
+struct TitleParts { base: string; ornament: string }
+
+fn splitDashSuffix(raw: string) -> TitleParts {
+  for sep in [" - ", " – ", " — "] {
+    if let pos = raw.find(sep) {
+      let head = raw.byteSlice(0, pos)
+      let tail = raw.byteSlice(pos + sep.byteCount())
+      if !searchNorm(head).isEmpty() && !searchNorm(tail).isEmpty() {
+        return TitleParts(base: head, ornament: tail)
+      }
+    }
+  }
+  return TitleParts(base: raw, ornament: "")
+}
+
+/// Splits parenthetical / bracketed / dash-suffixed ornaments from a title.
+pub fn splitTitleOrnaments(raw: string) -> (string, string) {
+  var base = ""
+  var orn = ""
+  var depth = 0
+  for c in raw {
+    if isOpenBracket(c) {
+      depth += 1
+      if !orn.isEmpty() { orn += " " }
+    } else if isCloseBracket(c) {
+      if depth > 0 { depth -= 1 }
+    } else if depth > 0 {
+      orn += c
+    } else {
+      base += c
+    }
+  }
+  if searchNorm(base).isEmpty() { return (raw, "") }
+  let dash = splitDashSuffix(base)
+  let combinedOrn = if dash.ornament.isEmpty() { orn } else if orn.isEmpty() { dash.ornament } else { "{orn} {dash.ornament}" }
+  return (dash.base, combinedOrn)
+}
+
+fn charBigramDice(a: string, b: string) -> float {
+  let ac = a.chars()
+  let bc = b.chars()
+  if ac.count() < 2 || bc.count() < 2 { return 0.0 }
+  var counts: [string: int] = [:]
+  for i in 0..<(ac.count() - 1) {
+    let bg = "{ac[i]}{ac[i + 1]}"
+    counts[bg] = (counts[bg] ?? 0) + 1
+  }
+  var inter = 0
+  for i in 0..<(bc.count() - 1) {
+    let bg = "{bc[i]}{bc[i + 1]}"
+    let cur = counts[bg] ?? 0
+    if cur > 0 {
+      inter += 1
+      counts[bg] = cur - 1
+    }
+  }
+  return 2.0 * float(inter) / float((ac.count() - 1) + (bc.count() - 1))
+}
+
+/// Computes normalized query-to-target similarity in [0.0, 1.0].
+pub fn searchSim(q: string, x: string) -> float {
+  if q.isEmpty() || x.isEmpty() { return 0.0 }
+  if q == x { return 1.0 }
+  if x.hasPrefix(q) { return 0.9 }
+  if x.contains(q) { return 0.75 }
+  if q.contains(x) && x.count() >= 2 { return 0.7 }
+  if q.count() < 2 || x.count() < 2 { return 0.0 }
+  return 0.6 * charBigramDice(q, x)
+}
+
+fn tokenMatchRatio(tokens: [string], fields: [string]) -> float {
+  if tokens.isEmpty() { return 0.0 }
+  var hits = 0
+  for tk in tokens {
+    if fields.any(f => !f.isEmpty() && f.contains(tk)) { hits += 1 }
+  }
+  return float(hits) / float(tokens.count())
+}
+
+fn asciiWords(raw: string) -> [string] {
+  var words: [string] = []
+  var cur = ""
+  for c in raw {
+    let m = mapNormalizedChar(c).lower()
+    let cp = m.code()
+    let isAsciiAlnum = (cp >= 0x30 && cp <= 0x39) || (cp >= 0x61 && cp <= 0x7A)
+    if isAsciiAlnum {
+      cur += m
+    } else if !cur.isEmpty() {
+      words.push(cur)
+      cur = ""
+    }
+  }
+  if !cur.isEmpty() { words.push(cur) }
+  return words
+}
+
+let asciiNoiseWords: [string] = ["live", "remix", "cover", "inst", "instrumental", "karaoke", "dj", "8d", "nightcore", "slowed", "reverb"]
+let compoundNoiseTerms: [string] = ["offvocal", "spedup"]
+let cjkNoiseTerms: [string] = ["现场", "翻唱", "翻自", "伴奏", "纯音乐", "钢琴版", "女声版", "男声版", "片段", "铃声", "加速", "降调", "抖音"]
+
+fn trackNoisePenalty(ornament: string, rawQuery: string) -> float {
+  if ornament.isEmpty() { return 0.0 }
+  let ornWords = asciiWords(ornament)
+  let qWords = asciiWords(rawQuery)
+  let ornNorm = searchNorm(ornament)
+  let qNorm = searchNorm(rawQuery)
+  let ornLower = ornament.lower()
+  let qLower = rawQuery.lower()
+  var pen = 0.0
+  for w in asciiNoiseWords {
+    if ornWords.contains(w) && !qWords.contains(w) { pen += 0.12 }
+  }
+  for t in compoundNoiseTerms {
+    if ornNorm.contains(t) && !qNorm.contains(t) { pen += 0.12 }
+  }
+  if ornLower.contains("0.8x") && !qLower.contains("0.8x") { pen += 0.12 }
+  for t in cjkNoiseTerms {
+    if ornNorm.contains(t) && !qNorm.contains(t) { pen += 0.12 }
+  }
+  return min(0.24, pen)
+}
+
+fn queryTokens(raw: string) -> [string] = raw.trim().fields().map(f => searchNorm(f)).filter(s => !s.isEmpty())
+fn posScore(rank: int) -> float = 11.0 / (11.0 + float(max(0, rank)))
+fn firstArtistNorm(artists: [Artist]) -> string = searchNorm(artists.first()?.name ?? "")

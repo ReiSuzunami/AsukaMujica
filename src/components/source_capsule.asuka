@@ -57,7 +57,7 @@ component SourceSwitchRow(p: models.PluginSnapshot, active: bool) {
     Row { ref: rowRef; grow: 1; minWidth: 0; minHeight: 48; gap: 10; align: .center; radius: 10; clip: true; role: .button; label: p.displayName(); a11ySelected: active
       opacity: if rowRef.pressed { 0.76 } else { 1.0 }
       on press { emit select }
-      Artwork(p.id, "") { size: 36; cornerRadius: 10; seedKey: p.id; monogram: p.displayName().slice(0, 1) }
+      Artwork(p.id, p.icon) { size: 36; cornerRadius: 10; seedKey: p.id; monogram: p.displayName().slice(0, 1) }
       Column { grow: 1; minWidth: 0; gap: 2
         Text(p.displayName()) { font: Font(size: 15, weight: .semibold); color: theme.hexColor(t.onSurface, .label); lines: 1 }
         if !metaLine.isEmpty() {

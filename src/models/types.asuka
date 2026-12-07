@@ -6,6 +6,7 @@ pub struct Artist {
   name: string = ""
   imageUrl: string = ""
   following: bool = false
+  source: string = ""
 }
 
 /// Album metadata returned by a MyGoMusic source plugin.
@@ -16,6 +17,7 @@ pub struct Album {
   artists: [Artist] = []
   released: string = ""
   saved: bool = false
+  source: string = ""
 
   pub fn artistNames() -> string = artists.map(a => a.name).filter(n => !n.isEmpty()).joined(separator: ", ")
 }
@@ -53,6 +55,7 @@ pub struct Playlist {
   saved: bool = false
   fixed: bool = false
   tracks: [Track] = []
+  source: string = ""
 }
 
 /// Album detail response from album(id).
@@ -90,6 +93,7 @@ pub struct Show {
   publisherPage: string = ""
   episodeCount: int = 0
   subscribed: bool = false
+  source: string = ""
 }
 
 /// Podcast show detail page from show(id, offset).
@@ -398,4 +402,18 @@ pub enum DetailTarget {
   recent(pluginId: string, title: string)
   stations(pluginId: string, title: string)
   shows(pluginId: string, title: string)
+}
+
+/// Returns the owning plugin ID carried by a navigation target.
+pub fn detailTargetPluginId(target: DetailTarget) -> string = match target {
+  .album(pid, _, _) => pid
+  .artist(pid, _, _) => pid
+  .playlist(pid, _, _) => pid
+  .show(pid, _, _) => pid
+  .browse(pid, _, _) => pid
+  .liked(pid, _) => pid
+  .savedAlbums(pid, _) => pid
+  .recent(pid, _) => pid
+  .stations(pid, _) => pid
+  .shows(pid, _) => pid
 }

@@ -1,0 +1,183 @@
+test "searchNorm normalizes full-width ASCII, Katakana to Hiragana, case, and punctuation" {
+  expect(searchNorm("Ｌｅｍｏｎ（Live）") == "lemonlive")
+  expect(searchNorm("ヨルシカ") == searchNorm("よるしか"))
+  expect(searchNorm("ヨルシカ - ただ君に晴れ") == searchNorm("よるしかただ君に晴れ"))
+  expect(searchNorm("周杰伦　晴天") == "周杰伦晴天")
+  expect(searchNorm("YOASOBI / Idol!") == "yoasobiidol")
+}
+
+test "splitTitleOrnaments separates brackets and dash suffix without penalizing normal titles" {
+  let (b1, o1) = splitTitleOrnaments("Lemon (Live 2019)")
+  expect(searchNorm(b1) == "lemon" && searchNorm(o1) == "live2019")
+  let (b2, o2) = splitTitleOrnaments("晴天 - 现场版")
+  expect(searchNorm(b2) == "晴天" && searchNorm(o2) == "现场版")
+  let (b3, o3) = splitTitleOrnaments("Live Forever")
+  expect(searchNorm(b3) == "liveforever" && o3.isEmpty())
+  let (b4, o4) = splitTitleOrnaments("【推しの子】")
+  expect(searchNorm(b4) == "推しの子" && o4.isEmpty())
+}
+
+test "mergeSearchTracks clusters identical songs adjacent, demotes Live, and ranks rank-5 Lemon Tree lower" {
+  let aTracks = [
+    Track(id: "a1", name: "Lemon", artists: [Artist(name: "米津玄师")], duration: 255000),
+    Track(id: "a_pad1", name: "Paper", artists: [Artist(name: "X")], duration: 200000),
+    Track(id: "a_pad2", name: "Stone", artists: [Artist(name: "X")], duration: 200000),
+    Track(id: "a_pad3", name: "Water", artists: [Artist(name: "X")], duration: 200000),
+    Track(id: "a_pad4", name: "Cloud", artists: [Artist(name: "X")], duration: 200000),
+    Track(id: "a2", name: "Lemon Tree", artists: [Artist(name: "Fool's Garden")], duration: 191000),
+  ]
+  let bTracks = [
+    Track(id: "b1", name: "Lemon (Live)", artists: [Artist(name: "米津玄师")], duration: 260000),
+    Track(id: "b2", name: "Lemon", artists: [Artist(name: "米津玄师")], duration: 256000),
+  ]
+  let merged = mergeSearchTracks("lemon", [
+    SourceSearchBatch(pluginId: "srcA", pluginOrder: 0, isActive: true, tracks: aTracks),
+    SourceSearchBatch(pluginId: "srcB", pluginOrder: 1, isActive: false, tracks: bTracks),
+  ])
+  expect(merged.count() == 8)
+  // Studio Lemon from A#0 and B#1 sit adjacent as one cluster at top.
+  expect(merged[0].source == "srcA" && merged[0].id == "a1")
+  expect(merged[1].source == "srcB" && merged[1].id == "b2")
+  // Live ornament at B#0 demoted below studio cluster, while still ahead of A#5 Lemon Tree.
+  expect(merged[2].source == "srcB" && merged[2].id == "b1")
+  expect(merged[3].source == "srcA" && merged[3].id == "a2")
+}
+
+test "mergeSearchTracks handles unequal source sizes fairly without burying small source matches" {
+  var big: [Track] = []
+  for i in 0..<20 { big.push(Track(id: "big-{i}", name: "Filler Song {i}", artists: [Artist(name: "Various")], duration: 210000)) }
+  let small = [
+    Track(id: "sm-0", name: "Haruhikage", artists: [Artist(name: "MyGO!!!!!")], duration: 252000),
+    Track(id: "sm-1", name: "Haruhikage (Acoustic)", artists: [Artist(name: "MyGO!!!!!")], duration: 248000),
+  ]
+  let merged = mergeSearchTracks("haruhikage", [
+    SourceSearchBatch(pluginId: "big", pluginOrder: 0, isActive: true, tracks: big),
+    SourceSearchBatch(pluginId: "small", pluginOrder: 1, isActive: false, tracks: small),
+  ])
+  expect(merged.count() == 22)
+  expect(merged[0].source == "small" && merged[0].id == "sm-0")
+  expect(merged[1].source == "small" && merged[1].id == "sm-1")
+}
+
+test "mergeSearchTracks does not penalize Live when query asks for it or title is Live Forever" {
+  let tracks = [
+    Track(id: "studio", name: "Lemon", artists: [Artist(name: "米津玄师")], duration: 255000),
+    Track(id: "live", name: "Lemon (Live)", artists: [Artist(name: "米津玄师")], duration: 256000),
+  ]
+  let liveQuery = mergeSearchTracks("lemon live", [
+    SourceSearchBatch(pluginId: "a", pluginOrder: 0, isActive: true, tracks: tracks),
+  ])
+  expect(liveQuery[0].id == "live")
+
+  let oasis = mergeSearchTracks("live forever", [
+    SourceSearchBatch(pluginId: "a", pluginOrder: 0, isActive: true, tracks: [
+      Track(id: "clip", name: "Live Forever", artists: [Artist(name: "Oasis")], duration: 30000),
+      Track(id: "full", name: "Live Forever", artists: [Artist(name: "Oasis")], duration: 276000),
+    ]),
+  ])
+  // Short <45s clip is demoted below full-length track.
+  expect(oasis[0].id == "full" && oasis[1].id == "clip")
+}
+
+test "mergeSearchTracks matches spaceless CJK artist+title and Katakana-Hiragana queries" {
+  let cjk = mergeSearchTracks("周杰伦晴天", [
+    SourceSearchBatch(pluginId: "a", pluginOrder: 0, isActive: true, tracks: [
+      Track(id: "other", name: "晴天雨", artists: [Artist(name: "路人")], duration: 220000),
+    ]),
+    SourceSearchBatch(pluginId: "b", pluginOrder: 1, isActive: false, tracks: [
+      Track(id: "jay", name: "晴天", artists: [Artist(name: "周杰伦")], duration: 269000),
+    ]),
+  ])
+  expect(cjk[0].id == "jay" && cjk[0].source == "b")
+
+  let kana = mergeSearchTracks("よるしか", [
+    SourceSearchBatch(pluginId: "a", pluginOrder: 0, isActive: true, tracks: [
+      Track(id: "unrelated", name: "Other", artists: [Artist(name: "Someone")], duration: 200000),
+      Track(id: "yoru", name: "ただ君に晴れ", artists: [Artist(name: "ヨルシカ")], duration: 198000),
+    ]),
+  ])
+  expect(kana[0].id == "yoru")
+}
+
+test "mergeSearchTracks floats playable member inside cluster and sinks all-unavailable clusters" {
+  let merged = mergeSearchTracks("lemon", [
+    SourceSearchBatch(pluginId: "a", pluginOrder: 0, isActive: true, tracks: [
+      Track(id: "a_vip", name: "Lemon", artists: [Artist(name: "米津玄师")], duration: 255000, unavailable: true),
+      Track(id: "a_dead", name: "Lemon (Acoustic)", artists: [Artist(name: "米津玄师")], duration: 240000, unavailable: true),
+    ]),
+    SourceSearchBatch(pluginId: "b", pluginOrder: 1, isActive: false, tracks: [
+      Track(id: "b_ok", name: "Lemon", artists: [Artist(name: "米津玄师")], duration: 255500, unavailable: false),
+      Track(id: "b_tree", name: "Lemon Tree", artists: [Artist(name: "Fool's Garden")], duration: 191000, unavailable: false),
+    ]),
+  ])
+  expect(merged.count() == 4)
+  // Cluster 1 has playable b_ok first, then unavailable a_vip adjacent.
+  expect(merged[0].id == "b_ok")
+  expect(merged[1].id == "a_vip")
+  // Playable Lemon Tree ranks ahead of all-unavailable Acoustic cluster.
+  expect(merged[2].id == "b_tree")
+  expect(merged[3].id == "a_dead")
+}
+
+test "appendSearchSection freezes painted rows, deduplicates (pluginId, id), and appends late results" {
+  let first = mergeSearchSection("lemon", "tracks", [
+    SourceSearchBatch(pluginId: "fast", pluginOrder: 0, isActive: true, tracks: [
+      Track(id: "1", name: "Lemon Tree", artists: [Artist(name: "Band")], duration: 200000),
+    ]),
+  ])
+  let afterLate = appendSearchSection("lemon", "tracks", first, [
+    SourceSearchBatch(pluginId: "fast", pluginOrder: 0, isActive: true, tracks: [
+      Track(id: "1", name: "Lemon Tree", artists: [Artist(name: "Band")], duration: 200000),
+    ]),
+    SourceSearchBatch(pluginId: "slow", pluginOrder: 1, isActive: false, tracks: [
+      Track(id: "1", name: "Lemon", artists: [Artist(name: "米津玄师")], duration: 255000),
+    ]),
+  ])
+  expect(afterLate.tracks.count() == 2)
+  // Painted fast track stays at index 0; slow track with same numeric id "1" is NOT dropped and appends at tail.
+  expect(afterLate.tracks[0].source == "fast" && afterLate.tracks[0].id == "1")
+  expect(afterLate.tracks[1].source == "slow" && afterLate.tracks[1].id == "1")
+}
+
+test "mergeSearchAlbums, mergeSearchArtists, mergeSearchPlaylists, mergeSearchShows stamp source and rank" {
+  let albums = mergeSearchAlbums("stray sheep", [
+    SourceSearchBatch(pluginId: "a", pluginOrder: 0, isActive: true, albums: [Album(id: "1", name: "Other", artists: [Artist(name: "X")])]),
+    SourceSearchBatch(pluginId: "b", pluginOrder: 1, isActive: false, albums: [Album(id: "2", name: "STRAY SHEEP", artists: [Artist(name: "米津玄师")])]),
+  ])
+  expect(albums.count() == 2 && albums[0].source == "b" && albums[0].id == "2")
+
+  let artists = mergeSearchArtists("ヨルシカ", [
+    SourceSearchBatch(pluginId: "a", pluginOrder: 0, isActive: true, artists: [Artist(id: "1", name: "よるしか")]),
+    SourceSearchBatch(pluginId: "b", pluginOrder: 1, isActive: false, artists: [Artist(id: "2", name: "ヨルシカ")]),
+  ])
+  expect(artists.count() == 2 && artists[0].source == "a" && artists[1].source == "b")
+
+  let shows = mergeSearchShows("tech talk", [
+    SourceSearchBatch(pluginId: "a", pluginOrder: 0, isActive: true, shows: [Show(id: "s1", name: "Random", publisher: "Net")]),
+    SourceSearchBatch(pluginId: "b", pluginOrder: 1, isActive: false, shows: [Show(id: "s2", name: "Talk", publisher: "Tech")]),
+  ])
+  expect(shows.count() == 2 && shows[0].source == "b" && shows[0].id == "s2")
+}
+
+test "foldMergedTrackQueue takes one track per cluster and never mixes local and remote sources" {
+  let tracks = [
+    Track(id: "a1", source: "localA", name: "Lemon", artists: [Artist(name: "米津玄师")], duration: 255000),
+    Track(id: "b1", source: "localB", name: "Lemon", artists: [Artist(name: "米津玄师")], duration: 256000),
+    Track(id: "r1", source: "remoteR", name: "Flamingo", artists: [Artist(name: "米津玄师")], duration: 196000),
+    Track(id: "a2", source: "localA", name: "Loser", artists: [Artist(name: "米津玄师")], duration: 243000),
+    Track(id: "b2", source: "localB", name: "Loser", artists: [Artist(name: "米津玄师")], duration: 244000),
+    Track(id: "a3", source: "localA", name: "Orion", artists: [Artist(name: "米津玄师")], duration: 280000, unavailable: true),
+    Track(id: "b3", source: "localB", name: "Orion", artists: [Artist(name: "米津玄师")], duration: 280500),
+  ]
+  // Tapping localB's Lemon keeps b1 (not a1), skips remoteR, prefers localB for Loser, and falls back to localB for Orion.
+  let foldedLocal = foldMergedTrackQueue(tracks, 1, ["remoteR"])
+  expect(foldedLocal.startIndex == 0)
+  expect(foldedLocal.tracks.count() == 3)
+  expect(foldedLocal.tracks[0].source == "localB" && foldedLocal.tracks[0].id == "b1")
+  expect(foldedLocal.tracks[1].source == "localB" && foldedLocal.tracks[1].id == "b2")
+  expect(foldedLocal.tracks[2].source == "localB" && foldedLocal.tracks[2].id == "b3")
+
+  // Tapping remoteR's Flamingo builds a remote-only queue.
+  let foldedRemote = foldMergedTrackQueue(tracks, 2, ["remoteR"])
+  expect(foldedRemote.startIndex == 0 && foldedRemote.tracks.count() == 1 && foldedRemote.tracks[0].id == "r1")
+}

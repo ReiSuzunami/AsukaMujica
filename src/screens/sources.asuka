@@ -24,7 +24,7 @@ component InstalledSourceRow(p: models.PluginSnapshot, active: bool, items: [com
       role: .button; a11ySelected: active
       label: if active { "{p.displayName()}, {tr.sourcesActiveBadge()}" } else { "{tr.sourceSelect()}: {p.displayName()}" }
       on press { emit select }
-      components.Artwork(p.id, "") { size: 40; cornerRadius: 20; seedKey: p.id; monogram: p.displayName().slice(0, 1) }
+      components.Artwork(p.id, p.icon) { size: 40; cornerRadius: 20; seedKey: p.id; monogram: p.displayName().slice(0, 1) }
       Column {
         grow: 1; minWidth: 0; gap: 2
         Text(p.displayName()) { style: theme.cardTitle; lines: 1 }

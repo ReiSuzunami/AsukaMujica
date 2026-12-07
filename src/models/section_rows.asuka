@@ -80,30 +80,41 @@ pub enum SectionItem {
   footer
 }
 pub struct SectionRow { key: string; item: SectionItem }
+fn resolveItemPid(source: string, fallback: string) -> string = if !source.isEmpty() { source } else { fallback }
+fn sourceKeyTag(source: string, fallback: string) -> string = if !source.isEmpty() && source != fallback { "{source}:" } else { "" }
+
 // Asuka List virtualizes one keyed sequence, including its header and footer.
-pub fn sectionRows(pid: string, sections: [Section], queueAll: bool, carouselMode: bool = false) -> [SectionRow] {
+pub fn sectionRows(pid: string, sections: [Section], queueAll: bool, carouselMode: bool = false, showTrackActions: bool = true) -> [SectionRow] {
   var rows = [SectionRow(key: "header", item: .header)]
   for (j, s) in sections.enumerated() {
     let singleStation = s.stations.count() == 1 && s.stations[0].name == s.title && s.tracks.isEmpty() && s.albums.isEmpty() && s.artists.isEmpty() && s.playlists.isEmpty() && s.shows.isEmpty() && s.links.isEmpty()
     let title = if singleStation { "" } else { s.title }
     if !title.isEmpty() || !s.subtitle.isEmpty() { rows.push(SectionRow(key: "{j}-heading", item: .heading(title: title, subtitle: s.subtitle))) }
     let start = rows.count()
-    if !s.tracks.isEmpty() { rows.push(SectionRow(key: "{j}-actions", item: .actions(sectionIndex: j))) }
-    for (i, t) in s.tracks.enumerated() { rows.push(SectionRow(key: "{j}-track-{i}-{t.id}", item: .track(sectionIndex: j, index: i, value: t))) }
+    if showTrackActions && !s.tracks.isEmpty() { rows.push(SectionRow(key: "{j}-actions", item: .actions(sectionIndex: j))) }
+    for (i, t) in s.tracks.enumerated() {
+      rows.push(SectionRow(key: "{j}-track-{i}-{sourceKeyTag(t.source, pid)}{t.id}", item: .track(sectionIndex: j, index: i, value: t)))
+    }
     if queueAll && !s.albums.isEmpty() { rows.push(SectionRow(key: "{j}-albums", item: .albumsHeading)) }
     var cards: [CarouselItem] = []
     for (i, a) in s.albums.enumerated() {
-      let card = CarouselItem(key: "{j}-albums-{i}-{a.id}", name: a.name, cover: a.imageUrl, subtitle: a.artistNames(), target: .album(pluginId: pid, id: a.id, title: a.name))
+      let apid = resolveItemPid(a.source, pid)
+      let card = CarouselItem(key: "{j}-albums-{i}-{sourceKeyTag(a.source, pid)}{a.id}", name: a.name, cover: a.imageUrl, subtitle: a.artistNames(), target: .album(pluginId: apid, id: a.id, title: a.name))
       if carouselMode { cards.push(card) } else { rows.push(mediaRow(card)) }
     }
     if !cards.isEmpty() && !s.artists.isEmpty() { rows.push(SectionRow(key: "{j}-album-strip", item: cardStrip(cards))); cards = [] }
-    for (i, a) in s.artists.enumerated() { rows.push(SectionRow(key: "{j}-artists-{i}-{a.id}", item: .media(name: a.name, cover: a.imageUrl, subtitle: "", target: .artist(pluginId: pid, id: a.id, title: a.name)))) }
+    for (i, a) in s.artists.enumerated() {
+      let apid = resolveItemPid(a.source, pid)
+      rows.push(SectionRow(key: "{j}-artists-{i}-{sourceKeyTag(a.source, pid)}{a.id}", item: .media(name: a.name, cover: a.imageUrl, subtitle: "", target: .artist(pluginId: apid, id: a.id, title: a.name))))
+    }
     for (i, a) in s.playlists.enumerated() {
-      let card = CarouselItem(key: "{j}-playlists-{i}-{a.id}", name: a.name, cover: a.imageUrl, subtitle: a.owner, target: .playlist(pluginId: pid, id: a.id, title: a.name))
+      let ppid = resolveItemPid(a.source, pid)
+      let card = CarouselItem(key: "{j}-playlists-{i}-{sourceKeyTag(a.source, pid)}{a.id}", name: a.name, cover: a.imageUrl, subtitle: a.owner, target: .playlist(pluginId: ppid, id: a.id, title: a.name))
       if carouselMode { cards.push(card) } else { rows.push(mediaRow(card)) }
     }
     for (i, a) in s.shows.enumerated() {
-      let card = CarouselItem(key: "{j}-shows-{i}-{a.id}", name: a.name, cover: a.imageUrl, subtitle: a.publisher, target: .show(pluginId: pid, id: a.id, title: a.name))
+      let spid = resolveItemPid(a.source, pid)
+      let card = CarouselItem(key: "{j}-shows-{i}-{sourceKeyTag(a.source, pid)}{a.id}", name: a.name, cover: a.imageUrl, subtitle: a.publisher, target: .show(pluginId: spid, id: a.id, title: a.name))
       if carouselMode { cards.push(card) } else { rows.push(mediaRow(card)) }
     }
     for (i, a) in s.links.enumerated() {

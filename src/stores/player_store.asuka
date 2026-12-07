@@ -372,6 +372,14 @@ pub store PlayerStore {
     return await setQueueTracks(tracks.map(t => toQueueTrack(pluginId, t, remoteMode)), startIndex, quality)
   }
 
+  /// Replaces the service-owned queue with tracks from multiple sources, resolving remoteMode per plugin.
+  pub async fn playMixedTracks(tracks: [models.Track], startIndex: int, remotePlugins: [string], quality: string = "high") -> mygo_core.CallResult {
+    if tracks.isEmpty() { return failResult("notFound", "") }
+    rememberTracks("", tracks)
+    let qTracks = tracks.map(t => toQueueTrack(t.source, t, remotePlugins.contains(t.source)))
+    return await setQueueTracks(qTracks, startIndex, quality)
+  }
+
   pub async fn enqueueNext(pluginId: string, track: models.Track, remoteMode: bool) -> mygo_core.CallResult {
     rememberTracks(pluginId, [track])
     return await enqueueQueueTrack(toQueueTrack(pluginId, track, remoteMode))

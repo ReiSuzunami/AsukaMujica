@@ -1,0 +1,189 @@
+import mygo_core
+import ./src/models
+import ./src/stores
+import ./src/screens
+
+fn makeSearchPlugin(id: string, name: string, canSearch: bool = true) -> models.PluginSnapshot = models.PluginSnapshot(
+  id: id,
+  info: models.PluginInfo(id: id, name: name, version: "1.0.0", playback: "stream"),
+  exports: if canSearch { ["search", "stream"] } else { ["home"] },
+)
+
+test "aggregated search hides scope chips when fewer than two plugins support search" {
+  let app = stores.AppStore()
+  app.plugins = [makeSearchPlugin("a", "Alpha", true), makeSearchPlugin("b", "Beta", false)]
+  var calls: [string] = []
+  let ui = mount(screens.SearchBody((pid, params) => {
+    calls.push(pid)
+    return mygo_core.CallResult(ok: true, code: "", message: "", data: "\{\"tracks\":[\{\"id\":\"t1\",\"name\":\"Solo Track\"\}]\}")
+  }), provide: [app, stores.PlayerStore()])
+  ui.type("solo", into: "Search music…")
+  ui.submit("Search music…")
+  await ui.idle()
+  expect(calls == ["a"])
+  ui.expect("Solo Track")
+  ui.expectNo("Play All")
+  ui.expectNo("All")
+  ui.expectNo("Beta")
+}
+
+test "aggregated search defaults to All, merges sources, caches chip switches, and ignores active source switch" {
+  let app = stores.AppStore()
+  app.plugins = [makeSearchPlugin("a", "Alpha"), makeSearchPlugin("b", "Beta")]
+  app.selectedPluginId = "a"
+  var callsA = 0
+  var callsB = 0
+  var failB = true
+  let ui = mount(screens.SearchBody((pid, params) => {
+    if pid == "a" {
+      callsA += 1
+      return mygo_core.CallResult(ok: true, code: "", message: "", data: "\{\"tracks\":[\{\"id\":\"a1\",\"name\":\"Lemon\",\"artists\":[\{\"name\":\"Yonezu\"\}],\"duration\":255000\}]\}")
+    }
+    callsB += 1
+    if failB { return stores.failResult("signIn", "Please sign in") }
+    return mygo_core.CallResult(ok: true, code: "", message: "", data: "\{\"tracks\":[\{\"id\":\"b1\",\"name\":\"Lemon\",\"artists\":[\{\"name\":\"Yonezu\"\}],\"duration\":256000\},\{\"id\":\"b2\",\"name\":\"Flamingo\",\"artists\":[\{\"name\":\"Yonezu\"\}],\"duration\":196000\}]\}")
+  }), provide: [app, stores.PlayerStore()])
+
+  // Scope chips stay hidden before submitting a query.
+  ui.expectNo("All")
+  ui.type("lemon", into: "Search music…")
+  ui.submit("Search music…")
+  await ui.idle()
+
+  // Both searchable sources ran once; A's results show in All without stacking B's Problem card.
+  expect(callsA == 1 && callsB == 1)
+  ui.expect("All")
+  ui.expect("Alpha")
+  ui.expect("Beta, search failed")
+  ui.expect("Lemon, Alpha")
+  ui.expectNo("Play All")
+  ui.expectNo("Sign in required")
+
+  // Switching top-bar active plugin while in All scope does NOT re-query.
+  app.selectedPluginId = "b"
+  await ui.idle()
+  expect(callsA == 1 && callsB == 1)
+
+  // Switching to Alpha uses per-source cache with zero new requests.
+  ui.tap("Alpha")
+  await ui.idle()
+  expect(callsA == 1 && callsB == 1)
+  ui.expect("Lemon")
+
+  // Switching to failed Beta chip reveals Beta's Problem card with zero new requests.
+  ui.tap("Beta, search failed")
+  await ui.idle()
+  expect(callsA == 1 && callsB == 1)
+  ui.expect("Sign in required")
+
+  // Retrying Beta succeeds, and tapping All folds Beta's fresh tracks with zero re-fetch on Alpha.
+  failB = false
+  ui.tap("Retry")
+  await ui.idle()
+  expect(callsA == 1 && callsB == 2)
+  ui.expect("Flamingo")
+
+  ui.tap("All")
+  await ui.idle()
+  expect(callsA == 1 && callsB == 2)
+  ui.expect("Lemon, Alpha")
+  ui.expect("Lemon, Beta")
+  ui.expect("Flamingo, Beta")
+}
+
+test "aggregated search paints after 800ms gate, freezes rendered rows, and appends late source to tail" {
+  let app = stores.AppStore()
+  app.plugins = [makeSearchPlugin("fast", "Fast"), makeSearchPlugin("slow", "Slow")]
+  app.selectedPluginId = "fast"
+  let ui = mount(screens.SearchBody((pid, params) => {
+    if pid == "fast" {
+      await sleep(40ms)
+      return mygo_core.CallResult(ok: true, code: "", message: "", data: "\{\"tracks\":[\{\"id\":\"1\",\"name\":\"Lemon Tree\",\"artists\":[\{\"name\":\"Band\"\}],\"duration\":200000\}]\}")
+    }
+    await sleep(1100ms)
+    return mygo_core.CallResult(ok: true, code: "", message: "", data: "\{\"tracks\":[\{\"id\":\"1\",\"name\":\"Lemon\",\"artists\":[\{\"name\":\"Yonezu\"\}],\"duration\":255000\}]\}")
+  }), provide: [app, stores.PlayerStore()])
+
+  ui.type("lemon", into: "Search music…")
+  ui.submit("Search music…")
+  await ui.waitFor("Lemon Tree, Fast")
+  // After 800ms gate, Fast's track is already painted while Slow's chip indicates loading.
+  ui.expect("Lemon Tree, Fast")
+  ui.expect("Slow, loading")
+  ui.expectNo("Lemon, Slow")
+
+  await ui.idle()
+  // Slow's exact match appends to the tail without displacing already-painted Lemon Tree.
+  ui.expect("Lemon Tree, Fast")
+  ui.expect("Lemon, Slow")
+  ui.expectNo("Slow, loading")
+  let texts = ui.texts()
+  let fastIdx = texts.index(t => t == "Lemon Tree") ?? -1
+  let slowIdx = texts.index(t => t == "Lemon") ?? -1
+  expect(fastIdx >= 0 && slowIdx > fastIdx)
+}
+
+test "aggregated search shows Problem when all sources fail and Load More queries only sources with more" {
+  let app = stores.AppStore()
+  app.plugins = [makeSearchPlugin("a", "Alpha"), makeSearchPlugin("b", "Beta")]
+  app.selectedPluginId = "a"
+  var allFail = true
+  var moreCalls: [string] = []
+  let ui = mount(screens.SearchBody((pid, params) => {
+    if allFail { return stores.failResult("unavailable", "offline") }
+    if params.contains("\"offset\":1") {
+      moreCalls.push(pid)
+      return mygo_core.CallResult(ok: true, code: "", message: "", data: "\{\"tracks\":[\{\"id\":\"a2\",\"name\":\"Page Two Song\",\"duration\":210000\}],\"more\":false\}")
+    }
+    if pid == "a" {
+      return mygo_core.CallResult(ok: true, code: "", message: "", data: "\{\"tracks\":[\{\"id\":\"a1\",\"name\":\"Alpha Page One\",\"duration\":210000\}],\"more\":true\}")
+    }
+    return mygo_core.CallResult(ok: true, code: "", message: "", data: "\{\"tracks\":[\{\"id\":\"b1\",\"name\":\"Beta Only Page\",\"duration\":210000\}],\"more\":false\}")
+  }), provide: [app, stores.PlayerStore()])
+
+  ui.type("song", into: "Search music…")
+  ui.submit("Search music…")
+  await ui.idle()
+  ui.expect(stores.formatError("unavailable", "offline"))
+
+  allFail = false
+  ui.tap("Retry")
+  await ui.idle()
+  ui.expect("Alpha Page One, Alpha")
+  ui.expect("Beta Only Page, Beta")
+  ui.expect("Load More")
+
+  ui.tap("Load More")
+  await ui.idle()
+  expect(moreCalls == ["a"])
+  ui.expect("Page Two Song, Alpha")
+  ui.expectNo("Load More")
+}
+
+test "UX-LAYOUT-02: SearchScopeBar chips keep state-invariant dimensions across idle, loading, ok, and error" {
+  let app = stores.AppStore()
+  let plugins = [makeSearchPlugin("a", "Alpha")]
+  var idleW = 0.0; var idleH = 0.0
+  var loadW = 0.0; var loadH = 0.0
+  var errW = 0.0; var errH = 0.0
+  var selW = 0.0; var selH = 0.0
+  let ui = mount(Column {
+    View { on layout(f) { idleW = f.width; idleH = f.height }
+      screens.SearchScopeBar(plugins, "all", ["a": "idle"], 16.0)
+    }
+    View { on layout(f) { loadW = f.width; loadH = f.height }
+      screens.SearchScopeBar(plugins, "all", ["a": "loading"], 16.0)
+    }
+    View { on layout(f) { errW = f.width; errH = f.height }
+      screens.SearchScopeBar(plugins, "all", ["a": "error"], 16.0)
+    }
+    View { on layout(f) { selW = f.width; selH = f.height }
+      screens.SearchScopeBar(plugins, "a", ["a": "ok"], 16.0)
+    }
+  }, provide: app)
+  await ui.idle()
+  expect(idleW > 0.0 && idleH > 0.0)
+  expect(loadW == idleW && loadH == idleH)
+  expect(errW == idleW && errH == idleH)
+  expect(selW == idleW && selH == idleH)
+}

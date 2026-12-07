@@ -12,6 +12,7 @@ pub component TrackRow(pluginId: string, track: models.Track) {
   prop hideAlbumSubtitle = ""
   prop hideArtistSubtitle = ""
   prop indexLabel = ""
+  prop showSourceIcon = false
   prop palette: mygo_core.AlbumPalette? = none
   event play
   event addToPlaylist(track: models.Track)
@@ -72,12 +73,20 @@ pub component TrackRow(pluginId: string, track: models.Track) {
   let isPressed = !track.unavailable && rowRef.pressed
   let album = track.albumName()
   let artist = track.artistNames()
+  let sourceName = snap?.displayName() ?? pluginId
   let subtitle = [if artist.equals(hideArtistSubtitle, ignoreCase: true) { "" } else { artist }, if album.equals(hideAlbumSubtitle, ignoreCase: true) || album.lower() == track.name.lower() { "" } else { album }].filter(s => !s.isEmpty()).joined(separator: " · ")
+  let rowLabel = if showSourceIcon && !sourceName.isEmpty() {
+    if track.unavailable { "{track.name}, {sourceName}, {tr.trackUnavailable()}" } else { "{track.name}, {sourceName}" }
+  } else if track.unavailable {
+    "{track.name}, {tr.trackUnavailable()}"
+  } else {
+    track.name
+  }
   Row {
     minHeight: if hideCover { 60 } else { 64 }; margin: [0, sideInset - 8.0]; padding: [6, 0, 6, 8]; gap: 12; align: .center; radius: 12; clip: true
     background: if active { theme.hexColor(t.secondaryContainer, .secondaryBackground).opacity(0.45) } else { #00000000 }
     opacity: if track.unavailable { 0.45 } else if isPressed { 0.72 } else { 1.0 }; disabled: track.unavailable
-    label: if track.unavailable { "{track.name}, {tr.trackUnavailable()}" } else { track.name }
+    label: rowLabel
     Row {
       ref: rowRef
       grow: 1; minWidth: 0; align: .center; gap: 10; radius: 12; clip: true; disabled: track.unavailable
@@ -103,9 +112,16 @@ pub component TrackRow(pluginId: string, track: models.Track) {
         }
       }
       Column {
-        grow: 1; minWidth: 0; gap: 2
+        grow: 1; minWidth: 0; gap: 3
         Text(track.name) { lines: 1; font: Font(style: .headline, weight: .medium); color: theme.hexColor(if active { t.primary } else { t.onSurface }, .label) }
-        if !subtitle.isEmpty() { Text(subtitle) { font: .footnote; lines: 1; color: theme.hexColor(t.onSurfaceVariant, .secondaryLabel) } }
+        if showSourceIcon {
+          Row { gap: 6; align: .center
+            SourceBadge(pluginId, sourceName, 20.0)
+            Text(if !subtitle.isEmpty() { subtitle } else { sourceName }) { shrink: 1; minWidth: 0; font: .footnote; lines: 1; color: theme.hexColor(t.onSurfaceVariant, .secondaryLabel) }
+          }
+        } else if !subtitle.isEmpty() {
+          Text(subtitle) { font: .footnote; lines: 1; color: theme.hexColor(t.onSurfaceVariant, .secondaryLabel) }
+        }
       }
       if track.duration > 0 { Text(models.formatDuration(track.duration)) { minWidth: 44; textAlign: .end; shrink: 0; font: theme.tabularTimeFont; color: theme.hexColor(t.onSurfaceVariant, .secondaryLabel) } }
     }

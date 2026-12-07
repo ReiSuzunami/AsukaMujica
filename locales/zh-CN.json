@@ -56,6 +56,9 @@
   "searchKindPlaylists": "歌单",
   "searchKindShows": "播客",
   "searchSuggestions": "搜索建议",
+  "searchScopeAll": "全部",
+  "searchSourceLoadingA11y": "{name}，加载中",
+  "searchSourceFailedA11y": "{name}，搜索失败",
 
   "libraryNotSignedIn": "未登录",
   "librarySignIn": "登录",

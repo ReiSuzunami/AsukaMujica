@@ -4,101 +4,13 @@ import ../theme
 import ../models
 import ../stores
 import std/json
+
 pub screen Search {
   use app: stores.AppStore
   title: tr.tabSearch()
   SearchBody((pid, params) => await app.callPlugin(pid, "search", params))
 }
-component SearchTab(title: string, icon: string, selected: bool, showFallbackBar: bool) {
-  use app: stores.AppStore
-  event choose
-  event measured(x: float, width: float)
-  let tabRef = Ref()
-  let ink = theme.hexColor(if selected { app.themeTokens.primary } else { app.themeTokens.onSurfaceVariant }, .label)
-  Column {
-    ref: tabRef; height: 48; padding: [0, 8]; radius: 12; clip: true
-    role: .button; label: title; a11ySelected: selected
-    opacity: if tabRef.pressed { 0.72 } else { 1.0 }
-    on press { app.haptic("tick"); emit choose }
-    on layout(frame) { if frame.width > 0.0 { emit measured(frame.x, frame.width) } }
-    justify: .center
-    Row { gap: 4; align: .center
-      if icon == "album" { mygo_core.MyGoIcon { name: icon; sizeDp: 16; width: 16; height: 16; color: if selected { app.themeTokens.primary } else { app.themeTokens.onSurfaceVariant }; label: "" } }
-      else { Symbol(icon) { width: 16; height: 16; color: ink } }
-      Text(title) { font: Font(style: .subheadline, weight: if selected { .semibold } else { .medium }); color: ink }
-    }
-    if showFallbackBar && selected {
-      View { absolute: true; left: 4; right: 4; bottom: 0; height: 3; radius: 2; background: ink; a11yHidden: true }
-    }
-  }
-}
 
-struct SearchKindSpec { id: string; title: string; icon: string }
-
-component SearchTabBar(kind: string, side: float) {
-  use app: stores.AppStore
-  event selectKind(next: string)
-  let env = environment()
-  let tabs: [SearchKindSpec] = [
-    SearchKindSpec(id: "tracks", title: tr.searchKindTracks(), icon: "music.note.list"),
-    SearchKindSpec(id: "albums", title: tr.searchKindAlbums(), icon: "album"),
-    SearchKindSpec(id: "artists", title: tr.searchKindArtists(), icon: "person"),
-    SearchKindSpec(id: "playlists", title: tr.searchKindPlaylists(), icon: "list.bullet"),
-    SearchKindSpec(id: "shows", title: tr.searchKindShows(), icon: "mic"),
-  ]
-  state tabX: [string: float] = [:]
-  state tabW: [string: float] = [:]
-  state indX = 0.0
-  state indW = 0.0
-  fn moveTo(id: string, animated: bool) {
-    if let x = tabX[id], let w = tabW[id], w > 0.0 {
-      let targetX = x + 4.0
-      let targetW = max(12.0, w - 8.0)
-      if animated && indW > 0.0 {
-        animate(theme.motion(theme.tabSlide, env.reduceMotion)) { indX = targetX; indW = targetW }
-      } else {
-        indX = targetX; indW = targetW
-      }
-    }
-  }
-  task(kind) { moveTo(kind, true) }
-  View {
-    View { absolute: true; left: side; right: side; bottom: 0; height: 1; background: theme.hexColor(app.themeTokens.outlineVariant, .separator).opacity(0.35) }
-    Scroll {
-      horizontal: true
-      View {
-        Row {
-          padding: [0, side]; gap: 20
-          for tab in tabs key tab.id {
-            SearchTab(tab.title, tab.icon, kind == tab.id, indW <= 0.0) {
-              on measured(x, w) {
-                let prevX = tabX[tab.id] ?? -1.0
-                let prevW = tabW[tab.id] ?? -1.0
-                if abs(x - prevX) > 0.5 || abs(w - prevW) > 0.5 {
-                  tabX[tab.id] = x
-                  tabW[tab.id] = w
-                  if tab.id == kind { moveTo(kind, indW > 0.0) }
-                }
-              }
-              on choose {
-                moveTo(tab.id, true)
-                emit selectKind(tab.id)
-              }
-            }
-          }
-        }
-        if indW > 0.0 {
-          View {
-            absolute: true; left: 0; bottom: 0; height: 3; width: indW; radius: 2
-            background: theme.hexColor(app.themeTokens.primary, .accent)
-            transform: Transform(x: indX)
-            a11yHidden: true
-          }
-        }
-      }
-    }
-  }
-}
 pub component SearchBody(request: async fn(string, string) -> mygo_core.CallResult) {
   use app: stores.AppStore
   use player: stores.PlayerStore
@@ -107,59 +19,304 @@ pub component SearchBody(request: async fn(string, string) -> mygo_core.CallResu
   let roomH = env.height - env.safeTop - env.safeBottom
   let liftBottom = if player.hasTrack() && !player.nowPlayingOpen { 96.0 + env.safeBottom } else { 40.0 + env.safeBottom }
   let active = app.activePlugin()
+  let searchable = app.plugins.filter(p => p.can("search"))
+  let multiCapable = searchable.count() >= 2
+  let searchableKey = searchable.map(p => p.id).joined(separator: ",")
   let searchRef = Ref()
   state searchFocused = false
   state query = ""
   state submitted = ""
   state kind = "tracks"
+  state scope = "all"
   state suggestions: [string] = []
-  state section = models.Section()
-  state resultPid = ""
-  state requestedOffset = 0
-  state offset = 0
-  state more = false
+  state perSource: [string: SourceSearchCache] = [:]
+  state mergedSection = models.Section()
+  state mergedPids: [string] = []
+  state retainedSection = models.Section()
+  state retainedScope = ""
+  state cacheCtxKey = ""
+  state firstPaintDone = false
+  state gateElapsed = false
+  state allSettled = true
+  state loadingMore = false
   state tick = 0
+  state runSeq = 0
   state pulled = false
-  state loading = false
-  state code = ""
-  state message = ""
+
+  let effectiveScope = if !multiCapable { active?.id ?? "" }
+    else if scope == "all" || searchable.any(p => p.id == scope) { scope }
+    else { "all" }
+  let isAllScope = multiCapable && effectiveScope == "all"
+  let singlePlugin = if multiCapable { app.pluginById(effectiveScope) ?? active } else { active }
+  let listOwner = if isAllScope {
+    if let a = active, a.can("search") { active } else { searchable.first() }
+  } else { singlePlugin }
+  let suggestPlugin = if isAllScope {
+    if let a = active, a.can("suggest") { active } else { searchable.find(p => p.can("suggest")) }
+  } else { singlePlugin }
+
   fn submit(q: string) { submitted = q.trim(); tick += 1 }
-  task("{active?.id ?? ""}|{query}") {
-    if !suggestions.isEmpty() { animate(theme.motion(theme.effectsFast, env.reduceMotion)) { suggestions = [] } }
-    if let s = active, s.can("suggest") && !query.trim().isEmpty() {
-      await sleep(300ms)
-      let r = await app.callPlugin(s.id, "suggest", json.encode(["query": query.trim()]))
-      if r.ok {
-        let next = try json.decode<[string]?>(r.data) ?? []
-        animate(theme.motion(theme.effectsFast, env.reduceMotion)) { suggestions = next }
+  fn pluginOrderOf(pid: string) -> int = searchable.index(p => p.id == pid) ?? 0
+  fn anySucceeded() -> bool = searchable.any(p => (perSource[p.id]?.status ?? "idle") == "ok")
+  fn hasUnmergedSuccess() -> bool = searchable.any(p => (perSource[p.id]?.status ?? "idle") == "ok" && !mergedPids.contains(p.id))
+
+  fn rebuildAllMerged(q: string, k: string) {
+    let activeId = active?.id ?? ""
+    var batches: [models.SourceSearchBatch] = []
+    var pids: [string] = []
+    for (idx, p) in searchable.enumerated() {
+      if let c = perSource[p.id], c.status == "ok" {
+        batches.push(buildSourceBatch(p.id, idx, p.id == activeId, 0, c.section))
+        pids.push(p.id)
+      }
+    }
+    mergedSection = models.mergeSearchSection(q, k, batches)
+    mergedPids = pids
+    firstPaintDone = true
+    retainedSection = mergedSection
+    retainedScope = "all"
+  }
+
+  fn foldLateSource(pid: string, q: string, k: string) {
+    if mergedPids.contains(pid) { return }
+    if !sectionHasPlayable(k, mergedSection) {
+      rebuildAllMerged(q, k)
+      return
+    }
+    if let c = perSource[pid], c.status == "ok" {
+      let batch = buildSourceBatch(pid, pluginOrderOf(pid), pid == (active?.id ?? ""), 0, c.section)
+      mergedSection = models.appendSearchSection(q, k, mergedSection, [batch])
+      mergedPids = mergedPids + [pid]
+      retainedSection = mergedSection
+      retainedScope = "all"
+    }
+  }
+
+  async fn callWithTimeout(pid: string, q: string, k: string, n: int) -> mygo_core.CallResult {
+    let params: [string: json.Value] = ["query": q, "kind": k, "offset": n]
+    let encoded = json.encode(params)
+    do {
+      return try await withTimeout(8s) { return await request(pid, encoded) }
+    } catch _ {
+      return stores.failResult("unavailable", "")
+    }
+  }
+
+  async fn fetchSingleSource(pid: string, q: string, k: string, n: int, mySeq: int) {
+    let prev = perSource[pid] ?? SourceSearchCache()
+    var finished = false
+    perSource[pid] = SourceSearchCache(status: "loading", section: prev.section, offset: prev.offset, requestedOffset: n, more: prev.more)
+    defer {
+      if !finished && mySeq == runSeq && (perSource[pid]?.status ?? "") == "loading" {
+        var cur = perSource[pid] ?? SourceSearchCache()
+        cur.status = "idle"
+        perSource[pid] = cur
+      }
+    }
+    let r = await callWithTimeout(pid, q, k, n)
+    if mySeq != runSeq { return }
+    finished = true
+    if !r.ok {
+      perSource[pid] = SourceSearchCache(status: "error", section: if n == 0 { models.Section() } else { prev.section }, offset: if n == 0 { 0 } else { prev.offset }, requestedOffset: n, more: false, code: r.code, message: r.message)
+      if n == 0 && retainedScope == pid { retainedSection = models.Section() }
+      return
+    }
+    let res = (try? json.decode<models.SearchResult>(r.data)) ?? models.SearchResult()
+    let stamped = stampSearchResult(pid, res)
+    let nextSec = if n == 0 { stamped } else { appendRawSection(prev.section, stamped) }
+    let nextOffset = sectionItemCount(nextSec)
+    perSource[pid] = SourceSearchCache(status: "ok", section: nextSec, offset: nextOffset, requestedOffset: n, more: res.more && nextOffset > n)
+    // Mark aggregated view stale so switching back to "All" folds fresh retry/refresh/load-more results.
+    if !isAllScope {
+      firstPaintDone = false; mergedPids = []
+      if effectiveScope == pid { retainedSection = nextSec; retainedScope = pid }
+    }
+  }
+
+  async fn fetchOneForAll(pid: string, q: string, k: string, mySeq: int, keepPainted: bool) {
+    var finished = false
+    let prev = perSource[pid] ?? SourceSearchCache()
+    perSource[pid] = SourceSearchCache(status: "loading", section: prev.section, offset: prev.offset, requestedOffset: 0, more: prev.more)
+    defer {
+      if !finished && mySeq == runSeq && (perSource[pid]?.status ?? "") == "loading" {
+        var cur = perSource[pid] ?? SourceSearchCache()
+        cur.status = "idle"
+        perSource[pid] = cur
+      }
+    }
+    let r = await callWithTimeout(pid, q, k, 0)
+    if mySeq != runSeq { return }
+    finished = true
+    if !r.ok {
+      perSource[pid] = SourceSearchCache(status: "error", code: r.code, message: r.message)
+      return
+    }
+    let res = (try? json.decode<models.SearchResult>(r.data)) ?? models.SearchResult()
+    let stamped = stampSearchResult(pid, res)
+    let cnt = sectionItemCount(stamped)
+    perSource[pid] = SourceSearchCache(status: "ok", section: stamped, offset: cnt, requestedOffset: 0, more: res.more && cnt > 0)
+    if !keepPainted {
+      if firstPaintDone { foldLateSource(pid, q, k) }
+      else if gateElapsed { rebuildAllMerged(q, k) }
+    }
+  }
+
+  async fn runAllFanOut(q: string, k: string, forceReset: bool, keepPainted: bool) {
+    runSeq += 1
+    let mySeq = runSeq
+    if forceReset {
+      perSource = [:]
+      if !keepPainted { mergedSection = models.Section(); mergedPids = [] }
+      firstPaintDone = keepPainted
+    }
+    let toFetch = searchable.filter(p => forceReset || (perSource[p.id]?.status ?? "idle") == "idle")
+    if toFetch.isEmpty() {
+      allSettled = true
+      if !firstPaintDone || forceReset || hasUnmergedSuccess() { rebuildAllMerged(q, k) }
+      return
+    }
+    allSettled = false
+    gateElapsed = false
+    if !keepPainted { firstPaintDone = false }
+    await all(toFetch, p => await fetchOneForAll(p.id, q, k, mySeq, keepPainted))
+    if mySeq != runSeq { return }
+    allSettled = true
+    if (forceReset && keepPainted) || !firstPaintDone {
+      rebuildAllMerged(q, k)
+    } else {
+      for p in searchable {
+        if (perSource[p.id]?.status ?? "") == "ok" && !mergedPids.contains(p.id) {
+          foldLateSource(p.id, q, k)
+        }
       }
     }
   }
-  async fn fetch(pid: string, q: string, k: string, n: int, t: int, gen: int) throws {
-    requestedOffset = n; loading = true; code = ""
-    let params: [string: json.Value] = ["query": q, "kind": k, "offset": n]
-    let r = await request(pid, json.encode(params))
-    if pid != active?.id || submitted != q || k != kind || t != tick || gen != app.contentGeneration { return }
-    loading = false
-    if !r.ok { code = r.code; message = r.message; return }
-    let res: models.SearchResult = try json.decode(r.data)
-    let base = if n == 0 { models.Section() } else { section }
-    resultPid = pid
-    section = models.Section(tracks: base.tracks + res.tracks, albums: base.albums + res.albums, artists: base.artists + res.artists, playlists: base.playlists + res.playlists, shows: base.shows + res.shows)
-    offset = section.tracks.count() + section.albums.count() + section.artists.count() + section.playlists.count() + section.shows.count()
-    more = res.more && offset > n
+
+  async fn loadMoreAll(q: string, k: string) {
+    if loadingMore { return }
+    let moreTargets = searchable.filter(p => (perSource[p.id]?.more ?? false))
+    if moreTargets.isEmpty() { return }
+    loadingMore = true
+    defer { loadingMore = false }
+    let mySeq = runSeq
+    let activeId = active?.id ?? ""
+    let batches = await all(moreTargets, p => {
+      let prev = perSource[p.id] ?? SourceSearchCache()
+      let reqOff = prev.offset
+      let r = await callWithTimeout(p.id, q, k, reqOff)
+      if mySeq != runSeq || !r.ok { return models.SourceSearchBatch() }
+      let res = (try? json.decode<models.SearchResult>(r.data)) ?? models.SearchResult()
+      let stamped = stampSearchResult(p.id, res)
+      let combined = appendRawSection(prev.section, stamped)
+      let nextOff = sectionItemCount(combined)
+      perSource[p.id] = SourceSearchCache(status: "ok", section: combined, offset: nextOff, requestedOffset: reqOff, more: res.more && nextOff > reqOff)
+      return buildSourceBatch(p.id, pluginOrderOf(p.id), p.id == activeId, reqOff, stamped)
+    })
+    if mySeq != runSeq { return }
+    let valid = batches.filter(b => !b.pluginId.isEmpty())
+    if !valid.isEmpty() {
+      mergedSection = models.appendSearchSection(q, k, mergedSection, valid)
+      retainedSection = mergedSection
+      retainedScope = "all"
+    }
   }
-  task("{active?.id ?? ""}|{kind}|{tick}|{app.contentGeneration}") {
-    if submitted.isEmpty() || resultPid != (active?.id ?? "") { section = models.Section(); resultPid = "" }
-    offset = 0; more = false; loading = false; code = ""
-    if let s = active, !submitted.isEmpty() { try await fetch(s.id, submitted, kind, 0, tick, app.contentGeneration) }
+
+  // Suggestions stay single-source.
+  task("{suggestPlugin?.id ?? ""}|{query}") {
+    if !suggestions.isEmpty() { animate(theme.motion(theme.effectsFast, env.reduceMotion)) { suggestions = [] } }
+    if let s = suggestPlugin, s.can("suggest") && !query.trim().isEmpty() {
+      await sleep(300ms)
+      let r = await app.callPlugin(s.id, "suggest", json.encode(["query": query.trim()]))
+      if r.ok {
+        do {
+          let next = try json.decode<[string]?>(r.data) ?? []
+          animate(theme.motion(theme.effectsFast, env.reduceMotion)) { suggestions = next }
+        } catch _ {}
+      }
+    }
   }
-  if let s = active {
+
+  // 800ms first-paint gate for multi-source fan-out; cancels immediately once allSettled flips true.
+  task("{runSeq}|{allSettled}|{firstPaintDone}|{isAllScope}") {
+    if isAllScope && !submitted.isEmpty() && !allSettled && !firstPaintDone {
+      let seq = runSeq
+      await sleep(800ms)
+      if seq == runSeq && !allSettled && !firstPaintDone {
+        gateElapsed = true
+        if anySucceeded() { rebuildAllMerged(submitted, kind) }
+      }
+    }
+  }
+
+  // Main search coordinator: switching SourceCapsule in "all" scope does NOT re-trigger.
+  let scopeRunKey = if isAllScope { "all:{searchableKey}" } else { "single:{effectiveScope}" }
+  task("{submitted}|{kind}|{tick}|{app.contentGeneration}|{scopeRunKey}") {
+    let ctx = "{submitted}|{kind}|{tick}|{app.contentGeneration}"
+    if submitted.isEmpty() {
+      runSeq += 1
+      cacheCtxKey = ""
+      perSource = [:]
+      mergedSection = models.Section(); mergedPids = []
+      retainedSection = models.Section(); retainedScope = ""
+      firstPaintDone = false; gateElapsed = false; allSettled = true; loadingMore = false
+      return
+    }
+    let ctxChanged = ctx != cacheCtxKey
+    if ctxChanged {
+      cacheCtxKey = ctx
+      perSource = [:]
+      mergedSection = models.Section(); mergedPids = []
+      firstPaintDone = false; gateElapsed = false; loadingMore = false
+    }
+    if retainedScope != effectiveScope {
+      retainedSection = models.Section()
+      retainedScope = effectiveScope
+    }
+    if isAllScope {
+      await runAllFanOut(submitted, kind, ctxChanged, false)
+    } else if !effectiveScope.isEmpty() {
+      let st = perSource[effectiveScope]?.status ?? "idle"
+      if ctxChanged || st == "idle" {
+        runSeq += 1
+        let mySeq = runSeq
+        allSettled = false
+        await fetchSingleSource(effectiveScope, submitted, kind, 0, mySeq)
+        if mySeq == runSeq { allSettled = true }
+      }
+    }
+  }
+
+  let chipStatuses: [string: string] = searchable.reduce([:], (acc, p) => {
+    var m = acc; m[p.id] = perSource[p.id]?.status ?? "idle"; return m
+  })
+  let singleCache = perSource[effectiveScope] ?? SourceSearchCache()
+  let singleLoading = !isAllScope && singleCache.status == "loading"
+  let allInitialBusy = isAllScope && !pulled && (!firstPaintDone || (!allSettled && sectionItemCount(mergedSection) == 0))
+  let allDoneEmpty = isAllScope && firstPaintDone && allSettled && sectionItemCount(mergedSection) == 0
+  let allFailed = isAllScope && allSettled && !anySucceeded() && searchable.any(p => (perSource[p.id]?.status ?? "") == "error")
+  let firstErrorPid = if let a = active, (perSource[a.id]?.status ?? "") == "error" { a.id }
+    else { searchable.find(p => (perSource[p.id]?.status ?? "") == "error")?.id ?? "" }
+  let firstErrorCache = perSource[firstErrorPid] ?? SourceSearchCache()
+  let hasMoreAll = isAllScope && firstPaintDone && searchable.any(p => (perSource[p.id]?.more ?? false))
+
+  let displaySection = if isAllScope {
+    if firstPaintDone { mergedSection } else if retainedScope == "all" { retainedSection } else { models.Section() }
+  } else if singleCache.status == "ok" {
+    singleCache.section
+  } else if singleLoading && retainedScope == effectiveScope {
+    retainedSection
+  } else {
+    models.Section()
+  }
+  let displaySections = if sectionItemCount(displaySection) > 0 { [displaySection] } else { [] }
+  let contentDimmed = if isAllScope { allInitialBusy } else { singleLoading && !pulled }
+
+  if let owner = listOwner {
     Column {
       grow: 1
       FallbackSourceRow(1)
       Column {
-        padding: [8, side]; gap: 12
+        padding: [6, side, 4, side]; gap: 12
         Row {
           radius: 999; minHeight: 52; padding: [0, 16]; gap: 8; align: .center
           background: theme.hexColor(app.themeTokens.surfaceContainerHigh, .secondaryBackground)
@@ -170,9 +327,7 @@ pub component SearchBody(request: async fn(string, string) -> mygo_core.CallResu
             View {
               transition: if env.reduceMotion { Transition(fade: true) } else { Transition(fade: true, scale: 0.75) }
               components.IconControl("xmark", tr.searchClear()) {
-                on activate {
-                  animate(theme.motion(theme.effectsFast, env.reduceMotion)) { query = ""; suggestions = []; submit("") }
-                }
+                on activate { animate(theme.motion(theme.effectsFast, env.reduceMotion)) { query = ""; suggestions = []; submit("") } }
               }
             }
           }
@@ -188,18 +343,12 @@ pub component SearchBody(request: async fn(string, string) -> mygo_core.CallResu
             Scroll { horizontal: true; Row {
               gap: 8
               for (i, v) in suggestions.enumerated() key "{i}-{v}" {
-                components.Pill(v) {
-                  on activate {
-                    query = v
-                    submit(v)
-                  }
-                }
+                components.Pill(v) { on activate { query = v; submit(v) } }
               }
             } }
           }
         }
       }
-      // A new source must also discard the List host’s recycled cells.
       if submitted.isEmpty() {
         Column { grow: 1; align: .center; padding: [0, side]
           View { grow: 1 }
@@ -211,27 +360,71 @@ pub component SearchBody(request: async fn(string, string) -> mygo_core.CallResu
           Text(tr.emptySearchHint()) { shrink: 0; font: .callout; textAlign: .center; color: .secondaryLabel }
           View { grow: 1; basis: liftBottom }
         }
-      } else { for source in [s] key source.id {
-        SectionList(source, if resultPid == s.id { [section] } else { [] }) {
-          refreshing: pulled; on refreshRequested {
-            if !pulled && !loading && !submitted.isEmpty() {
-              pulled = true; defer { pulled = false }
-              try await fetch(s.id, submitted, kind, 0, tick, app.contentGeneration)
-            }
-          }
-          contentOpacity: if loading && !pulled { 0.55 } else { 1.0 }
-          header: Column {
-            if resultPid == s.id && kind == "tracks" && !section.tracks.isEmpty() && section.tracks.all(t => t.unavailable) {
-              Row { margin: [8, side]; padding: 16; gap: 8; align: .center; radius: 12; background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
-                Text(tr.searchAllUnavailableHint()) { grow: 1; minWidth: 0; font: .footnote }
-                if s.can("signIn") && app.accountFor(s.id).isNone() { Button(tr.librarySignIn()) { shrink: 0; minHeight: 48; icon: "person.circle"; on press { report(await app.startSignIn(s.id)) } } }
+      } else { for listKey in [effectiveScope] key listKey {
+        SectionList(owner, displaySections) {
+          mixedSources: isAllScope
+          showTrackActions: false
+          refreshing: pulled
+          on refreshRequested {
+            if !pulled && !submitted.isEmpty() {
+              if isAllScope {
+                if allSettled {
+                  pulled = true; defer { pulled = false }
+                  await runAllFanOut(submitted, kind, true, true)
+                }
+              } else if !singleLoading {
+                pulled = true; defer { pulled = false }
+                runSeq += 1
+                await fetchSingleSource(effectiveScope, submitted, kind, 0, runSeq)
               }
             }
-            if loading && !pulled { components.Busy(32) }
-            if !code.isEmpty() { Problem(s.id, code, message) { on retry { try await fetch(s.id, submitted, kind, requestedOffset, tick, app.contentGeneration) } } } else if !loading && offset == 0 { Text(tr.emptySearchNoResults()) { margin: [8, side] } }
+          }
+          contentOpacity: if contentDimmed { 0.55 } else { 1.0 }
+          header: Column {
+            if multiCapable {
+              SearchScopeBar(searchable, effectiveScope, chipStatuses, side) { on selectScope(next) { scope = next } }
+            }
+            if kind == "tracks" && !displaySection.tracks.isEmpty() && displaySection.tracks.all(t => t.unavailable) && (!isAllScope || allSettled) {
+              Row { margin: [8, side]; padding: 16; gap: 8; align: .center; radius: 12; background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
+                Text(tr.searchAllUnavailableHint()) { grow: 1; minWidth: 0; font: .footnote }
+                if !isAllScope && owner.can("signIn") && app.accountFor(owner.id).isNone() {
+                  Button(tr.librarySignIn()) { shrink: 0; minHeight: 48; icon: "person.circle"; on press { report(await app.startSignIn(owner.id)) } }
+                }
+              }
+            }
+            if isAllScope {
+              if allInitialBusy { components.Busy(32) }
+              if allFailed && !firstErrorPid.isEmpty() {
+                Problem(firstErrorPid, firstErrorCache.code, firstErrorCache.message) { on retry { tick += 1 } }
+              } else if allDoneEmpty {
+                Text(tr.emptySearchNoResults()) { margin: [8, side] }
+              }
+            } else {
+              if singleLoading && !pulled { components.Busy(32) }
+              if singleCache.status == "error" {
+                Problem(effectiveScope, singleCache.code, singleCache.message) {
+                  on retry {
+                    runSeq += 1
+                    await fetchSingleSource(effectiveScope, submitted, kind, singleCache.requestedOffset, runSeq)
+                  }
+                }
+              } else if !singleLoading && singleCache.status == "ok" && singleCache.offset == 0 {
+                Text(tr.emptySearchNoResults()) { margin: [8, side] }
+              }
+            }
           }
           footer: Column { padding: [0, side]
-            if more { Button(tr.sourceLoadMore()) { icon: "chevron.down"; disabled: loading; on press { try await fetch(s.id, submitted, kind, offset, tick, app.contentGeneration) } } }
+            if isAllScope && hasMoreAll {
+              Button(tr.sourceLoadMore()) { icon: "chevron.down"; disabled: loadingMore; on press { await loadMoreAll(submitted, kind) } }
+            } else if !isAllScope && singleCache.more {
+              Button(tr.sourceLoadMore()) {
+                icon: "chevron.down"; disabled: singleLoading
+                on press {
+                  runSeq += 1
+                  await fetchSingleSource(effectiveScope, submitted, kind, singleCache.offset, runSeq)
+                }
+              }
+            }
           }
         }
       } }

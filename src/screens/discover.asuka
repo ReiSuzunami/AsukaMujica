@@ -34,10 +34,12 @@ component Problem(pid: string, code: string, message: string) {
   }
 }
 component MediaCard(pid: string, name: string, cover: string, subtitle: string = "") {
+  prop showSourceIcon = false
   let env = environment()
   let side = theme.contentSideInset(env.width, env.safeLeft, env.safeRight)
   use app: stores.AppStore
   let cardRef = Ref()
+  let sourceName = app.pluginById(pid)?.displayName() ?? pid
   event open
   Row {
     ref: cardRef
@@ -46,12 +48,20 @@ component MediaCard(pid: string, name: string, cover: string, subtitle: string =
     on press { emit open }
     components.Artwork(pid, cover) { seedKey: name; monogram: name.slice(0, 1); size: 52; cornerRadius: 12 }
     Column {
-      grow: 1; minWidth: 0
+      grow: 1; minWidth: 0; gap: 3
       Text(name) {
         font: Font(style: .headline, weight: .medium)
         lines: 1
       }
-      if !subtitle.isEmpty() {
+      if showSourceIcon {
+        Row { gap: 6; align: .center
+          components.SourceBadge(pid, sourceName, 20.0)
+          Text(if !subtitle.isEmpty() { subtitle } else { sourceName }) {
+            shrink: 1; minWidth: 0; font: .callout; color: theme.hexColor(app.themeTokens.onSurfaceVariant, .secondaryLabel)
+            lines: 2
+          }
+        }
+      } else if !subtitle.isEmpty() {
         Text(subtitle) {
           font: .callout; color: theme.hexColor(app.themeTokens.onSurfaceVariant, .secondaryLabel)
           lines: 2
@@ -185,7 +195,10 @@ component SectionList(snap: models.PluginSnapshot, sections: [models.Section]) {
   prop refreshing = false
   event refreshRequested
   prop editableId = ""
+  prop mixedSources = false
+  prop showTrackActions = true
   state pickerTrack(snap.id): models.Track? = none
+  state pickerPid(snap.id) = ""
   prop contentOpacity = 1.0
   prop carouselMode = false
   prop queueAll = false
@@ -194,13 +207,27 @@ component SectionList(snap: models.PluginSnapshot, sections: [models.Section]) {
   use player: stores.PlayerStore
   let removedMessage = tr.libraryRemovedFromPlaylist()
   let pid = snap.id
+  fn rowPid(source: string) -> string = if mixedSources && !source.isEmpty() { source } else { pid }
+  fn rowIsRemote(targetPid: string) -> bool = app.pluginById(targetPid)?.isRemote() ?? snap.isRemote()
+  fn remotePluginIds() -> [string] = app.plugins.filter(p => p.isRemote()).map(p => p.id)
   async fn playSection(tracks: [models.Track], shuffle: bool) {
     if tracks.isEmpty() { return }
+    if mixedSources {
+      let firstPlayable = tracks.index(t => !t.unavailable) ?? -1
+      if firstPlayable < 0 { return }
+      let remotes = remotePluginIds()
+      let folded = models.foldMergedTrackQueue(tracks, firstPlayable, remotes)
+      if folded.tracks.isEmpty() { return }
+      let start = if shuffle { clock.now().unixMilli() % folded.tracks.count() } else { folded.startIndex }
+      if shuffle { player.setPlayMode("shuffle") } else if player.playback.shuffle { player.setShuffle(false) }
+      report(await player.playMixedTracks(folded.tracks, start, remotes, app.preferredQuality))
+      return
+    }
     let start = if shuffle { clock.now().unixMilli() % tracks.count() } else { 0 }
     if shuffle { player.setPlayMode("shuffle") } else if player.playback.shuffle { player.setShuffle(false) }
     report(await player.playTracks(pid, tracks, start, snap.isRemote(), app.preferredQuality))
   }
-  let rows = models.sectionRows(pid, sections, queueAll, carouselMode)
+  let rows = models.sectionRows(pid, sections, queueAll, carouselMode, showTrackActions)
   List {
     refreshing: refreshing; on refresh { emit refreshRequested }
     appearance: .bare; grow: 1; opacity: contentOpacity
@@ -223,15 +250,24 @@ component SectionList(snap: models.PluginSnapshot, sections: [models.Section]) {
             } else { Button(tr.sourcePlayAll()) { variant: .tinted; icon: "play.fill"; minHeight: 48; on press { await playSection(sections[j].tracks, false) } } }
           }
         }
-        .track(j, i, t) => components.TrackRow(pid, t) {
+        .track(j, i, t) => components.TrackRow(rowPid(t.source), t) {
           sideInset: side; hideCover: albumMode; hideAlbumSubtitle: albumName; hideArtistSubtitle: albumArtist
-          indexLabel: if numbered { "{i + 1}" } else { "" }; remoteMode: snap.isRemote(); active: player.playback.pluginId == pid && player.playback.trackId == t.id
+          showSourceIcon: mixedSources
+          indexLabel: if numbered { "{i + 1}" } else { "" }; remoteMode: rowIsRemote(rowPid(t.source)); active: player.playback.pluginId == rowPid(t.source) && player.playback.trackId == t.id
           showRemoveFromPlaylist: !editableId.isEmpty()
           palette: menuPalette
-          on play { report(await player.playTracks(pid, sections[j].tracks, i, snap.isRemote(), app.preferredQuality)) }
-          on addToPlaylist(track) { pickerTrack = track }
-          on openAlbum(a) { push(Detail(.album(pluginId: pid, id: a.id, title: a.name))) }
-          on openArtist(a) { push(Detail(.artist(pluginId: pid, id: a.id, title: a.name))) }
+          on play {
+            if mixedSources {
+              let remotes = remotePluginIds()
+              let folded = models.foldMergedTrackQueue(sections[j].tracks, i, remotes)
+              if !folded.tracks.isEmpty() { report(await player.playMixedTracks(folded.tracks, folded.startIndex, remotes, app.preferredQuality)) }
+            } else {
+              report(await player.playTracks(pid, sections[j].tracks, i, snap.isRemote(), app.preferredQuality))
+            }
+          }
+          on addToPlaylist(track) { pickerPid = rowPid(t.source); pickerTrack = track }
+          on openAlbum(a) { push(Detail(.album(pluginId: rowPid(t.source), id: a.id, title: a.name))) }
+          on openArtist(a) { push(Detail(.artist(pluginId: rowPid(t.source), id: a.id, title: a.name))) }
           on removeFromPlaylist(track) {
             let params: [string: json.Value] = ["id": editableId, "trackIds": [track.id]]
             let r = await app.callPlugin(pid, "removeFromPlaylist", json.encode(params))
@@ -240,7 +276,10 @@ component SectionList(snap: models.PluginSnapshot, sections: [models.Section]) {
           }
         }
         .albumsHeading => Row { padding: [24, side, 8, side]; gap: 2; Text(tr.detailAlbums()) { style: theme.pageSection } }
-        .media(name, cover, subtitle, target) => MediaCard(pid, name, cover, subtitle) { on open { push(Detail(target)) } }
+        .media(name, cover, subtitle, target) => MediaCard(if mixedSources { models.detailTargetPluginId(target) } else { pid }, name, cover, subtitle) {
+          showSourceIcon: mixedSources
+          on open { push(Detail(target)) }
+        }
         .featureTiles(items) => FeatureTileStrip(items)
         .carousel(items) => CarouselStrip(pid, items)
         .station(a) => MediaCard(pid, a.name, a.imageUrl, a.description) {
@@ -260,7 +299,7 @@ component SectionList(snap: models.PluginSnapshot, sections: [models.Section]) {
   }
   Sheet {
     open: pickerTrack.isSome(); detents: [.fit]; grabber: true; on dismiss { pickerTrack = none }
-    if let track = pickerTrack { components.AddToPlaylistSheet(pid, track) { on close { pickerTrack = none } } }
+    if let track = pickerTrack { components.AddToPlaylistSheet(if !pickerPid.isEmpty() { pickerPid } else { pid }, track) { on close { pickerTrack = none } } }
   }
 }
 component FallbackSourceRow(tabIndex: int) {
