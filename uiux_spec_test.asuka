@@ -85,6 +85,7 @@ test "UX-COPY-02 & UX-UPDATE-01: centered About dialog omits clutter, deduplicat
   // Opening Changelog renders all built-in offline versions and skips duplicating built-in v0.1.3.
   root.tap("Changelog")
   await root.idle()
+  root.expect("v0.2.0")
   root.expect("v0.1.3")
   root.expect("v0.1.2")
   root.expect("v0.1.1")
@@ -99,18 +100,18 @@ test "UX-COPY-02 & UX-UPDATE-01: centered About dialog omits clutter, deduplicat
 
   // Future remote version (not yet built-in) DOES appear above built-in versions.
   app.updateInfo = mygo_core.AppUpdateInfo(
-    currentVersion: "v0.1.3",
-    latestVersion: "v0.2.0",
+    currentVersion: "v0.2.0",
+    latestVersion: "v0.3.0",
     hasUpdate: true,
-    releaseUrl: "https://github.com/ReiSuzunami/AsukaMujica/releases/tag/v0.2.0",
-    downloadUrl: "https://github.com/ReiSuzunami/AsukaMujica/releases/download/v0.2.0/AsukaMujica-v0.2.0-arm64-v8a.apk",
+    releaseUrl: "https://github.com/ReiSuzunami/AsukaMujica/releases/tag/v0.3.0",
+    downloadUrl: "https://github.com/ReiSuzunami/AsukaMujica/releases/download/v0.3.0/AsukaMujica-v0.3.0-arm64-v8a.apk",
     releaseNotes: "### Highlights\r\n- Better floating cards",
-    publishedAt: "2026-12-07T00:00:00Z",
+    publishedAt: "2026-12-09T00:00:00Z",
   )
   root.tap("Changelog")
   await root.idle()
-  root.expect("v0.2.0")
-  root.expect("2026-12-07")
+  root.expect("v0.3.0")
+  root.expect("2026-12-09")
   root.expect("Better floating cards")
 
   // Closing from Changelog and re-opening resets cleanly to About main card.

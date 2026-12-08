@@ -33,6 +33,7 @@
   <a href="https://github.com/ReiSuzunami/AsukaMujica/releases">下载安装</a> ·
   <a href="CONTRIBUTING.md">参与开发</a> ·
   <a href="docs/ARCHITECTURE.md">架构设计</a> ·
+  <a href="docs/SHARE_GUIDE.md">分享指南</a> ·
   <a href="docs/SHARE_SERVICE_API.md">分享服务规范</a>
 </p>
 
@@ -44,6 +45,7 @@
 
 - **插件化音源**：兼容 MyGo Music 插件生态，可从社区目录一键安装或导入本地 `.zip` 插件，自由切换多个音乐源。
 - **原生质感与动效**：支持 Android 莫奈动态取色、随专辑封面流动的氛围背景、紧凑 / 舒展双风格同步歌词、MiniPlayer 跟手横滑切歌与多款可选桌面图标（默认黑胶图标随系统深浅色自动切换）。
+- **跨音源分享与一起听（实验性）**：一键生成不绑定平台的无状态分享链接，打开或粘贴即可跨源匹配播放（详见 [跨音源音乐分享使用指南](docs/SHARE_GUIDE.md)）；另提供无需账号的点对点「一起听」实验性功能。
 - **后台播放与离线下载**：支持锁屏与通知栏媒体控制、歌单与队列管理、自定义目录离线下载与离线音乐库。
 - **本地优先与隔离**：纯本地运行，无追踪统计；不同音源插件的登录会话与缓存彼此隔离，切换账号或卸载插件不残留历史数据。
 
@@ -65,6 +67,7 @@
 
 - [CONTRIBUTING.md](CONTRIBUTING.md) — 构建、测试与发布指南
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — 架构与安全设计说明
+- [docs/SHARE_GUIDE.md](docs/SHARE_GUIDE.md) — 跨音源音乐分享使用指南（打开、粘贴匹配、开启直达与自定义节点）
 - [docs/SHARE_SERVICE_API.md](docs/SHARE_SERVICE_API.md) — 无状态分享服务接口规范与多环境自建指南（附 [`share-worker/`](share-worker/README.md) 参考实现）
 
 ---

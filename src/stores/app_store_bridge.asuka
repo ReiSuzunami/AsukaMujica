@@ -170,8 +170,8 @@ fn bridgeAppVersion() -> string {
   do {
     let host = try mygo_core.MyGoHost()
     let v = try host.appVersion()
-    return if !v.isEmpty() { v } else { "0.1.3" }
-  } catch _ { return "0.1.3" }
+    return if !v.isEmpty() { v } else { "0.2.0" }
+  } catch _ { return "0.2.0" }
 }
 
 async fn bridgeCheckAppUpdate(force: bool) -> mygo_core.CallResult {
@@ -270,7 +270,7 @@ pub fn normalizeCrossfadeMs(ms: int) -> int = max(0, min(ms, 10000))
 /// Formats a version string with a single leading "v".
 pub fn formatVersionTag(raw: string) -> string {
   let trimmed = raw.trim()
-  if trimmed.isEmpty() { return "v0.1.3" }
+  if trimmed.isEmpty() { return "v0.2.0" }
   return if trimmed.hasPrefix("v", ignoreCase: true) { trimmed } else { "v{trimmed}" }
 }
 

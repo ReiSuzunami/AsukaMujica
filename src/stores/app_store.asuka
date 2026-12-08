@@ -101,7 +101,7 @@ pub store AppStore {
   pub state seekbarStyle = normalizeSeekbarStyle(savedSeekbarStyle.value)
   pub state autoCheckUpdates = savedAutoUpdate.value
   pub state skippedUpdateVersion = savedSkippedUpdate.value
-  pub state appVersion = "0.1.3"
+  pub state appVersion = "0.2.0"
   pub state updateChecking = false
   pub state updateInfo: mygo_core.AppUpdateInfo? = none
   pub state updateDownload: mygo_core.AppUpdateDownloadState = idleAppUpdateDownloadState()

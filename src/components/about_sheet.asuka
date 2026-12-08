@@ -113,7 +113,7 @@ pub component AboutAppDialog {
   }
   let currentTag = stores.formatVersionTag(app.appVersion)
   let remoteTag = if let info = app.updateInfo { stores.formatVersionTag(info.latestVersion) } else { "" }
-  let showRemoteCard = remoteTag != "" && remoteTag != "v0.1.3" && remoteTag != "v0.1.2" && remoteTag != "v0.1.1" && remoteTag != "v0.1.0"
+  let showRemoteCard = remoteTag != "" && remoteTag != "v0.2.0" && remoteTag != "v0.1.3" && remoteTag != "v0.1.2" && remoteTag != "v0.1.1" && remoteTag != "v0.1.0"
   let remoteDateRaw = if let info = app.updateInfo { stores.formatChangelogDate(info.publishedAt) } else { "" }
   let remoteDate = if !remoteDateRaw.isEmpty() { remoteDateRaw } else { tr.updateSheetTitle() }
   Overlay {
@@ -169,6 +169,7 @@ pub component AboutAppDialog {
               if let info = app.updateInfo, info.hasUpdate && !info.releaseNotes.isEmpty() && showRemoteCard {
                 ChangelogVersionCard(remoteTag, remoteDate, false, info.releaseNotes)
               }
+              ChangelogVersionCard("v0.2.0", "2026-12-08", currentTag == "v0.2.0", tr.changelogV020())
               ChangelogVersionCard("v0.1.3", "2026-12-06", currentTag == "v0.1.3", tr.changelogV013())
               ChangelogVersionCard("v0.1.2", "2026-12-06", currentTag == "v0.1.2", tr.changelogV012())
               ChangelogVersionCard("v0.1.1", "2026-12-06", currentTag == "v0.1.1", tr.changelogV011())

@@ -342,6 +342,7 @@
   "aboutViewReleases": "Changelog",
   "aboutUpToDateShort": "Up to date",
   "changelogCurrentBadge": "Current",
+  "changelogV020": "Added cross-source share links with automatic multi-source matching and custom share service support\nAdded aggregated multi-source search with source badges and refined search & track-row geometry\nAdded experimental Listen Together for accountless sync playback, shared covers, and synced lyrics\nReduced memory usage and background wakeups with smoother stream recovery and keep-alive",
   "changelogV013": "Redesigned update dialog with refined transitions\nAdded in-app APK download, verification, and direct install\nStreamlined changelogs into concise highlights\nAdded compressed per-ABI APKs for much smaller downloads",
   "changelogV012": "Added About dialog and built-in changelog on the home logo\nAdded GitHub link in Settings\nRefreshed toast banners into rounded floating cards\nRemoved lyrics interlude cards for a cleaner view",
   "changelogV011": "Added play/pause fade, crossfade, and volume leveling\nAdded Smoke Comet progress bar style\nAdded audio output switcher and notification favorite button\nAdded in-app update checks and quick top-bar source switching\nFaster plugin catalog loading and refined dark app icon",
