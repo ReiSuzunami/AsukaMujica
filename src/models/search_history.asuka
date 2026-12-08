@@ -1,0 +1,96 @@
+import std/json
+
+/// Maximum number of persisted recent search queries kept in history.
+pub let searchHistoryMaxItems = 25
+
+let searchHistoryMaxQueryChars = 160
+
+/// Normalizes a raw search query for history display and persistence:
+/// replaces control/line-break/fullwidth spaces with ASCII space, collapses runs, and trims.
+pub fn normalizeSearchHistoryQuery(raw: string) -> string {
+  var out = ""
+  var prevSpace = true
+  for c in raw {
+    let cp = c.code()
+    if cp < 0x20 || cp == 0x7F || cp == 0x3000 || c.isWhitespace() {
+      if !prevSpace {
+        out += " "
+        prevSpace = true
+      }
+    } else {
+      out += c
+      prevSpace = false
+    }
+  }
+  let trimmed = out.trim()
+  if trimmed.count() <= searchHistoryMaxQueryChars { return trimmed }
+  return trimmed.slice(0, searchHistoryMaxQueryChars).trim()
+}
+
+fn isRawUrlQuery(trimmed: string) -> bool {
+  let low = trimmed.lower()
+  return low.hasPrefix("http://") || low.hasPrefix("https://") || low.hasPrefix("mygo-music://")
+}
+
+/// Returns whether a submitted search input should be saved to search history.
+/// Rejects blank queries, raw share links/messages, and direct URLs.
+pub fn shouldRecordSearchHistory(raw: string, customShareBase: string = "") -> bool {
+  let trimmed = raw.trim()
+  if trimmed.isEmpty() { return false }
+  if parseShareLink(trimmed, customShareBase, true).isSome() { return false }
+  let cleaned = normalizeSearchHistoryQuery(trimmed)
+  if cleaned.isEmpty() { return false }
+  if isRawUrlQuery(cleaned) { return false }
+  return true
+}
+
+/// Deduplicates (case-insensitive, preserving first occurrence) and caps a history list.
+pub fn sanitizeSearchHistory(rawItems: [string], customShareBase: string = "") -> [string] {
+  var out: [string] = []
+  var seen: [string] = []
+  for item in rawItems {
+    if !shouldRecordSearchHistory(item, customShareBase) { continue }
+    let cleaned = normalizeSearchHistoryQuery(item)
+    let key = cleaned.lower()
+    if seen.contains(key) { continue }
+    seen.push(key)
+    out.push(cleaned)
+    if out.count() >= searchHistoryMaxItems { break }
+  }
+  return out
+}
+
+/// Inserts a new search query at the front, deduplicating case-insensitively and capping length.
+pub fn recordSearchHistory(items: [string], raw: string, customShareBase: string = "") -> [string] {
+  if !shouldRecordSearchHistory(raw, customShareBase) { return items }
+  let cleaned = normalizeSearchHistoryQuery(raw)
+  let key = cleaned.lower()
+  var next: [string] = [cleaned]
+  for item in items {
+    let norm = normalizeSearchHistoryQuery(item)
+    if norm.isEmpty() || norm.lower() == key { continue }
+    next.push(norm)
+    if next.count() >= searchHistoryMaxItems { break }
+  }
+  return next
+}
+
+/// Removes a single entry from search history (matching normalized case-insensitive key).
+pub fn removeSearchHistoryItem(items: [string], target: string) -> [string] {
+  let key = normalizeSearchHistoryQuery(target).lower()
+  if key.isEmpty() { return items }
+  return items.filter(item => normalizeSearchHistoryQuery(item).lower() != key)
+}
+
+/// Returns an empty search history list.
+pub fn clearSearchHistory() -> [string] = []
+
+/// Decodes a persisted JSON array of search history queries with full sanitization.
+pub fn decodeSearchHistory(rawJson: string) -> [string] {
+  if rawJson.trim().isEmpty() { return [] }
+  let decoded = (try? json.decode<[string]>(rawJson)) ?? []
+  return sanitizeSearchHistory(decoded)
+}
+
+/// Encodes search history queries as a JSON array string for platform/storage.
+pub fn encodeSearchHistory(items: [string]) -> string = json.encode(sanitizeSearchHistory(items))

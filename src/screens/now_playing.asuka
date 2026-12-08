@@ -69,6 +69,9 @@ pub component NowPlayingOverlay {
   let secondary = theme.hexColor(pal.onSurfaceVariant, .secondaryLabel)
   let topBtnBg = fg.opacity(if env.dark { 0.11 } else { 0.07 })
   let snap = app.pluginById(p.pluginId)
+  let directCopiedMsg = tr.trackDirectLinkCopied()
+  let shareBtnRef = Ref()
+  state shareMenuOpen = false
   let sub = player.nowPlayingSubpage
   let lyricsMode = sub == "lyrics"
   let onStage = sub == "cover" || sub == "lyrics"
@@ -165,9 +168,24 @@ pub component NowPlayingOverlay {
     }
   }
   fn openSettings() { close(false); app.requestPluginSettings(p.pluginId) }
-  fn shareTrack() {
-    let text = player.currentShareText(app.shareServiceUrl)
+  fn shareCrossSource() {
+    let text = player.currentShareText(app.shareServiceUrl, "cross")
     if !text.isEmpty() { device.share(text); app.queueShareGuideAfterShare() }
+  }
+  fn copyDirectLink() {
+    let u = player.currentTrackUrl()
+    if !u.isEmpty() { device.copy(u); snackbar(directCopiedMsg) }
+  }
+  fn shareTrack() {
+    if !player.currentTrackUrl().isEmpty() && !p.title.isEmpty() {
+      shareMenuOpen = true
+      return
+    }
+    let text = player.currentShareText(app.shareServiceUrl, app.shareMode)
+    if !text.isEmpty() {
+      device.share(text)
+      if app.shareMode != "direct" { app.queueShareGuideAfterShare() }
+    }
   }
   fn pan(g: Gesture) {
     if g.state == .began || g.state == .changed {
@@ -257,9 +275,12 @@ pub component NowPlayingOverlay {
             glyphSize: 20
             on activate { app.haptic("tick"); player.listenSheetOpen = true }
           }
-          components.IconControl("square.and.arrow.up", tr.trackShare()) {
-            innerBgSize: 40; bg: topBtnBg; fg: fg; glyphSize: 20; glyphOffsetX: -1.0; dim: !player.hasTrack()
-            on activate { if player.hasTrack() { shareTrack() } }
+          View {
+            ref: shareBtnRef
+            components.IconControl("square.and.arrow.up", tr.trackShare()) {
+              innerBgSize: 40; bg: topBtnBg; fg: fg; glyphSize: 20; glyphOffsetX: -1.0; dim: !player.hasTrack()
+              on activate { if player.hasTrack() { shareTrack() } }
+            }
           }
         }
       }
@@ -435,8 +456,22 @@ pub component NowPlayingOverlay {
             glyphSize: 20
             on activate { app.haptic("tick"); player.listenSheetOpen = true }
           }
-          components.IconControl("square.and.arrow.up", tr.trackShare()) { innerBgSize: 40; bg: topBtnBg; fg: fg; glyphSize: 20; glyphOffsetX: -1.0; dim: !player.hasTrack(); on activate { if player.hasTrack() { shareTrack() } } }
+          View {
+            ref: shareBtnRef
+            components.IconControl("square.and.arrow.up", tr.trackShare()) { innerBgSize: 40; bg: topBtnBg; fg: fg; glyphSize: 20; glyphOffsetX: -1.0; dim: !player.hasTrack(); on activate { if player.hasTrack() { shareTrack() } } }
+          }
         }
+      }
+    }
+    components.ActionMenuOverlay(shareMenuOpen, shareBtnRef, [
+      components.MenuItem(id: "cross", title: tr.trackShareCrossLink(), icon: "square.and.arrow.up", checked: app.shareMode == "cross"),
+      components.MenuItem(id: "copyDirect", title: tr.trackCopyDirectLink(), icon: "doc.on.doc", checked: app.shareMode == "direct"),
+    ]) {
+      palette: pal
+      on dismiss { shareMenuOpen = false }
+      on select(id) {
+        shareMenuOpen = false
+        if id == "copyDirect" { copyDirectLink() } else { shareCrossSource() }
       }
     }
     Sheet {

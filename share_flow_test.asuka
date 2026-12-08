@@ -207,3 +207,40 @@ test "delta review: search-only match never marks Best match in list and failed 
   expect(!opened)
   expect(!app.shareGuidePrompted)
 }
+
+test "dual share mode supports default format switch and one-tap Copy Direct Link" {
+  let app = stores.AppStore()
+  let player = stores.PlayerStore()
+  var p = stores.idlePlaybackState()
+  p.pluginId = "a"; p.trackId = "t1"; p.title = "春日影"; p.artist = "MyGO!!!!!"
+  player.playback = p
+  player.rememberTracks("a", [models.Track(id: "t1", source: "a", name: "春日影", url: "https://origin.example/t/1")])
+
+  expect(app.shareMode == "cross")
+  expect(player.currentShareText(app.shareServiceUrl, app.shareMode).contains("https://share.asuka-mujica.rei.ci/s?"))
+
+  // AppSettingsBody exposes Default Share Format segmented control.
+  let settingsUi = mount(screens.AppSettingsBody(), provide: [app, player])
+  settingsUi.expect("Default Share Format")
+  settingsUi.tap("Direct Source Link")
+  await settingsUi.idle()
+  expect(app.shareMode == "direct")
+  expect(player.currentShareText(app.shareServiceUrl, app.shareMode) == "https://origin.example/t/1")
+
+  // TrackRow exposes both Share and Copy Direct Link when track.url is present.
+  let trTrack = models.Track(id: "t1", source: "a", name: "春日影", url: "https://origin.example/t/1")
+  let rowUi = mount(components.TrackRow("a", trTrack), provide: [app, player])
+  rowUi.tap("More")
+  await rowUi.idle()
+  rowUi.expect("Share")
+  rowUi.expect("Copy Direct Link")
+  rowUi.tap("Copy Direct Link")
+  await rowUi.idle()
+
+  // NowPlaying Share opens 2-item picker (Cross-Source Share Link / Copy Direct Link) when direct URL exists.
+  let npUi = mount(screens.NowPlayingOverlay(), provide: [app, player])
+  npUi.tap("Share")
+  await npUi.idle()
+  npUi.expect("Cross-Source Share Link")
+  npUi.expect("Copy Direct Link")
+}

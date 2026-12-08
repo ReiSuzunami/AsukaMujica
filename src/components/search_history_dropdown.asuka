@@ -1,0 +1,235 @@
+import platform/storage
+import ../models
+import ../stores
+import ../theme
+
+let savedSearchHistory = storage.Value("searchHistory", "[]")
+
+/// Loads persisted recent search queries from platform/storage.
+pub fn loadSearchHistory() -> [string] = models.decodeSearchHistory(savedSearchHistory.value)
+
+/// Persists recent search queries into platform/storage and flushes immediately.
+pub fn persistSearchHistory(items: [string]) {
+  let encoded = models.encodeSearchHistory(items)
+  if savedSearchHistory.value != encoded {
+    savedSearchHistory.value = encoded
+    storage.flush()
+  }
+}
+
+component SearchHistoryRow(
+  query: string,
+  deleteLabel: string,
+  inkColor: Color,
+  variantColor: Color,
+  hoverBg: Color,
+) {
+  event pick
+  event remove
+  use app: stores.AppStore
+  let env = environment()
+  let rowRef = Ref()
+  Row {
+    minHeight: 44; padding: [0, 4, 0, 8]; gap: 4; radius: 12; align: .center
+    transition: if env.reduceMotion { Transition(fade: true) } else { Transition(fade: true, y: -4) }
+    Row {
+      ref: rowRef
+      grow: 1; minWidth: 0; minHeight: 44; padding: [0, 6]; gap: 10; radius: 10; clip: true
+      align: .center
+      background: if rowRef.pressed { hoverBg } else { #00000000 }
+      role: .button; label: query
+      on press { app.haptic("tick"); emit pick }
+      Symbol("clock") { width: 17; height: 17; shrink: 0; color: variantColor; a11yHidden: true }
+      Text(query) {
+        grow: 1; minWidth: 0; lines: 1
+        font: Font(size: 14.5, weight: .regular)
+        color: inkColor
+      }
+    }
+    IconControl("xmark", deleteLabel) {
+      size: 40; glyphSize: 15; fg: variantColor
+      on activate { app.haptic("tick"); emit remove }
+    }
+  }
+}
+
+/// Layered dismiss backdrop + Material 3 scrollable recent-search dropdown anchored
+/// beneath the search bar. Stays in-tree so Android IME focus never fights a popup window.
+pub component SearchHistoryLayer(
+  focused: bool,
+  items: [string],
+  side: float,
+) {
+  event dismiss
+  event selectQuery(query: string)
+  event deleteQuery(query: string)
+  event clearAll
+  event dropdownLaidOut(height: float)
+
+  use app: stores.AppStore
+  let env = environment()
+  let t = app.themeTokens
+  let titleLabel = tr.searchHistoryTitle()
+  let clearAllLabel = tr.searchHistoryClearAll()
+  let dismissLabel = tr.searchDismissFocus()
+
+  let dropdownOpen = focused && !items.isEmpty()
+  let scrimRef = Ref()
+  let clearRef = Ref()
+
+  state backdropMounted = peek(focused)
+  state backdropShown = peek(focused)
+  state cardMounted = peek(dropdownOpen)
+  state cardShown = peek(dropdownOpen)
+  state renderedItems: [string] = peek(items)
+
+  task((dropdownOpen, items)) {
+    if dropdownOpen && !items.isEmpty() {
+      animate(theme.motion(theme.effectsFast, env.reduceMotion)) {
+        renderedItems = items
+      }
+    }
+  }
+
+  task((focused, env.reduceMotion)) {
+    if focused {
+      backdropMounted = true
+      let settle = models.scaledMotionWaitMs(16, app.animatorDurationScale(), env.reduceMotion)
+      if settle > 0 { await sleep(settle * 1ms) }
+      if focused {
+        animate(theme.motion(theme.effectsFast, env.reduceMotion)) { backdropShown = true }
+      }
+    } else if backdropMounted {
+      animate(theme.motion(theme.menuClose, env.reduceMotion)) { backdropShown = false }
+      let waitMs = models.scaledMotionWaitMs(160, app.animatorDurationScale(), env.reduceMotion)
+      if waitMs > 0 { await sleep(waitMs * 1ms) }
+      if !focused { backdropMounted = false }
+    }
+  }
+
+  task((dropdownOpen, env.reduceMotion)) {
+    if dropdownOpen {
+      renderedItems = items
+      cardMounted = true
+      let settle = models.scaledMotionWaitMs(16, app.animatorDurationScale(), env.reduceMotion)
+      if settle > 0 { await sleep(settle * 1ms) }
+      if dropdownOpen {
+        animate(theme.motion(theme.menuOpen, env.reduceMotion)) { cardShown = true }
+      }
+    } else if cardMounted {
+      animate(theme.motion(theme.menuClose, env.reduceMotion)) { cardShown = false }
+      let waitMs = models.scaledMotionWaitMs(160, app.animatorDurationScale(), env.reduceMotion)
+      if waitMs > 0 { await sleep(waitMs * 1ms) }
+      if !dropdownOpen { cardMounted = false; renderedItems = [] }
+    }
+  }
+
+  let cardBg = theme.hexColor(t.surfaceContainerHigh, .secondaryBackground)
+  let inkColor = theme.hexColor(t.onSurface, .label)
+  let variantColor = theme.hexColor(t.onSurfaceVariant, .secondaryLabel)
+  let primaryColor = theme.hexColor(t.primary, .accent)
+  let rimColor = theme.hexColor(t.outlineVariant, .separator).opacity(if env.dark { 0.36 } else { 0.42 })
+  let dividerColor = theme.hexColor(t.outlineVariant, .separator).opacity(if env.dark { 0.28 } else { 0.34 })
+  let hoverBg = inkColor.opacity(if env.dark { 0.08 } else { 0.06 })
+  let availBelowBar = env.height - env.safeTop - max(env.safeBottom, env.keyboard) - 140.0
+  let scrollMaxH = min(244.0, max(112.0, availBelowBar - 48.0))
+  let rowEstH = max(44.0, 26.0 + 18.0 * max(1.0, env.fontScale))
+  let itemCount = renderedItems.count()
+  let listContentH = float(itemCount) * rowEstH + float(max(0, itemCount - 1)) * 2.0 + 10.0
+  let scrollH = min(listContentH, scrollMaxH)
+  let isScrollable = listContentH > scrollMaxH
+  let listFade = Gradient(
+    stops: [Stop(color: cardBg.opacity(0.0), at: 0), Stop(color: cardBg, at: 1)],
+    startX: 0, startY: 0, endX: 0, endY: 1,
+  )
+  let scrimBase = if dropdownOpen || cardMounted {
+    if env.dark { #00000048 } else { #00000018 }
+  } else {
+    #00000000
+  }
+  let scrimAlpha = if backdropShown { 1.0 } else { 0.0 }
+
+  if backdropMounted {
+    View {
+      ref: scrimRef
+      absolute: true; left: 0; right: 0; top: 0; bottom: 0
+      background: scrimBase
+      // Reading `.pressed` suppresses Asuka's default selectableItemBackground ripple flash.
+      opacity: if scrimRef.pressed { scrimAlpha } else { scrimAlpha }
+      role: .button; label: dismissLabel
+      a11yHidden: !focused; disabled: !focused
+      on press { if focused { emit dismiss } }
+    }
+  }
+
+  if cardMounted && !renderedItems.isEmpty() {
+    Column {
+      absolute: true; left: side; right: side; top: 4
+      radius: 20; clip: true
+      background: cardBg
+      border: 0.75; borderColor: rimColor
+      shadow: Shadow(color: if env.dark { #00000066 } else { #00000022 }, radius: 18, x: 0, y: 8)
+      opacity: if cardShown { 1.0 } else { 0.0 }
+      transform: Transform(
+        y: if cardShown || env.reduceMotion { 0.0 } else { -8.0 },
+        scale: if cardShown || env.reduceMotion { 1.0 } else { 0.96 },
+      )
+      a11yHidden: !dropdownOpen; disabled: !dropdownOpen
+      on layout(f) { if f.height > 0.0 { emit dropdownLaidOut(f.height) } }
+
+      Row {
+        minHeight: 40; padding: [4, 8, 2, 16]; gap: 8; align: .center
+        Text(titleLabel) {
+          grow: 1; minWidth: 0; lines: 1
+          font: Font(size: 12.5, weight: .semibold)
+          color: variantColor
+        }
+        Row {
+          ref: clearRef
+          minHeight: 36; padding: [0, 10]; radius: 999; clip: true
+          align: .center; justify: .center
+          role: .button; label: clearAllLabel
+          opacity: if clearRef.pressed { 0.65 } else { 1.0 }
+          transform: Transform(scale: if clearRef.pressed && !env.reduceMotion { 0.96 } else { 1.0 })
+          on press { if dropdownOpen { app.haptic("tick"); emit clearAll } }
+          Text(clearAllLabel) {
+            lines: 1
+            font: Font(size: 12.5, weight: .semibold)
+            color: primaryColor
+          }
+        }
+      }
+
+      View { height: 0.75; margin: [2, 12, 0, 12]; background: dividerColor; a11yHidden: true }
+
+      View {
+        height: scrollH
+        Scroll {
+          height: scrollH
+          Column {
+            padding: [4, 6, if isScrollable { 14.0 } else { 6.0 }, 6]; gap: 2
+            for item in renderedItems key item {
+              SearchHistoryRow(
+                item,
+                tr.searchHistoryDeleteItem(query: item),
+                inkColor,
+                variantColor,
+                hoverBg,
+              ) {
+                on pick { if dropdownOpen { emit selectQuery(item) } }
+                on remove { if dropdownOpen { emit deleteQuery(item) } }
+              }
+            }
+          }
+        }
+        if isScrollable {
+          View {
+            a11yHidden: true
+            absolute: true; left: 0; right: 0; bottom: 0; height: 18
+            gradient: listFade
+          }
+        }
+      }
+    }
+  }
+}

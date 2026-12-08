@@ -278,13 +278,13 @@ test "UX-GEO-04: SearchTabBar spreads evenly when fitting, scrolls cleanly on ov
   }, provide: [app, player])
   await ui.idle()
 
-  // Wide SearchTabBar spreads evenly flush to side (16dp) and width-side (504dp).
-  expect(abs(wideLeft - 16.0) <= 1.0)
-  expect(abs(wideRight - 504.0) <= 1.0)
+  // Wide SearchTabBar spreads evenly with 8dp breathing inset inside side (24dp..496dp).
+  expect(abs(wideLeft - 24.0) <= 1.0)
+  expect(abs(wideRight - 496.0) <= 1.0)
   expect(wideMinGap >= 11.5 && wideDelta <= 1.5)
 
   // Narrow SearchTabBar degrades cleanly to horizontal scroll while preserving >=12dp spacing.
-  expect(abs(narLeft - 16.0) <= 1.0)
+  expect(abs(narLeft - 24.0) <= 1.0)
   expect(narRight > 340.0 && narMinGap >= 11.5)
 
   // Stacked vertical rhythm & state-invariant touch/row geometry:

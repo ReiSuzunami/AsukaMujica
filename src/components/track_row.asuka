@@ -26,6 +26,7 @@ pub component TrackRow(pluginId: string, track: models.Track) {
   let addedQueueMsg = tr.trackAddedToQueue()
   let dlStartedMsg = tr.downloadStarted(title: track.name)
   let dlActiveMsg = tr.downloadAlreadyActive(title: track.name)
+  let directCopiedMsg = tr.trackDirectLinkCopied()
   async fn startDownload() {
     let existing = app.downloadForTrack(pluginId, track.id)
     if let ex = existing, ex.status == "queued" || ex.status == "downloading" {
@@ -49,6 +50,7 @@ pub component TrackRow(pluginId: string, track: models.Track) {
     if let a = track.album, !a.id.isEmpty() && (snap?.can("album") ?? false) { items.push(MenuItem(id: "viewAlbum", title: tr.trackViewAlbum(), icon: "play.rectangle")) }
     if let a = track.artists.first(), !a.id.isEmpty() && (snap?.can("artist") ?? false) { items.push(MenuItem(id: "viewArtist", title: tr.trackViewArtist(), icon: "person")) }
     if !track.name.isEmpty() || !track.url.isEmpty() { items.push(MenuItem(id: "share", title: tr.trackShare(), icon: "square.and.arrow.up")) }
+    if !track.url.isEmpty() { items.push(MenuItem(id: "copyDirectLink", title: tr.trackCopyDirectLink(), icon: "doc.on.doc")) }
     if showRemoveFromPlaylist { items.push(MenuItem(id: "removeFromPlaylist", title: tr.trackRemoveFromPlaylist(), icon: "trash", destructive: true)) }
     return items
   }
@@ -71,9 +73,16 @@ pub component TrackRow(pluginId: string, track: models.Track) {
       "viewAlbum" => { if let a = track.album { emit openAlbum(a) } }
       "viewArtist" => { if let a = track.artists.first() { emit openArtist(a) } }
       "share" => {
-        let formatted = models.formatShareMessage(track.name, track.artistNames(), track.albumName(), track.duration, app.shareServiceUrl)
-        let msg = if !formatted.isEmpty() { formatted } else { track.url }
-        if !msg.isEmpty() { device.share(msg); app.queueShareGuideAfterShare() }
+        if app.shareMode == "direct" && !track.url.isEmpty() {
+          device.share(track.url)
+        } else {
+          let formatted = models.formatShareMessage(track.name, track.artistNames(), track.albumName(), track.duration, app.shareServiceUrl)
+          let msg = if !formatted.isEmpty() { formatted } else { track.url }
+          if !msg.isEmpty() { device.share(msg); app.queueShareGuideAfterShare() }
+        }
+      }
+      "copyDirectLink" => {
+        if !track.url.isEmpty() { device.copy(track.url); snackbar(directCopiedMsg) }
       }
       "removeFromPlaylist" => { emit removeFromPlaylist(track) }
       _ => {}

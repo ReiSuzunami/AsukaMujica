@@ -102,7 +102,8 @@ pub store PlayerStore {
   pub fn currentTrackUrl() -> string =
     resolveCurrentTrackUrl(playback.currentItemId, playback.queueIndex, playback.pluginId, playback.trackId, queue, trackKey(), trackUrls)
 
-  pub fn currentShareText(serviceBase: string = "") -> string {
+  pub fn currentShareText(serviceBase: string = "", mode: string = "cross") -> string {
+    if mode == "direct" { let u = currentTrackUrl(); if !u.isEmpty() { return u } }
     let shareMsg = models.formatShareMessage(playback.title, playback.artist, playback.album, playback.durationMs, serviceBase)
     if !shareMsg.isEmpty() { return shareMsg }
     return currentTrackUrl()

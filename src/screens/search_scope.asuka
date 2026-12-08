@@ -125,7 +125,8 @@ pub component SearchTabBar(kind: string, side: float) {
     emit tabsLaidOut(xs[0] + 6.0, xs[last] + ws[last] - 6.0, lo, hi - lo)
   }
   task(kind) { moveTo(kind, true) }
-  let edgePad = max(0.0, side - 6.0)
+  let tabSideInset = side + 8.0
+  let edgePad = max(0.0, tabSideInset - 6.0)
   let targetRowMinW = if barW > 0.0 { barW } else { env.width }
   View {
     on layout(f) { if abs(f.width - barW) > 0.5 && f.width > 0.0 { barW = f.width } }

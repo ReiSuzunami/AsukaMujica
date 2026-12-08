@@ -1,0 +1,239 @@
+import mygo_core
+import ./src/models
+import ./src/stores
+import ./src/components
+import ./src/screens
+
+fn makeHistorySearchPlugin(id: string, name: string) -> models.PluginSnapshot = models.PluginSnapshot(
+  id: id,
+  info: models.PluginInfo(id: id, name: name, version: "1.0.0", playback: "stream"),
+  exports: ["search", "stream"],
+)
+
+test "search bar focus shows Cancel and exits cleanly via Cancel, backdrop dismiss, submit, and tab switch" {
+  components.persistSearchHistory([])
+  let app = stores.AppStore()
+  let player = stores.PlayerStore()
+  app.plugins = [makeHistorySearchPlugin("a", "Alpha")]
+  app.selectedPluginId = "a"
+  app.activeTabIndex = 1
+
+  let ui = mount(screens.SearchBody((_pid, _params) => mygo_core.CallResult(
+    ok: true, code: "", message: "",
+    data: r#"{"tracks":[{"id":"t1","name":"Haruhikage"}]}"#,
+  )), provide: [app, player])
+  await ui.idle()
+
+  // Unfocused initially: Cancel and backdrop dismiss are hidden.
+  ui.expectNo("Cancel")
+  ui.expectNo("Dismiss search")
+  ui.expectNo("Recent Searches")
+
+  // Focusing the search input reveals Cancel & dismiss backdrop (no history dropdown while empty).
+  ui.tap("Search music…")
+  await ui.idle()
+  ui.expect("Cancel")
+  ui.expect("Dismiss search")
+  ui.expectNo("Recent Searches")
+
+  // Tapping Cancel cleanly exits focus and hides Cancel + dismiss backdrop.
+  ui.tap("Cancel")
+  await ui.idle()
+  ui.expectNo("Cancel")
+  ui.expectNo("Dismiss search")
+
+  // Re-focusing then tapping outside on the dismiss backdrop exits focus cleanly.
+  ui.tap("Search music…")
+  await ui.idle()
+  ui.expect("Cancel")
+  ui.tap("Dismiss search")
+  await ui.idle()
+  ui.expectNo("Cancel")
+  ui.expectNo("Dismiss search")
+
+  // Typing & submitting blurs focus and saves the query into persistent history.
+  ui.type("Haruhikage", into: "Search music…")
+  ui.submit("Search music…")
+  await ui.idle()
+  ui.expectNo("Cancel")
+  ui.expect("Haruhikage")
+  expect(components.loadSearchHistory() == ["Haruhikage"])
+
+  // Focusing again now opens the Recent Searches dropdown; switching tabs exits focus cleanly.
+  ui.tap("Search music…")
+  await ui.idle()
+  ui.expect("Recent Searches")
+  app.activeTabIndex = 0
+  await ui.idle()
+  ui.expectNo("Cancel")
+  ui.expectNo("Recent Searches")
+}
+
+test "search history persists across remounts, deduplicates, ignores share links, supports pick/delete/clear all" {
+  components.persistSearchHistory([])
+  let app = stores.AppStore()
+  let player = stores.PlayerStore()
+  app.plugins = [makeHistorySearchPlugin("a", "Alpha")]
+  app.selectedPluginId = "a"
+  var seenQueries: [string] = []
+
+  let ui1 = mount(screens.SearchBody((_pid, params) => {
+    seenQueries.push(params)
+    return mygo_core.CallResult(
+      ok: true, code: "", message: "",
+      data: r#"{"tracks":[{"id":"t1","name":"Result Track"}]}"#,
+    )
+  }), provide: [app, player])
+
+  // Submit two normal queries, a duplicate with different casing, and a share URL (must be ignored).
+  ui1.type("  Lemon  ", into: "Search music…")
+  ui1.submit("Search music…")
+  await ui1.idle()
+
+  ui1.type("Flamingo", into: "Search music…")
+  ui1.submit("Search music…")
+  await ui1.idle()
+
+  ui1.type("lemon", into: "Search music…")
+  ui1.submit("Search music…")
+  await ui1.idle()
+
+  let shareUrl = models.buildShareUrl("春日影", "MyGO!!!!!", "迷跡波", 309000)
+  ui1.type(shareUrl, into: "Search music…")
+  ui1.submit("Search music…")
+  await ui1.idle()
+  ui1.tap("View All Results")
+  await ui1.idle()
+
+  // Persisted history has newest-first deduplicated normal queries only (no raw share URL).
+  expect(components.loadSearchHistory() == ["lemon", "Flamingo"])
+
+  // Remount a fresh SearchBody: persisted history loads from platform/storage and renders on focus.
+  var remountQueries: [string] = []
+  let app2 = stores.AppStore()
+  app2.plugins = [makeHistorySearchPlugin("a", "Alpha")]
+  app2.selectedPluginId = "a"
+  let ui3 = mount(screens.SearchBody((_pid, params) => {
+    remountQueries.push(params)
+    return mygo_core.CallResult(
+      ok: true, code: "", message: "",
+      data: r#"{"tracks":[{"id":"t2","name":"Flamingo Live"}]}"#,
+    )
+  }), provide: [app2, stores.PlayerStore()])
+  await ui3.idle()
+
+  // Unfocused -> dropdown stays hidden.
+  ui3.expectNo("Recent Searches")
+
+  // Focus -> dropdown opens showing persisted entries newest-first.
+  ui3.tap("Search music…")
+  await ui3.idle()
+  ui3.expect("Recent Searches")
+  ui3.expect("lemon")
+  ui3.expect("Flamingo")
+
+  // Tapping a history row fills query, blurs input, closes dropdown, and runs search immediately.
+  ui3.tap("Flamingo")
+  await ui3.idle()
+  ui3.expectNo("Recent Searches")
+  ui3.expectNo("Cancel")
+  ui3.expect("Flamingo Live")
+  expect(remountQueries.count() == 1 && remountQueries[0].contains("\"query\":\"Flamingo\""))
+  expect(components.loadSearchHistory() == ["Flamingo", "lemon"])
+
+  // Focus again -> single-item delete removes only "lemon" while keeping dropdown open with "Flamingo".
+  ui3.tap("Search music…")
+  await ui3.idle()
+  ui3.tap("Remove “lemon” from history")
+  await ui3.idle()
+  ui3.expect("Recent Searches")
+  ui3.expect("Remove “Flamingo” from history")
+  ui3.expectNo("Remove “lemon” from history")
+  expect(components.loadSearchHistory() == ["Flamingo"])
+
+  // Clear All wipes all history, persists empty state, and smoothly dismisses the dropdown.
+  ui3.tap("Clear All")
+  await ui3.idle()
+  ui3.expectNo("Recent Searches")
+  ui3.expectNo("Clear All")
+  ui3.expectNo("Remove “Flamingo” from history")
+  expect(components.loadSearchHistory().isEmpty())
+
+  // Re-add one item, focus, and delete the last item via its xmark button -> dropdown dismisses cleanly.
+  ui3.type("Silhouette", into: "Search music…")
+  ui3.submit("Search music…")
+  await ui3.idle()
+  ui3.tap("Search music…")
+  await ui3.idle()
+  ui3.expect("Recent Searches")
+  ui3.tap("Remove “Silhouette” from history")
+  await ui3.idle()
+  ui3.expectNo("Recent Searches")
+  expect(components.loadSearchHistory().isEmpty())
+
+  // Clean up persisted storage at end of test.
+  components.persistSearchHistory([])
+}
+
+test "playing a track or pushing a detail screen exits search focus cleanly" {
+  components.persistSearchHistory(["Alpha Song"])
+  let app = stores.AppStore()
+  let player = stores.PlayerStore()
+  app.plugins = [makeHistorySearchPlugin("a", "Alpha")]
+  app.selectedPluginId = "a"
+  app.activeTabIndex = 1
+
+  let ui = mount(screens.SearchBody((_pid, _params) => mygo_core.CallResult(
+    ok: true, code: "", message: "",
+    data: r#"{"tracks":[{"id":"t1","name":"Alpha Song"}]}"#,
+  )), provide: [app, player])
+  await ui.idle()
+
+  // Focus -> playing a track exits focus and closes the history dropdown.
+  ui.tap("Search music…")
+  await ui.idle()
+  ui.expect("Cancel")
+  ui.expect("Recent Searches")
+  var p = stores.idlePlaybackState()
+  p.pluginId = "a"; p.trackId = "t1"; p.title = "Alpha Song"
+  player.playback = p
+  await ui.idle()
+  ui.expectNo("Cancel")
+  ui.expectNo("Recent Searches")
+
+  // Focus -> pushing a Detail screen on Search tab exits focus cleanly.
+  ui.tap("Search music…")
+  await ui.idle()
+  ui.expect("Cancel")
+  app.pushTabScreen(1)
+  await ui.idle()
+  ui.expectNo("Cancel")
+  ui.expectNo("Recent Searches")
+
+  components.persistSearchHistory([])
+}
+
+test "SearchHistoryLayer keeps bounded scrollable height for long history lists" {
+  let app = stores.AppStore()
+  var many: [string] = []
+  for i in 0..<25 { many.push("Track Query {i}") }
+  var shortH = 0.0
+  var longH = 0.0
+  let ui = mount(Column {
+    View {
+      width: 390.0; height: 600.0
+      components.SearchHistoryLayer(true, ["Solo"], 16.0) {
+        on dropdownLaidOut(h) { shortH = h }
+      }
+    }
+    View {
+      width: 390.0; height: 600.0
+      components.SearchHistoryLayer(true, many, 16.0) {
+        on dropdownLaidOut(h) { longH = h }
+      }
+    }
+  }, provide: app)
+  await ui.idle()
+  expect(shortH > 70.0 && shortH < 140.0, "shortH={shortH}")
+  expect(longH > shortH && longH <= 320.0, "longH={longH}")
+}

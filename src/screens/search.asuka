@@ -23,7 +23,11 @@ pub component SearchBody(request: async fn(string, string) -> mygo_core.CallResu
   let multiCapable = searchable.count() >= 2
   let searchableKey = searchable.map(p => p.id).joined(separator: ",")
   let searchRef = Ref()
+  let cancelLabel = tr.actionCancel()
   state searchFocused = false
+  state focusVisual = false
+  state hadKeyboard = false
+  state history: [string] = components.loadSearchHistory()
   state query = ""
   state submitted = ""
   state kind = "tracks"
@@ -72,6 +76,29 @@ pub component SearchBody(request: async fn(string, string) -> mygo_core.CallResu
     report(await player.playTracks(pid, [track], 0, isRemote, app.preferredQuality))
   }
 
+  fn exitSearchFocus() {
+    searchRef.blur()
+    if searchFocused || focusVisual {
+      animate(theme.motion(theme.menuClose, env.reduceMotion)) { searchFocused = false; focusVisual = false }
+    }
+  }
+  fn saveHistoryQuery(q: string) {
+    let next = models.recordSearchHistory(history, q, app.shareServiceUrl)
+    if next != history {
+      animate(theme.motion(theme.effectsFast, env.reduceMotion)) { history = next }
+      components.persistSearchHistory(next)
+    }
+  }
+  fn deleteHistoryQuery(q: string) {
+    let next = models.removeSearchHistoryItem(history, q)
+    animate(theme.motion(theme.effectsFast, env.reduceMotion)) { history = next }
+    components.persistSearchHistory(next)
+  }
+  fn clearAllHistory() {
+    animate(theme.motion(theme.menuClose, env.reduceMotion)) { history = models.clearSearchHistory() }
+    components.persistSearchHistory([])
+  }
+
   fn submit(q: string) {
     let trimmed = q.trim()
     if let ref = models.parseShareLink(trimmed, app.shareServiceUrl, true) {
@@ -83,6 +110,7 @@ pub component SearchBody(request: async fn(string, string) -> mygo_core.CallResu
     if let cur = app.sharedSearchTarget, trimmed != models.shareSearchQuery(cur) {
       app.clearSharedSearchTarget()
     }
+    saveHistoryQuery(trimmed)
     submitted = trimmed
     tick += 1
   }
@@ -96,29 +124,20 @@ pub component SearchBody(request: async fn(string, string) -> mygo_core.CallResu
     var pids: [string] = []
     for (idx, p) in searchable.enumerated() {
       if let c = perSource[p.id], c.status == "ok" {
-        batches.push(buildSourceBatch(p.id, idx, p.id == activeId, 0, c.section))
-        pids.push(p.id)
+        batches.push(buildSourceBatch(p.id, idx, p.id == activeId, 0, c.section)); pids.push(p.id)
       }
     }
     mergedSection = models.mergeSearchSection(q, k, batches)
-    mergedPids = pids
-    firstPaintDone = true
-    retainedSection = mergedSection
-    retainedScope = "all"
+    mergedPids = pids; firstPaintDone = true; retainedSection = mergedSection; retainedScope = "all"
   }
 
   fn foldLateSource(pid: string, q: string, k: string) {
     if mergedPids.contains(pid) { return }
-    if !sectionHasPlayable(k, mergedSection) {
-      rebuildAllMerged(q, k)
-      return
-    }
+    if !sectionHasPlayable(k, mergedSection) { rebuildAllMerged(q, k); return }
     if let c = perSource[pid], c.status == "ok" {
       let batch = buildSourceBatch(pid, pluginOrderOf(pid), pid == (active?.id ?? ""), 0, c.section)
       mergedSection = models.appendSearchSection(q, k, mergedSection, [batch])
-      mergedPids = mergedPids + [pid]
-      retainedSection = mergedSection
-      retainedScope = "all"
+      mergedPids = mergedPids + [pid]; retainedSection = mergedSection; retainedScope = "all"
     }
   }
 
@@ -337,24 +356,9 @@ pub component SearchBody(request: async fn(string, string) -> mygo_core.CallResu
   let firstErrorCache = perSource[firstErrorPid] ?? SourceSearchCache()
   let hasMoreAll = isAllScope && firstPaintDone && searchable.any(p => (perSource[p.id]?.more ?? false))
 
-  let baseDisplaySection = if isAllScope {
-    if firstPaintDone { mergedSection } else if retainedScope == "all" { retainedSection } else { models.Section() }
-  } else if singleCache.status == "ok" {
-    singleCache.section
-  } else if singleLoading && retainedScope == effectiveScope {
-    retainedSection
-  } else {
-    models.Section()
-  }
+  let baseDisplaySection = resolveDisplaySection(isAllScope, firstPaintDone, mergedSection, singleCache, singleLoading, retainedScope, retainedSection, effectiveScope)
   let displaySection = applySharedTrackRanking(app.sharedSearchTarget, kind, baseDisplaySection)
-  let playableIds = searchable.filter(p => canPlayFromPlugin(p)).map(p => p.id)
-  let playableDisplayTracks = displaySection.tracks.filter(t => {
-    let pid = if !t.source.isEmpty() { t.source } else { effectiveScope }
-    return playableIds.contains(pid)
-  })
-  let bestSharedKey = if kind == "tracks", let ref = app.sharedSearchTarget {
-    models.bestSharedTrackKey(ref, playableDisplayTracks)
-  } else { "" }
+  let bestSharedKey = computeBestSharedKey(app.sharedSearchTarget, kind, searchable, effectiveScope, displaySection.tracks)
   let shareDlg = computeShareDialogState(
     app.sharedSearchTarget, kind, isAllScope, searchable, perSource, effectiveScope,
     active?.id ?? "", allSettled, displaySection.tracks, lockedExactKey,
@@ -368,19 +372,49 @@ pub component SearchBody(request: async fn(string, string) -> mygo_core.CallResu
   }
   let displaySections = if sectionItemCount(displaySection) > 0 { [displaySection] } else { [] }
   let contentDimmed = if isAllScope { allInitialBusy } else { singleLoading && !pulled }
+  let targetPillBg = theme.hexColor(if searchFocused { app.themeTokens.surfaceContainerHighest } else { app.themeTokens.surfaceContainerHigh }, .secondaryBackground)
+  let targetPillBorder = theme.hexColor(app.themeTokens.primary, .accent).opacity(if searchFocused { 1.0 } else { 0.0 })
+  let targetPillIcon = theme.hexColor(if searchFocused { app.themeTokens.primary } else { app.themeTokens.onSurfaceVariant }, .secondaryLabel)
+  state pillBg = targetPillBg
+  state pillBorder = targetPillBorder
+  state pillIcon = targetPillIcon
+  state seenTrackKey = peek(player.trackKey())
+  state seenTabIndex = peek(app.activeTabIndex)
+  task((searchFocused, app.themeTokens, env.reduceMotion)) {
+    let anim = if searchFocused { theme.menuOpen } else { theme.menuClose }
+    animate(theme.motion(theme.effectsFast, env.reduceMotion)) { pillBg = targetPillBg; pillBorder = targetPillBorder; pillIcon = targetPillIcon }
+    animate(theme.motion(anim, env.reduceMotion)) { focusVisual = searchFocused }
+  }
+  task(env.keyboard) {
+    if env.keyboard > 0.0 { hadKeyboard = true }
+    else if hadKeyboard { hadKeyboard = false; if searchFocused { exitSearchFocus() } }
+  }
+  task(app.activeTabIndex) {
+    if app.activeTabIndex != seenTabIndex {
+      seenTabIndex = app.activeTabIndex
+      if searchFocused && app.activeTabIndex != 1 { exitSearchFocus() }
+    }
+  }
+  task((app.isAtTabRoot(1), app.utilityPages.count(), player.nowPlayingOpen, shareDialogOpen)) {
+    if searchFocused && (!app.isAtTabRoot(1) || !app.utilityPages.isEmpty() || player.nowPlayingOpen || shareDialogOpen) { exitSearchFocus() }
+  }
+  task(player.trackKey()) {
+    let cur = player.trackKey()
+    if cur != seenTrackKey { seenTrackKey = cur; if searchFocused { exitSearchFocus() } }
+  }
 
   if let owner = listOwner {
     Column {
       grow: 1
       FallbackSourceRow(1)
-      Column {
-        padding: [6, side, 4, side]; gap: 12
+      Row {
+        padding: [6, side, 4, side]; gap: 8; align: .center
         Row {
+          grow: 1; minWidth: 0
           radius: 999; minHeight: 52; padding: [0, 2, 0, 14]; gap: 10; align: .center
-          background: theme.hexColor(app.themeTokens.surfaceContainerHigh, .secondaryBackground)
-          border: if searchFocused { 1.5 } else { 0.0 }; borderColor: theme.hexColor(app.themeTokens.primary, .accent)
-          Symbol("magnifyingglass") { color: theme.hexColor(app.themeTokens.onSurfaceVariant, .secondaryLabel) }
-          TextField { ref: searchRef; bind text: query; bind focused: searchFocused; plain: true; grow: 1; returnKey: .search; placeholder: tr.searchPlaceholder(); on submit { searchRef.blur(); submit(query) } }
+          background: pillBg; border: 1.5; borderColor: pillBorder
+          Symbol("magnifyingglass") { color: pillIcon }
+          TextField { ref: searchRef; bind text: query; bind focused: searchFocused; plain: true; grow: 1; returnKey: .search; placeholder: tr.searchPlaceholder(); on submit { exitSearchFocus(); submit(query) } }
           if !query.isEmpty() {
             View {
               transition: if env.reduceMotion { Transition(fade: true) } else { Transition(fade: true, scale: 0.75) }
@@ -391,93 +425,64 @@ pub component SearchBody(request: async fn(string, string) -> mygo_core.CallResu
             }
           } else { View { width: 12 } }
         }
-      }
-      SearchTabBar(kind, side) { on selectKind(next) { kind = next } }
-      if multiCapable && !submitted.isEmpty() {
-        SearchScopeBar(searchable, effectiveScope, chipStatuses, side) { on selectScope(next) { scope = next } }
-      }
-      Column { padding: [0, side]
-        if !suggestions.isEmpty() && query != submitted {
-          Column {
-            gap: 4
-            transition: if env.reduceMotion { Transition(fade: true) } else { Transition(fade: true, y: -6) }
-            Text(tr.searchSuggestions()) { font: .footnote }
-            Scroll { horizontal: true; Row {
-              gap: 8
-              for (i, v) in suggestions.enumerated() key "{i}-{v}" {
-                components.Pill(v) { on activate { query = v; submit(v) } }
-              }
-            } }
-          }
+        if focusVisual {
+          SearchCancelButton(cancelLabel) { on cancel { exitSearchFocus() } }
         }
       }
-      if submitted.isEmpty() {
-        Column { grow: 1; align: .center; padding: [0, side]
-          View { grow: 1 }
-          if roomH >= 420.0 {
-            Row { width: 76; height: 76; shrink: 0; margin: [0, 0, 8, 0]; radius: 24; align: .center; justify: .center; background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
-              Symbol("magnifyingglass") { width: 48; height: 48; color: theme.hexColor(app.themeTokens.onSurfaceVariant, .secondaryLabel) }
-            }
+      SearchSuggestionsBar(if query != submitted { suggestions } else { [] }, side) { on pick(v) { query = v; exitSearchFocus(); submit(v) } }
+      View {
+        grow: 1
+        Column {
+          grow: 1
+          SearchTabBar(kind, side) { on selectKind(next) { exitSearchFocus(); kind = next } }
+          if multiCapable && !submitted.isEmpty() {
+            SearchScopeBar(searchable, effectiveScope, chipStatuses, side) { on selectScope(next) { exitSearchFocus(); scope = next } }
           }
-          Text(tr.emptySearchHint()) { shrink: 0; font: .callout; textAlign: .center; color: .secondaryLabel }
-          View { grow: 1; basis: liftBottom }
-        }
-      } else { for listKey in [effectiveScope] key listKey {
-        SectionList(owner, displaySections) {
-          mixedSources: isAllScope
-          showTrackActions: false
-          refreshing: pulled
-          on refreshRequested {
-            if !pulled && !submitted.isEmpty() {
-              if isAllScope {
-                if allSettled {
-                  pulled = true; defer { pulled = false }
-                  await runAllFanOut(submitted, kind, true, true)
-                }
-              } else if !singleLoading {
-                pulled = true; defer { pulled = false }
-                runSeq += 1
-                await fetchSingleSource(effectiveScope, submitted, kind, 0, runSeq)
-              }
-            }
-          }
-          contentOpacity: if contentDimmed { 0.55 } else { 1.0 }
-          header: Column {
-            if let sharedRef = app.sharedSearchTarget {
-              SharedContextRow(sharedRef, !bestSharedKey.isEmpty() && kind == "tracks" && !displaySection.tracks.isEmpty(), side) {
-                on dismiss { app.clearSharedSearchTarget() }
-              }
-            } else if multiCapable { View { height: 7 } }
-            if kind == "tracks" && !displaySection.tracks.isEmpty() && displaySection.tracks.all(t => t.unavailable) && (!isAllScope || allSettled) {
-              Row { margin: [8, side]; padding: 16; gap: 8; align: .center; radius: 12; background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
-                Text(tr.searchAllUnavailableHint()) { grow: 1; minWidth: 0; font: .footnote }
-                if !isAllScope && owner.can("signIn") && app.accountFor(owner.id).isNone() {
-                  Button(tr.librarySignIn()) { shrink: 0; minHeight: 48; icon: "person.circle"; on press { report(await app.startSignIn(owner.id)) } }
+          if submitted.isEmpty() {
+            SearchEmptyState(roomH, side, liftBottom)
+          } else { for listKey in [effectiveScope] key listKey {
+            SectionList(owner, displaySections) {
+              mixedSources: isAllScope
+              showTrackActions: false
+              refreshing: pulled
+              on refreshRequested {
+                if !pulled && !submitted.isEmpty() {
+                  if isAllScope {
+                    if allSettled {
+                      pulled = true; defer { pulled = false }
+                      await runAllFanOut(submitted, kind, true, true)
+                    }
+                  } else if !singleLoading {
+                    pulled = true; defer { pulled = false }
+                    runSeq += 1
+                    await fetchSingleSource(effectiveScope, submitted, kind, 0, runSeq)
+                  }
                 }
               }
-            }
-            if isAllScope {
-              if allInitialBusy { components.Busy(32) }
-              if allFailed && !firstErrorPid.isEmpty() { Problem(firstErrorPid, firstErrorCache.code, firstErrorCache.message) { on retry { tick += 1 } } }
-              else if allDoneEmpty { Text(tr.emptySearchNoResults()) { margin: [8, side] } }
-            } else {
-              if singleLoading && !pulled { components.Busy(32) }
-              if singleCache.status == "error" {
-                Problem(effectiveScope, singleCache.code, singleCache.message) { on retry { runSeq += 1; await fetchSingleSource(effectiveScope, submitted, kind, singleCache.requestedOffset, runSeq) } }
-              } else if !singleLoading && singleCache.status == "ok" && singleCache.offset == 0 {
-                Text(tr.emptySearchNoResults()) { margin: [8, side] }
+              contentOpacity: if contentDimmed { 0.55 } else { 1.0 }
+              header: SearchResultsHeader(
+                owner, side, multiCapable, isAllScope, effectiveScope, kind,
+                !bestSharedKey.isEmpty() && kind == "tracks" && !displaySection.tracks.isEmpty(),
+                kind == "tracks" && !displaySection.tracks.isEmpty() && displaySection.tracks.all(t => t.unavailable) && (!isAllScope || allSettled),
+                allInitialBusy, allFailed, allDoneEmpty, firstErrorPid, firstErrorCache, singleLoading, pulled, singleCache,
+              ) {
+                on retryAll { tick += 1 }
+                on retrySingle { runSeq += 1; await fetchSingleSource(effectiveScope, submitted, kind, singleCache.requestedOffset, runSeq) }
+              }
+              footer: SearchResultsFooter(side, isAllScope, hasMoreAll, loadingMore, singleCache.more, singleLoading) {
+                on loadMoreAll { await loadMoreAll(submitted, kind) }
+                on loadMoreSingle { runSeq += 1; await fetchSingleSource(effectiveScope, submitted, kind, singleCache.offset, runSeq) }
               }
             }
-          }
-          footer: Column { padding: [0, side]
-            if isAllScope && hasMoreAll {
-              Button(tr.sourceLoadMore()) { icon: "chevron.down"; disabled: loadingMore; on press { await loadMoreAll(submitted, kind) } }
-            } else if !isAllScope && singleCache.more {
-              Button(tr.sourceLoadMore()) { icon: "chevron.down"; disabled: singleLoading; on press { runSeq += 1; await fetchSingleSource(effectiveScope, submitted, kind, singleCache.offset, runSeq) } }
-            }
-          }
+          } }
         }
-      } }
+        components.SearchHistoryLayer(searchFocused, history, side) {
+          on dismiss { exitSearchFocus() }
+          on selectQuery(term) { query = term; suggestions = []; exitSearchFocus(); submit(term) }
+          on deleteQuery(term) { deleteHistoryQuery(term) }
+          on clearAll { clearAllHistory() }
+        }
+      }
       if let sharedRef = app.sharedSearchTarget {
         components.SharedTrackDialog(
           shareDialogOpen, shareDlg.stage, sharedRef, shareDlg.outcome.track, shareDlg.outcome.reason,

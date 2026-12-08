@@ -260,6 +260,16 @@ pub component AppSettingsBody {
 
     SectionHeader(tr.settingsShareSection())
     Column { radius: 16; background: cardBg
+      Column { padding: [10, 14]; gap: 6
+        ChoiceLabel(tr.settingsShareMode())
+        components.SegmentedControl([
+          components.SegmentOption(id: "cross", title: tr.settingsShareModeCross()),
+          components.SegmentOption(id: "direct", title: tr.settingsShareModeDirect()),
+        ], app.shareMode) {
+          on choose(id) { app.setShareMode(id) }
+        }
+      }
+      SettingDivider()
       Row {
         ref: shareLinkRowRef
         minHeight: 52; padding: [8, 14]; gap: 10; align: .center

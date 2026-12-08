@@ -178,3 +178,41 @@ test "discoverNavItems drops library builtins and home-duplicated pages while ke
   let folded = sectionsWithNav(p, sections)
   expect(folded.count() == 3 && folded[2].links.count() == 1 && folded[2].links[0].page == "moods")
 }
+
+test "search history normalizes, deduplicates newest-first, caps size, skips blanks/share URLs, deletes, and round-trips JSON" {
+  expect(normalizeSearchHistoryQuery("  春日影\u{3000}MyGO \n  Live ") == "春日影 MyGO Live")
+  expect(!shouldRecordSearchHistory("   "))
+  expect(!shouldRecordSearchHistory("https://share.asuka-mujica.rei.ci/s?title=Lemon&artist=Yonezu"))
+  expect(!shouldRecordSearchHistory(formatShareMessage("Lemon", "Kenshi Yonezu", "STRAY SHEEP", 255000)))
+  expect(!shouldRecordSearchHistory("https://example.com/track/123"))
+  expect(!shouldRecordSearchHistory("mygo-music://lt/join?r=abc&p=def"))
+  expect(shouldRecordSearchHistory("Lemon"))
+
+  var list: [string] = []
+  list = recordSearchHistory(list, "  Lemon  ")
+  list = recordSearchHistory(list, "Haruhikage")
+  list = recordSearchHistory(list, "   ")
+  list = recordSearchHistory(list, "https://share.asuka-mujica.rei.ci/s?title=Test")
+  list = recordSearchHistory(list, "lemon")
+  expect(list == ["lemon", "Haruhikage"])
+
+  // Single-item delete matches case-insensitively and preserves order of remaining entries.
+  let afterDel = removeSearchHistoryItem(list, "LEMON")
+  expect(afterDel == ["Haruhikage"])
+  expect(clearSearchHistory().isEmpty())
+
+  // Bounded cap keeps newest searchHistoryMaxItems entries.
+  var capped: [string] = []
+  for i in 0..<(searchHistoryMaxItems + 5) {
+    capped = recordSearchHistory(capped, "Query {i}")
+  }
+  expect(capped.count() == searchHistoryMaxItems)
+  expect(capped[0] == "Query {searchHistoryMaxItems + 4}")
+  expect(capped[searchHistoryMaxItems - 1] == "Query 5")
+
+  // JSON round-trip and malformed/dirty JSON resilience.
+  let raw = encodeSearchHistory(["Alpha", "Beta"])
+  expect(decodeSearchHistory(raw) == ["Alpha", "Beta"])
+  expect(decodeSearchHistory("not-json").isEmpty())
+  expect(decodeSearchHistory("[\"Alpha\",\"alpha\",\"\",\"https://evil.test\",\"Beta\"]") == ["Alpha", "Beta"])
+}

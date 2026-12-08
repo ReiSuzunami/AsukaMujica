@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/quic-go/quic-go"
@@ -237,14 +238,23 @@ func (r *BlobRegistry) ServeBlobStream(ctx context.Context, stream *quic.Stream,
 
 	// Immediately unblock BOTH cond waiters AND any flow-controlled stream.Write
 	// when pullCtx is cancelled (revoke/replacement/room exit) or receiver sends CancelRead.
+	// Guard CancelWrite with finished so normal stream.Close() FIN cannot race with defer cancel().
+	var finished atomic.Bool
 	doneWatch := make(chan struct{})
-	defer close(doneWatch)
+	defer func() {
+		finished.Store(true)
+		close(doneWatch)
+	}()
 	go func() {
 		select {
 		case <-pullCtx.Done():
-			stream.CancelWrite(ErrCodeGone)
+			if !finished.Load() {
+				stream.CancelWrite(ErrCodeGone)
+			}
 		case <-stream.Context().Done():
-			cancel()
+			if !finished.Load() {
+				cancel()
+			}
 		case <-doneWatch:
 			return
 		}
@@ -308,6 +318,7 @@ func (r *BlobRegistry) ServeBlobStream(ctx context.Context, stream *quic.Stream,
 		}
 
 		if state == BlobDone && offset >= avail {
+			finished.Store(true)
 			return stream.Close() // FIN = done
 		}
 	}

@@ -80,11 +80,13 @@ pub store AppStore {
   let savedAutoUpdate = storage.Value("autoCheckUpdates", true)
   let savedSkippedUpdate = storage.Value("skippedUpdateVersion", "")
   let savedShareServiceUrl = storage.Value("shareServiceUrl", "")
+  let savedShareMode = storage.Value("shareMode", "cross")
   let savedShareGuidePrompted = storage.Value("shareGuidePrompted", false)
   pub state lastDeepLink = ""
   pub state sharedSearchTarget: models.ShareTrackRef? = none
   pub state sharedSearchTick = 0
   pub state shareServiceUrl = normalizePersistedShareServiceUrl(savedShareServiceUrl.value)
+  pub state shareMode = normalizeShareMode(savedShareMode.value)
   pub state shareGuidePrompted = savedShareGuidePrompted.value
   pub state shareGuideOpen = false
   pub state shareDialogActive = false
@@ -303,6 +305,7 @@ pub store AppStore {
   pub fn setSeekbarStyle(style: string) { let next = normalizeSeekbarStyle(style); seekbarStyle = next; savedSeekbarStyle.value = next }
   pub fn setAutoCheckUpdates(enabled: bool) { autoCheckUpdates = enabled; savedAutoUpdate.value = enabled }
   pub fn effectiveShareServiceUrl() -> string = models.resolveShareServiceBase(shareServiceUrl)
+  pub fn setShareMode(mode: string) { let next = normalizeShareMode(mode); shareMode = next; savedShareMode.value = next; storage.flush() }
   /// Validates and persists an optional third-party HTTPS share service base URL (blank resets to default).
   pub fn setShareServiceUrl(raw: string) -> bool {
     let norm = models.normalizeShareServiceBase(raw) else { return false }

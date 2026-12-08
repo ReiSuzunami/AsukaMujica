@@ -345,16 +345,17 @@ func (r *RoomSession) CancelPull(blobID string) {
 	}
 }
 
+func (r *RoomSession) isClosed() bool { r.mu.Lock(); defer r.mu.Unlock(); return r.closed }
+
 func (r *RoomSession) runLoop() {
 	var attempt int64
 	backoff := 300 * time.Millisecond
-	for r.ctx.Err() == nil {
+	for r.ctx.Err() == nil && !r.isClosed() {
 		attempt++
 		r.emitEvent("room.connecting", map[string]any{"attempt": attempt})
-
 		sess, err := r.establishOnce(r.ctx)
 		if err != nil {
-			if r.ctx.Err() != nil {
+			if r.ctx.Err() != nil || r.isClosed() {
 				return
 			}
 			r.emitEvent("room.reconnecting", map[string]any{"error": err.Error()})
@@ -367,6 +368,10 @@ func (r *RoomSession) runLoop() {
 				backoff *= 2
 			}
 			continue
+		}
+		if r.isClosed() {
+			_ = sess.Close()
+			return
 		}
 		backoff = 300 * time.Millisecond
 		r.serveConnectedSession(sess)

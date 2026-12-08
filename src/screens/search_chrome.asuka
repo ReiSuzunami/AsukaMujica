@@ -1,0 +1,167 @@
+import ../components
+import ../models
+import ../stores
+import ../theme
+
+/// Trailing Cancel affordance beside the focused search pill, with smooth M3 enter/exit motion.
+pub component SearchCancelButton(label: string) {
+  event cancel
+  use app: stores.AppStore
+  let env = environment()
+  let cancelRef = Ref()
+  Row {
+    ref: cancelRef; minHeight: 48; padding: [0, 8]; radius: 999; clip: true; shrink: 0; align: .center; justify: .center
+    role: .button; label: label
+    opacity: if cancelRef.pressed { 0.68 } else { 1.0 }
+    transform: Transform(scale: if cancelRef.pressed && !env.reduceMotion { 0.96 } else { 1.0 })
+    transition: if env.reduceMotion { Transition(fade: true) } else { Transition(fade: true, x: 14, scale: 0.92) }
+    on press { app.haptic("tick"); emit cancel }
+    Text(label) { lines: 1; font: Font(style: .subheadline, weight: .semibold); color: theme.hexColor(app.themeTokens.primary, .accent) }
+  }
+}
+
+/// Horizontal suggestions strip shown below the search bar while typing.
+pub component SearchSuggestionsBar(suggestions: [string], side: float) {
+  event pick(value: string)
+  let env = environment()
+  Column {
+    padding: [0, side]
+    if !suggestions.isEmpty() {
+      Column {
+        gap: 4
+        transition: if env.reduceMotion { Transition(fade: true) } else { Transition(fade: true, y: -6) }
+        Text(tr.searchSuggestions()) { font: .footnote }
+        Scroll { horizontal: true; Row {
+          gap: 8
+          for (i, v) in suggestions.enumerated() key "{i}-{v}" {
+            components.Pill(v) { on activate { emit pick(v) } }
+          }
+        } }
+      }
+    }
+  }
+}
+
+/// Centered empty-search placeholder shown before a query is submitted.
+pub component SearchEmptyState(roomH: float, side: float, liftBottom: float) {
+  use app: stores.AppStore
+  Column { grow: 1; align: .center; padding: [0, side]
+    View { grow: 1 }
+    if roomH >= 420.0 {
+      Row { width: 76; height: 76; shrink: 0; margin: [0, 0, 8, 0]; radius: 24; align: .center; justify: .center; background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
+        Symbol("magnifyingglass") { width: 48; height: 48; color: theme.hexColor(app.themeTokens.onSurfaceVariant, .secondaryLabel) }
+      }
+    }
+    Text(tr.emptySearchHint()) { shrink: 0; font: .callout; textAlign: .center; color: .secondaryLabel }
+    View { grow: 1; basis: liftBottom }
+  }
+}
+
+/// Header chrome rendered inside the Search results SectionList.
+pub component SearchResultsHeader(
+  owner: models.PluginSnapshot,
+  side: float,
+  multiCapable: bool,
+  isAllScope: bool,
+  effectiveScope: string,
+  kind: string,
+  hasBestMatch: bool,
+  allTracksUnavailable: bool,
+  allInitialBusy: bool,
+  allFailed: bool,
+  allDoneEmpty: bool,
+  firstErrorPid: string,
+  firstErrorCache: SourceSearchCache,
+  singleLoading: bool,
+  pulled: bool,
+  singleCache: SourceSearchCache,
+) {
+  event retryAll
+  event retrySingle
+  use app: stores.AppStore
+  Column {
+    if let sharedRef = app.sharedSearchTarget {
+      SharedContextRow(sharedRef, hasBestMatch, side) { on dismiss { app.clearSharedSearchTarget() } }
+    } else if multiCapable { View { height: 7 } }
+    if allTracksUnavailable {
+      Row { margin: [8, side]; padding: 16; gap: 8; align: .center; radius: 12; background: theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
+        Text(tr.searchAllUnavailableHint()) { grow: 1; minWidth: 0; font: .footnote }
+        if !isAllScope && owner.can("signIn") && app.accountFor(owner.id).isNone() {
+          Button(tr.librarySignIn()) { shrink: 0; minHeight: 48; icon: "person.circle"; on press { report(await app.startSignIn(owner.id)) } }
+        }
+      }
+    }
+    if isAllScope {
+      if allInitialBusy { components.Busy(32) }
+      if allFailed && !firstErrorPid.isEmpty() { Problem(firstErrorPid, firstErrorCache.code, firstErrorCache.message) { on retry { emit retryAll } } }
+      else if allDoneEmpty { Text(tr.emptySearchNoResults()) { margin: [8, side] } }
+    } else {
+      if singleLoading && !pulled { components.Busy(32) }
+      if singleCache.status == "error" {
+        Problem(effectiveScope, singleCache.code, singleCache.message) { on retry { emit retrySingle } }
+      } else if !singleLoading && singleCache.status == "ok" && singleCache.offset == 0 {
+        Text(tr.emptySearchNoResults()) { margin: [8, side] }
+      }
+    }
+  }
+}
+
+/// Footer Load More button rendered inside the Search results SectionList.
+pub component SearchResultsFooter(
+  side: float,
+  isAllScope: bool,
+  hasMoreAll: bool,
+  loadingMore: bool,
+  singleMore: bool,
+  singleLoading: bool,
+) {
+  event loadMoreAll
+  event loadMoreSingle
+  Column {
+    padding: [0, side]
+    if isAllScope && hasMoreAll {
+      Button(tr.sourceLoadMore()) { icon: "chevron.down"; disabled: loadingMore; on press { emit loadMoreAll } }
+    } else if !isAllScope && singleMore {
+      Button(tr.sourceLoadMore()) { icon: "chevron.down"; disabled: singleLoading; on press { emit loadMoreSingle } }
+    }
+  }
+}
+
+/// Resolves the section to display for the active scope, preserving retained results while loading.
+pub fn resolveDisplaySection(
+  isAllScope: bool,
+  firstPaintDone: bool,
+  mergedSection: models.Section,
+  singleCache: SourceSearchCache,
+  singleLoading: bool,
+  retainedScope: string,
+  retainedSection: models.Section,
+  effectiveScope: string,
+) -> models.Section {
+  if isAllScope {
+    if firstPaintDone { return mergedSection }
+    if retainedScope == "all" { return retainedSection }
+    return models.Section()
+  }
+  if singleCache.status == "ok" { return singleCache.section }
+  if singleLoading && retainedScope == effectiveScope { return retainedSection }
+  return models.Section()
+}
+
+/// Computes the best playable shared-track match key for the current displayed tracks.
+pub fn computeBestSharedKey(
+  target: models.ShareTrackRef?,
+  kind: string,
+  searchable: [models.PluginSnapshot],
+  effectiveScope: string,
+  tracks: [models.Track],
+) -> string {
+  if kind != "tracks" { return "" }
+  let ref = target else { return "" }
+  let playableIds = searchable.filter(p => canPlayFromPlugin(p)).map(p => p.id)
+  let playable = tracks.filter(t => {
+    let pid = if !t.source.isEmpty() { t.source } else { effectiveScope }
+    return playableIds.contains(pid)
+  })
+  return models.bestSharedTrackKey(ref, playable)
+}
