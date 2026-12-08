@@ -1,0 +1,246 @@
+import ../models
+import ../theme
+import ../stores
+
+fn sharedTargetSubtitle(ref: models.ShareTrackRef) -> string {
+  var parts: [string] = []
+  if !ref.artist.isEmpty() { parts.push(ref.artist) }
+  if !ref.album.isEmpty() { parts.push(ref.album) }
+  if ref.durationSec > 0 { parts.push(models.formatDuration(ref.durationSec * 1000)) }
+  return parts.joined(separator: " · ")
+}
+
+fn matchedTrackSubtitle(track: models.Track) -> string {
+  var parts: [string] = []
+  let artist = track.artistNames()
+  let album = track.albumName()
+  if !artist.isEmpty() { parts.push(artist) }
+  if !album.isEmpty() && album.lower() != track.name.lower() { parts.push(album) }
+  return parts.joined(separator: " · ")
+}
+
+/// Unified centered Material 3 modal dialog for incoming shared tracks.
+/// Reuses one shell and smoothly transitions inner elements across:
+/// - "searching": shows shared metadata + real-time source search progress bar
+/// - "exact": exact metadata match confirmation with cover, source badge, and Play Now
+/// - "candidate": likely match confirmation noting metadata difference before playing
+/// - "none": no confident match found, offering direct fallback to search results
+pub component SharedTrackDialog(
+  open: bool,
+  stage: string,
+  target: models.ShareTrackRef,
+  matchedTrack: models.Track?,
+  mismatchReason: string,
+  settledSources: int,
+  totalSources: int,
+) {
+  use app: stores.AppStore
+  event play(track: models.Track)
+  event viewResults
+  event dismiss
+
+  let env = environment()
+  let surfaceBg = theme.hexColor(app.themeTokens.surfaceContainerHigh, .secondaryBackground)
+  let cardBg = theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
+  let trackBg = theme.hexColor(app.themeTokens.surfaceContainerHighest, .secondaryBackground)
+  let borderCol = theme.hexColor(app.themeTokens.outlineVariant, .separator).opacity(0.35)
+  let variantColor = theme.hexColor(app.themeTokens.onSurfaceVariant, .secondaryLabel)
+  let primaryColor = theme.hexColor(app.themeTokens.primary, .accent)
+  let availW = max(240.0, env.width - env.safeLeft - env.safeRight - 32.0)
+  let dialogW = min(340.0, availW)
+  let barTrackW = max(120.0, dialogW - 40.0)
+  let scrimRef = Ref()
+
+  let safeTotal = max(1, totalSources)
+  let clampedSettled = min(safeTotal, max(0, settledSources))
+  let targetFrac = if stage != "searching" { 1.0 }
+    else if clampedSettled == 0 { 0.18 }
+    else { min(0.95, max(0.24, float(clampedSettled) / float(safeTotal))) }
+
+  state mounted = peek(open)
+  state laidOut = peek(open)
+  state shown = peek(open)
+  state animFrac = peek(targetFrac)
+  state pulseHigh = false
+
+  task((open, laidOut, env.reduceMotion)) {
+    if open {
+      mounted = true
+      if !laidOut {
+        let waitLayout = models.scaledMotionWaitMs(48, app.animatorDurationScale(), env.reduceMotion)
+        if waitLayout > 0 { await sleep(waitLayout * 1ms) }
+      }
+      if open && !shown {
+        let settleWait = models.scaledMotionWaitMs(16, app.animatorDurationScale(), env.reduceMotion)
+        if settleWait > 0 { await sleep(settleWait * 1ms) }
+        if open { animate(theme.motion(theme.menuOpen, env.reduceMotion)) { shown = true } }
+      }
+    } else if mounted {
+      animate(theme.motion(theme.menuClose, env.reduceMotion)) { shown = false }
+      let closeWait = models.scaledMotionWaitMs(160, app.animatorDurationScale(), env.reduceMotion)
+      if closeWait > 0 { await sleep(closeWait * 1ms) }
+      if !open { mounted = false; laidOut = false }
+    }
+  }
+
+  task((targetFrac, stage, env.reduceMotion)) {
+    if stage == "searching" && targetFrac < animFrac {
+      animFrac = targetFrac
+    } else if targetFrac != animFrac {
+      animate(theme.motion(theme.effectsDefault, env.reduceMotion)) { animFrac = targetFrac }
+    }
+  }
+
+  task((open, stage, clampedSettled, env.reduceMotion)) {
+    let pulsing = open && stage == "searching" && clampedSettled == 0 && !env.reduceMotion
+    if !pulsing { pulseHigh = false; return }
+    var beat = 0
+    while open && stage == "searching" && clampedSettled == 0 && beat < 10 {
+      animate(theme.effectsSlow) { pulseHigh = !pulseHigh }
+      await sleep(520ms)
+      beat += 1
+    }
+    pulseHigh = false
+  }
+
+  let badgeIcon = match stage {
+    "exact" => "checkmark.circle.fill"
+    "candidate" => "sparkles"
+    "none" => "questionmark.circle"
+    _ => "magnifyingglass"
+  }
+  let badgeFg = if stage == "none" { variantColor } else { primaryColor }
+  let headerTitle = match stage {
+    "exact" => tr.shareDialogExactTitle()
+    "candidate" => tr.shareDialogCandidateTitle()
+    "none" => tr.shareDialogNoMatchTitle()
+    _ => tr.shareDialogSearchingTitle()
+  }
+  let candidateHint = match mismatchReason {
+    "album" => tr.shareDialogCandidateAlbumHint()
+    "duration" => tr.shareDialogCandidateDurationHint()
+    _ => tr.shareDialogCandidateMetaHint()
+  }
+  let fillShiftX = -(1.0 - min(1.0, max(0.0, animFrac))) * barTrackW
+  let targetSub = sharedTargetSubtitle(target)
+  let matchedSub = if let t = matchedTrack { matchedTrackSubtitle(t) } else { "" }
+  let sourceName = if let t = matchedTrack { app.pluginById(t.source)?.displayName() ?? t.source } else { "" }
+
+  Overlay {
+    open: mounted; side: .center; offset: 0; edgeGap: 0; modal: open
+    dismissOn: [.outsidePress, .escape, .back]
+    on change(o) { if !o && open { emit dismiss } }
+    backdrop {
+      View {
+        ref: scrimRef
+        absolute: true; left: 0; right: 0; top: 0; bottom: 0
+        background: if env.dark { #00000072 } else { #00000032 }
+        opacity: if scrimRef.pressed { if shown { 1.0 } else { 0.0 } } else if shown { 1.0 } else { 0.0 }
+        on press { if open { emit dismiss } }
+      }
+    }
+    Column {
+      width: dialogW; padding: [20, 20, 18, 20]; gap: 12; radius: 24; clip: true
+      on layout(frame) { if frame.width > 0.0 && frame.height > 0.0 && !laidOut { laidOut = true } }
+      background: surfaceBg; border: 0.75; borderColor: borderCol
+      shadow: Shadow(color: if env.dark { #00000078 } else { #00000024 }, radius: 24, x: 0, y: 12)
+      label: headerTitle; a11yHidden: !open; disabled: !open
+      opacity: if shown { 1.0 } else { 0.0 }
+      transform: Transform(scale: if shown || env.reduceMotion { 1.0 } else { 0.92 })
+
+      // Shared header frame: bare status icon + stage title + optically aligned close button
+      Row {
+        gap: 8; align: .center
+        Symbol(badgeIcon) { width: 20; height: 20; color: badgeFg }
+        Text(headerTitle) { grow: 1; minWidth: 0; lines: 1; font: Font(size: 17, weight: .semibold) }
+        IconControl("xmark", tr.actionClose()) {
+          size: 36; glyphSize: 15; fg: variantColor; margin: [0, -8, 0, 0]
+          on activate { app.haptic("tick"); emit dismiss }
+        }
+      }
+
+      if (stage == "exact" || stage == "candidate"), let track = matchedTrack {
+        Row {
+          padding: [12, 14]; gap: 12; radius: 16; align: .center; background: cardBg
+          Artwork(track.source, track.coverUrl()) { size: 56; cornerRadius: 12; seedKey: track.id; monogram: track.name.slice(0, 1) }
+          Column {
+            grow: 1; minWidth: 0; gap: 3
+            Text(track.name) { lines: 2; font: Font(size: 15, weight: .semibold) }
+            if !matchedSub.isEmpty() { Text(matchedSub) { lines: 1; font: .footnote; color: variantColor } }
+            Row {
+              gap: 6; align: .center
+              if !sourceName.isEmpty() {
+                SourceBadge(track.source, sourceName, 16.0)
+                Text(sourceName) { shrink: 1; minWidth: 0; lines: 1; font: Font(size: 12, weight: .medium); color: variantColor }
+              }
+              if track.duration > 0 {
+                Text(models.formatDuration(track.duration)) {
+                  shrink: 0; lines: 1; font: theme.tabularTimeFont; color: variantColor
+                }
+              }
+            }
+          }
+        }
+        Text(if stage == "exact" { tr.shareDialogExactHint() } else { candidateHint }) {
+          lines: 2; font: Font(size: 12.5); color: variantColor
+        }
+      } else {
+        Column {
+          gap: 3
+          Text(target.title) { lines: 2; font: Font(size: 15, weight: .semibold) }
+          if !targetSub.isEmpty() { Text(targetSub) { lines: 2; font: .footnote; color: variantColor } }
+        }
+        if stage == "searching" {
+          Column {
+            gap: 6
+            Row {
+              gap: 8; align: .center
+              Text(tr.shareDialogSearchingProgress(done: "{clampedSettled}", total: "{safeTotal}")) {
+                grow: 1; minWidth: 0; lines: 1; font: Font(size: 12, weight: .medium); color: variantColor
+              }
+              Text("{clampedSettled}/{safeTotal}") {
+                lines: 1; font: Font(size: 12, weight: .semibold, monospacedDigits: true); color: primaryColor
+              }
+            }
+            View {
+              height: 6; width: barTrackW; radius: 999; clip: true; background: trackBg
+              View {
+                absolute: true; left: 0; top: 0; height: 6; width: barTrackW; radius: 999
+                background: primaryColor
+                opacity: if clampedSettled == 0 && pulseHigh { 0.58 } else { 1.0 }
+                transform: Transform(x: fillShiftX)
+              }
+            }
+          }
+        } else {
+          Text(tr.shareDialogNoMatchHint()) { lines: 2; font: Font(size: 13); color: variantColor }
+        }
+      }
+
+      // Consistent footer actions
+      Column {
+        margin: [4, 0, 0, 0]; gap: 8
+        if (stage == "exact" || stage == "candidate"), let track = matchedTrack {
+          Button(if stage == "exact" { tr.shareDialogPlayNow() } else { tr.shareDialogPlayCandidate() }) {
+            radius: 14; icon: "play.fill"; variant: .filled; minHeight: 46
+            on press { app.haptic("tick"); emit play(track) }
+          }
+          Button(tr.shareDialogViewResults()) {
+            radius: 14; variant: .tinted; minHeight: 44
+            on press { app.haptic("tick"); emit viewResults }
+          }
+        } else if stage == "none" {
+          Button(tr.shareDialogViewResults()) {
+            radius: 14; variant: .filled; minHeight: 46
+            on press { app.haptic("tick"); emit viewResults }
+          }
+        } else {
+          Button(tr.shareDialogViewResults()) {
+            radius: 14; variant: .tinted; minHeight: 44
+            on press { app.haptic("tick"); emit viewResults }
+          }
+        }
+      }
+    }
+  }
+}

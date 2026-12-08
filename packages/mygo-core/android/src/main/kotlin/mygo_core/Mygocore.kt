@@ -12,6 +12,7 @@ import mygo_core.player.PlayerController
 import mygo_core.runtime.BatteryKeepAlive
 import mygo_core.runtime.BridgeCoordinator
 import mygo_core.runtime.LocalImport
+import mygo_core.runtime.ShareAppLinks
 import mygo_core.runtime.TrackDownloader
 import mygo_core.ui.HapticBridge
 import mygo_core.ui.MyGoAmbientBackdropImpl
@@ -122,6 +123,12 @@ private class KotlinMyGoHost : MyGoHost {
 
     override fun openBatteryOptimizationSettings(): Boolean =
         BatteryKeepAlive.openSettings(BridgeCoordinator.context)
+
+    override fun isShareAppLinkEnabled(): Boolean =
+        ShareAppLinks.isEnabled(BridgeCoordinator.context)
+
+    override fun openShareAppLinkSettings(): Boolean =
+        ShareAppLinks.openSettings(BridgeCoordinator.context)
 }
 
 fun makeMyGoHost(): MyGoHost = KotlinMyGoHost()

@@ -32,7 +32,8 @@
 <p>
   <a href="https://github.com/ReiSuzunami/AsukaMujica/releases">下载安装</a> ·
   <a href="CONTRIBUTING.md">参与开发</a> ·
-  <a href="docs/ARCHITECTURE.md">架构设计</a>
+  <a href="docs/ARCHITECTURE.md">架构设计</a> ·
+  <a href="docs/SHARE_SERVICE_API.md">分享服务规范</a>
 </p>
 
 </div>
@@ -64,6 +65,7 @@
 
 - [CONTRIBUTING.md](CONTRIBUTING.md) — 构建、测试与发布指南
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — 架构与安全设计说明
+- [docs/SHARE_SERVICE_API.md](docs/SHARE_SERVICE_API.md) — 无状态分享服务接口规范与多环境自建指南（附 [`share-worker/`](share-worker/README.md) 参考实现）
 
 ---
 

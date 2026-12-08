@@ -1,0 +1,12 @@
+name = "asuka-mujica-share"
+main = "src/index.mjs"
+compatibility_date = "2026-01-01"
+
+# Workers Custom Domain (supports 4th-level hostname with automatic TLS certificate):
+[[routes]]
+pattern = "share.asuka-mujica.rei.ci"
+custom_domain = true
+
+[vars]
+ENABLE_ITUNES_COVER = "true"
+GITHUB_RELEASES_URL = "https://github.com/ReiSuzunami/AsukaMujica/releases/latest"

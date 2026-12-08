@@ -1,6 +1,7 @@
 import ../theme
 import mygo_core
 import platform/appearance
+import platform/clock
 import platform/locale
 import platform/storage
 import std/i18n
@@ -78,7 +79,18 @@ pub store AppStore {
   let savedSeekbarStyle = storage.Value("seekbarStyle", "wavy")
   let savedAutoUpdate = storage.Value("autoCheckUpdates", true)
   let savedSkippedUpdate = storage.Value("skippedUpdateVersion", "")
+  let savedShareServiceUrl = storage.Value("shareServiceUrl", "")
+  let savedShareGuidePrompted = storage.Value("shareGuidePrompted", false)
   pub state lastDeepLink = ""
+  pub state sharedSearchTarget: models.ShareTrackRef? = none
+  pub state sharedSearchTick = 0
+  pub state shareServiceUrl = normalizePersistedShareServiceUrl(savedShareServiceUrl.value)
+  pub state shareGuidePrompted = savedShareGuidePrompted.value
+  pub state shareGuideOpen = false
+  pub state shareDialogActive = false
+  pub state delayedShareGuideTick = 0
+  pub state delayedShareGuideForTick = 0
+  state pendingShareGuideAtMs = 0
   pub state appLanguage = savedLanguage.value
   pub state themeMode = normalizeThemeMode(savedThemeMode.value)
   pub state preferredQuality = savedQuality.value
@@ -102,6 +114,7 @@ pub store AppStore {
   pub state downloadDirLabel = "Music/AsukaMujica"
   pub state downloadDirCustom = false
   pub state batteryOptimizationIgnored = false
+  pub state shareAppLinkEnabled = false
   pub state downloads: [mygo_core.DownloadItem] = []
   pub state contentGeneration = 0
   state enqueuedDownloadIds: [string] = []
@@ -123,19 +136,15 @@ pub store AppStore {
       initialized = true; initError = ""; initStatus = "OK"
       appVersion = bridgeAppVersion()
       isolatedWebSignIn = try host.supportsIsolatedWebSignIn()
-      refreshBatteryOptimization(); refreshDownloadDir(); await refreshPlugins()
+      refreshBatteryOptimization(); refreshShareAppLinks(); refreshDownloadDir(); await refreshPlugins()
       if let active = activePlugin() { await refreshAccount(active.id) }
     } catch e { initError = e.message; initStatus = e.message }
   }
 
   pub fn refreshDownloadDir() {
-    do {
-      let dl = try mygo_core.MyGoDownload()
-      let label = try dl.downloadDirLabel()
-      if !label.isEmpty() { downloadDirLabel = label }
-      downloadDirCustom = try dl.isCustomDownloadDir()
-      downloads = try dl.listDownloads()
-    } catch _ {}
+    let (label, custom, list) = bridgeReadDownloadSnapshot()
+    if !label.isEmpty() { downloadDirLabel = label }
+    downloadDirCustom = custom; downloads = list
   }
 
   pub async fn pickDownloadDir() -> mygo_core.CallResult {
@@ -163,51 +172,28 @@ pub store AppStore {
   pub fn cancelDownload(downloadId: string) { bridgeCancelDownload(downloadId) }
   pub async fn deleteDownload(downloadId: string, deleteFile: bool) -> mygo_core.CallResult = await bridgeDeleteDownload(downloadId, deleteFile)
   pub fn clearFinishedDownloads() { bridgeClearFinishedDownloads() }
-  pub fn downloadForTrack(pluginId: string, trackId: string) -> mygo_core.DownloadItem? =
-    downloads.find(d => d.pluginId == pluginId && d.trackId == trackId)
+  pub fn downloadForTrack(pluginId: string, trackId: string) -> mygo_core.DownloadItem? = downloads.find(d => d.pluginId == pluginId && d.trackId == trackId)
   pub fn completedDownloads() -> [mygo_core.DownloadItem] = downloads.filter(d => d.status == "completed")
   pub async fn offlineLyrics(downloadId: string) -> string = await bridgeOfflineLyrics(downloadId)
   pub fn activeDownloadCount() -> int = downloads.filter(d => d.status == "queued" || d.status == "downloading").count()
-
-  /// Subscribes to native download progress and state updates for the lifetime of the app.
-  pub async fn watchDownloadsLoop() {
-    do { let dl = try mygo_core.MyGoDownload(); try await dl.watchDownloads(items => { downloads = items }) } catch _ {}
-  }
+  pub async fn watchDownloadsLoop() { await bridgeWatchDownloads(items => { downloads = items }) }
 
   /// Subscribes to native-owned sign-in state transitions for the lifetime of the app.
   pub async fn watchSignInLoop() {
-    do {
-      let host = try mygo_core.MyGoHost()
-      try await host.watchSignInSessions(st => {
-        let isLateInvalidation = st.status == "idle" && st.storageMutated && !st.attemptId.isEmpty()
-        if !isLateInvalidation { signInSessions[st.pluginId] = st }
-        if st.status == "succeeded" {
-          if !st.accountJson.isEmpty() {
-            if let acc = try? json.decode<models.Account>(st.accountJson) { accounts[st.pluginId] = acc }
-          }
-          lastSucceededPluginId = st.pluginId; signInSuccessTick += 1; contentGeneration += 1
-        } else if st.storageMutated && (st.status == "failed" || st.status == "cancelled" || isLateInvalidation) && st.attemptId != lastMutatedAttemptId {
-          lastMutatedAttemptId = st.attemptId; contentGeneration += 1
-        }
-      })
-    } catch _ {}
+    await bridgeWatchSignIn(st => {
+      let isLateInvalidation = st.status == "idle" && st.storageMutated && !st.attemptId.isEmpty()
+      if !isLateInvalidation { signInSessions[st.pluginId] = st }
+      if st.status == "succeeded" {
+        if !st.accountJson.isEmpty(), let acc = try? json.decode<models.Account>(st.accountJson) { accounts[st.pluginId] = acc }
+        lastSucceededPluginId = st.pluginId; signInSuccessTick += 1; contentGeneration += 1
+      } else if st.storageMutated && (st.status == "failed" || st.status == "cancelled" || isLateInvalidation) && st.attemptId != lastMutatedAttemptId {
+        lastMutatedAttemptId = st.attemptId; contentGeneration += 1
+      }
+    })
   }
 
-  /// Subscribes to deferred hot-swap reload notifications from Go/Kotlin.
-  pub async fn watchReloadsLoop() {
-    do {
-      let host = try mygo_core.MyGoHost()
-      try await host.watchPluginReloads(snapJson => {
-        if let snap = try? json.decode<models.PluginSnapshot>(snapJson) { upsertPlugin(snap); contentGeneration += 1 }
-      })
-    } catch _ {}
-  }
-
-  fn effectiveBridgeLanguage() -> string {
-    if !appLanguage.isEmpty() { return appLanguage }
-    return if i18n.locale().hasPrefix("zh", ignoreCase: true) { "zh-CN" } else { "en" }
-  }
-
+  pub async fn watchReloadsLoop() { await bridgeWatchReloads(snapJson => { if let snap = try? json.decode<models.PluginSnapshot>(snapJson) { upsertPlugin(snap); contentGeneration += 1 } }) }
+  fn effectiveBridgeLanguage() -> string = if !appLanguage.isEmpty() { appLanguage } else if i18n.locale().hasPrefix("zh", ignoreCase: true) { "zh-CN" } else { "en" }
   fn upsertPlugin(snap: models.PluginSnapshot) {
     if let idx = plugins.index(p => p.id == snap.id) { plugins[idx] = snap } else { plugins.push(snap) }
     if selectedPluginId.isEmpty() { setSelectedPluginId(snap.id) }
@@ -215,15 +201,11 @@ pub store AppStore {
 
   /// Discovers all installed plugins from disk without starting their JS VMs.
   pub async fn refreshPlugins() {
-    do {
-      let host = try mygo_core.MyGoHost()
-      let res = try await host.discover()
-      if !res.ok { initError = formatError(res.code, res.message); return }
-      let decoded: [models.PluginSnapshot] = try json.decode(res.data)
-      plugins = decoded
-      setSelectedPluginId(resolveSelectedPluginId(selectedPluginId, plugins))
-      contentGeneration += 1
-    } catch e { initError = e.message }
+    let res = await bridgeDiscoverPlugins()
+    if !res.ok { initError = formatError(res.code, res.message); return }
+    if let decoded = try? json.decode<[models.PluginSnapshot]>(res.data) {
+      plugins = decoded; setSelectedPluginId(resolveSelectedPluginId(selectedPluginId, plugins)); contentGeneration += 1
+    }
   }
 
   /// Switches the active music source, persists it across launches, and refreshes its account state.
@@ -320,27 +302,43 @@ pub store AppStore {
   pub fn setNormalizeEnabled(enabled: bool) { normalizeEnabled = enabled; savedNormalizeEnabled.value = enabled }
   pub fn setSeekbarStyle(style: string) { let next = normalizeSeekbarStyle(style); seekbarStyle = next; savedSeekbarStyle.value = next }
   pub fn setAutoCheckUpdates(enabled: bool) { autoCheckUpdates = enabled; savedAutoUpdate.value = enabled }
+  pub fn effectiveShareServiceUrl() -> string = models.resolveShareServiceBase(shareServiceUrl)
+  /// Validates and persists an optional third-party HTTPS share service base URL (blank resets to default).
+  pub fn setShareServiceUrl(raw: string) -> bool {
+    let norm = models.normalizeShareServiceBase(raw) else { return false }
+    let stored = if norm == models.defaultShareServiceBase() { "" } else { norm }
+    shareServiceUrl = stored; savedShareServiceUrl.value = stored; storage.flush()
+    return true
+  }
   pub fn skipUpdateVersion(version: string) { skippedUpdateVersion = version; savedSkippedUpdate.value = version; updateSheetOpen = false }
   pub fn openExternalUrl(url: string) -> bool = bridgeOpenExternalUrl(url)
   pub fn refreshBatteryOptimization() { batteryOptimizationIgnored = bridgeIsBatteryOptimizationIgnored() }
   pub fn openBatteryOptimizationSettings() -> bool = bridgeOpenBatteryOptimizationSettings()
-  pub async fn startUpdateDownload(info: mygo_core.AppUpdateInfo) -> mygo_core.CallResult =
-    await bridgeStartAppUpdateDownload(info.latestVersion, info.downloadUrl, info.checksumUrl, info.apkAssetName)
+  pub fn refreshShareAppLinks() { shareAppLinkEnabled = bridgeIsShareAppLinkEnabled() }
+  pub fn openShareAppLinkSettings() -> bool { let ok = bridgeOpenShareAppLinkSettings(); if ok { markShareGuidePrompted() }; return ok }
+  fn markShareGuidePrompted() { if !shareGuidePrompted { shareGuidePrompted = true; savedShareGuidePrompted.value = true; storage.flush() } }
+  pub fn openShareGuide() { shareGuideOpen = true }
+  pub fn dismissShareGuide() { shareGuideOpen = false; markShareGuidePrompted() }
+  pub fn queueShareGuideAfterShare() { if !shareAppLinkEnabled && !shareGuidePrompted { pendingShareGuideAtMs = clock.now().unixMilli() } }
+  pub fn scheduleShareGuidePrompt(forTick: int) { if !shareAppLinkEnabled && !shareGuidePrompted { delayedShareGuideForTick = forTick; delayedShareGuideTick += 1 } }
+  pub fn maybePromptShareGuide() { if !shareAppLinkEnabled && !shareGuidePrompted && !shareDialogActive { shareGuideOpen = true } }
+  pub fn consumePendingShareGuide() {
+    if pendingShareGuideAtMs <= 0 { return }
+    let age = clock.now().unixMilli() - pendingShareGuideAtMs
+    pendingShareGuideAtMs = 0
+    if age >= 0 && age <= 120000 { maybePromptShareGuide() }
+  }
+  pub async fn startUpdateDownload(info: mygo_core.AppUpdateInfo) -> mygo_core.CallResult = await bridgeStartAppUpdateDownload(info.latestVersion, info.downloadUrl, info.checksumUrl, info.apkAssetName)
   pub fn cancelUpdateDownload() { bridgeCancelAppUpdateDownload() }
-  pub fn installDownloadedUpdate(openSettingsIfDenied: bool = false) -> mygo_core.CallResult =
-    bridgeInstallDownloadedAppUpdate(openSettingsIfDenied)
+  pub fn installDownloadedUpdate(openSettingsIfDenied: bool = false) -> mygo_core.CallResult = bridgeInstallDownloadedAppUpdate(openSettingsIfDenied)
 
   pub async fn watchAppUpdateDownloadLoop() {
     var prevStatus = updateDownload.status
-    do {
-      let host = try mygo_core.MyGoHost()
-      try await host.watchAppUpdateDownload(st => {
-        let justFinished = (prevStatus == "downloading" || prevStatus == "verifying") && st.status == "ready"
-        prevStatus = st.status
-        updateDownload = st
-        if justFinished && updateSheetOpen { let _ = bridgeInstallDownloadedAppUpdate(false) }
-      })
-    } catch _ {}
+    await bridgeWatchAppUpdateDownload(st => {
+      let justFinished = (prevStatus == "downloading" || prevStatus == "verifying") && st.status == "ready"
+      prevStatus = st.status; updateDownload = st
+      if justFinished && updateSheetOpen { let _ = bridgeInstallDownloadedAppUpdate(false) }
+    })
   }
 
   /// Checks GitHub Releases for app updates. When `force` is false, native ETag/24h cache avoids redundant traffic.
@@ -399,18 +397,17 @@ pub store AppStore {
     do { locale.set(tag) } catch _ {}
     bridgeSetLanguage(effectiveBridgeLanguage()); contentGeneration += 1
   }
-
-  pub async fn resolveArtwork(pluginId: string, url: string, sizePx: int = 300) -> string =
-    await bridgeResolveArtwork(pluginId, url, sizePx)
+  pub async fn resolveArtwork(pluginId: string, url: string, sizePx: int = 300) -> string = await bridgeResolveArtwork(pluginId, url, sizePx)
 
   // ---- Marketplace & deep links -------------------------------------------
-
-  /// Handles incoming mygo-music:// deep links (ignoring native auth-complete).
+  pub fn openSharedTrack(ref: models.ShareTrackRef) { sharedSearchTarget = ref; sharedSearchTick += 1; activeTabIndex = 1; closeUtility() }
+  pub fn clearSharedSearchTarget() { sharedSearchTarget = none }
   pub async fn handleDeepLink(url: string) -> mygo_core.CallResult {
-    if models.isAuthCompleteLink(url) { return mygo_core.CallResult(ok: true, code: "", message: "", data: "") }
+    if models.isAuthCompleteLink(url) { return okCallResult() }
     lastDeepLink = url
+    if let shared = models.parseShareLink(url, shareServiceUrl) { openSharedTrack(shared); return okCallResult() }
     let repo = models.repoFromLink(url)
-    return if !repo.isEmpty() { await fetchRepo(repo) } else { mygo_core.CallResult(ok: true, code: "", message: "", data: "") }
+    return if !repo.isEmpty() { await fetchRepo(repo) } else { okCallResult() }
   }
 
   pub async fn searchCommunity(query: string, page: int = 1) -> mygo_core.CallResult {

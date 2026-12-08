@@ -1,0 +1,378 @@
+import std/url
+
+let shareWebOrigin = "https://share.asuka-mujica.rei.ci"
+let shareWebPath = "/s"
+let shareMaxTitle = 80
+let shareMaxArtist = 60
+let shareMaxAlbum = 80
+let shareMaxDurationSec = 86400
+
+/// Stateless cross-source track reference carried by a shareable search link.
+pub struct ShareTrackRef {
+  title: string = ""
+  artist: string = ""
+  album: string = ""
+  durationSec: int = 0
+}
+
+fn isControlOrBidi(cp: int) -> bool {
+  if cp < 0x20 || cp == 0x7F || (cp >= 0x80 && cp <= 0x9F) { return true }
+  if (cp >= 0x202A && cp <= 0x202E) || (cp >= 0x2066 && cp <= 0x2069) { return true }
+  return false
+}
+
+fn isUrlEndChar(c: char) -> bool {
+  if c.isWhitespace() { return true }
+  let cp = c.code()
+  if isControlOrBidi(cp) { return true }
+  return c == '<' || c == '>' || c == '"' || c == '\'' || c == ')' || c == ']' || c == '}'
+}
+
+fn matchAsciiPrefixAt(cs: [char], idx: int, target: [char]) -> bool {
+  if idx + target.count() > cs.count() { return false }
+  for j in 0..<target.count() {
+    if cs[idx + j].lower() != target[j] { return false }
+  }
+  return true
+}
+
+let httpPrefixChars = "http://".chars()
+let httpsPrefixChars = "https://".chars()
+
+fn stripEmbeddedUrls(raw: string) -> string {
+  let cs = raw.chars()
+  var out = ""
+  var i = 0
+  while i < cs.count() {
+    if matchAsciiPrefixAt(cs, i, httpsPrefixChars) || matchAsciiPrefixAt(cs, i, httpPrefixChars) {
+      while i < cs.count() && !isUrlEndChar(cs[i]) { i += 1 }
+      out += " "
+    } else {
+      out += cs[i]
+      i += 1
+    }
+  }
+  return out
+}
+
+fn sanitizeShareField(raw: string, maxChars: int) -> string {
+  var cleaned = ""
+  for c in raw {
+    if c == '\r' || c == '\n' || c == '\t' || c.code() == 0x3000 {
+      cleaned += " "
+    } else if !isControlOrBidi(c.code()) {
+      cleaned += c
+    }
+  }
+  let noUrls = stripEmbeddedUrls(cleaned)
+  var collapsed = ""
+  var prevSpace = true
+  for c in noUrls {
+    if c.isWhitespace() {
+      if !prevSpace { collapsed += " "; prevSpace = true }
+    } else {
+      collapsed += c
+      prevSpace = false
+    }
+  }
+  let trimmed = collapsed.trim()
+  if trimmed.count() <= maxChars { return trimmed }
+  return trimmed.slice(0, maxChars).trim()
+}
+
+fn clampDurationSec(sec: int) -> int = min(shareMaxDurationSec, max(0, sec))
+
+let hexDigits = "0123456789ABCDEF".chars()
+
+fn isRfc3986Unreserved(cp: int) -> bool {
+  if (cp >= 0x41 && cp <= 0x5A) || (cp >= 0x61 && cp <= 0x7A) || (cp >= 0x30 && cp <= 0x39) { return true }
+  return cp == 0x2D || cp == 0x5F || cp == 0x2E || cp == 0x7E
+}
+
+fn pctByte(b: int) -> string = "%{hexDigits[(b / 16) % 16]}{hexDigits[b % 16]}"
+
+/// Standard RFC 3986 UTF-8 percent-encoding (space encoded as %20, unreserved A-Z a-z 0-9 - _ . ~ kept).
+fn encodeShareParam(raw: string) -> string {
+  var out = ""
+  for c in raw {
+    let cp = c.code()
+    if isRfc3986Unreserved(cp) {
+      out += c
+    } else if cp <= 0x7F {
+      out += pctByte(cp)
+    } else if cp <= 0x7FF {
+      out += pctByte(0xC0 + (cp / 64))
+      out += pctByte(0x80 + (cp % 64))
+    } else if cp <= 0xFFFF {
+      out += pctByte(0xE0 + (cp / 4096))
+      out += pctByte(0x80 + ((cp / 64) % 64))
+      out += pctByte(0x80 + (cp % 64))
+    } else if cp <= 0x10FFFF {
+      out += pctByte(0xF0 + (cp / 262144))
+      out += pctByte(0x80 + ((cp / 4096) % 64))
+      out += pctByte(0x80 + ((cp / 64) % 64))
+      out += pctByte(0x80 + (cp % 64))
+    }
+  }
+  return out
+}
+
+fn isHexChar(c: char) -> bool {
+  let cp = c.code()
+  return (cp >= 0x30 && cp <= 0x39) || (cp >= 0x41 && cp <= 0x46) || (cp >= 0x61 && cp <= 0x66)
+}
+
+fn decodeShareParam(raw: string) -> string {
+  if let decoded = url.unescape(raw) { return decoded }
+  let cs = raw.chars()
+  var repaired = ""
+  var i = 0
+  while i < cs.count() {
+    if cs[i] == '%' && !(i + 2 < cs.count() && isHexChar(cs[i + 1]) && isHexChar(cs[i + 2])) {
+      repaired += "%25"
+    } else {
+      repaired += cs[i]
+    }
+    i += 1
+  }
+  return url.unescape(repaired) ?? raw.replace("+", " ")
+}
+
+/// Returns the built-in official share service base URL.
+pub fn defaultShareServiceBase() -> string = shareWebOrigin
+
+fn isValidHostLabel(label: string) -> bool {
+  if label.isEmpty() || label.hasPrefix("-") || label.hasSuffix("-") { return false }
+  for c in label {
+    let cp = c.code()
+    let ok = (cp >= 0x61 && cp <= 0x7A) || (cp >= 0x30 && cp <= 0x39) || cp == 0x2D
+    if !ok { return false }
+  }
+  return true
+}
+
+fn parseValidAuthority(rawAuth: string) -> string? {
+  let auth = rawAuth.lower()
+  if auth.isEmpty() || auth.contains("@") { return none }
+  var host = auth
+  var portPart = ""
+  if let colon = auth.find(":") {
+    host = auth.byteSlice(0, colon)
+    let portStr = auth.byteSlice(colon + 1)
+    if portStr.isEmpty() || portStr.contains(":") { return none }
+    for c in portStr {
+      let cp = c.code()
+      if cp < 0x30 || cp > 0x39 { return none }
+    }
+    let port = portStr.toInt() ?? 0
+    if port < 1 || port > 65535 { return none }
+    portPart = if port == 443 { "" } else { ":{port}" }
+  }
+  if host.isEmpty() || !host.contains(".") { return none }
+  for label in host.split(".") {
+    if !isValidHostLabel(label) { return none }
+  }
+  return "{host}{portPart}"
+}
+
+fn isValidPathSegment(seg: string) -> bool {
+  if seg.isEmpty() || seg == "." || seg == ".." { return false }
+  let cs = seg.chars()
+  var i = 0
+  while i < cs.count() {
+    let c = cs[i]
+    let cp = c.code()
+    if cp <= 0x20 || cp >= 0x7F || isControlOrBidi(cp) { return false }
+    if c == '?' || c == '#' || c == '\\' || c == '<' || c == '>' || c == '"' || c == '\'' { return false }
+    if c == '%' {
+      if !(i + 2 < cs.count() && isHexChar(cs[i + 1]) && isHexChar(cs[i + 2])) { return false }
+      i += 3
+      continue
+    }
+    i += 1
+  }
+  let decoded = url.unescape(seg) else { return false }
+  if decoded == "." || decoded == ".." || decoded.contains("/") || decoded.contains("\\") { return false }
+  return true
+}
+
+/// Validates and normalizes an HTTPS share service base URL (blank returns "" for default; invalid returns none).
+/// Strips trailing slashes and an optional trailing "/s" endpoint suffix so either base or endpoint URLs work.
+pub fn normalizeShareServiceBase(raw: string) -> string? {
+  let trimmed = raw.trim()
+  if trimmed.isEmpty() { return "" }
+  if !trimmed.hasPrefix("https://", ignoreCase: true) { return none }
+  for c in trimmed {
+    if c.isWhitespace() || isControlOrBidi(c.code()) || c == '?' || c == '#' || c == '\\' { return none }
+  }
+  let rest = trimmed.byteSlice(8)
+  if rest.isEmpty() { return none }
+  var rawAuth = rest
+  var rawPath = ""
+  if let slash = rest.find("/") {
+    rawAuth = rest.byteSlice(0, slash)
+    rawPath = rest.byteSlice(slash)
+  }
+  let auth = parseValidAuthority(rawAuth) else { return none }
+  var cleanPath = ""
+  if !rawPath.isEmpty() {
+    var trimmedPath = rawPath
+    while trimmedPath.hasSuffix("/") { trimmedPath = trimmedPath.slice(0, trimmedPath.count() - 1) }
+    if !trimmedPath.isEmpty() {
+      let segs = trimmedPath.slice(1).split("/")
+      var kept: [string] = []
+      for seg in segs {
+        if !isValidPathSegment(seg) { return none }
+        kept.push(seg)
+      }
+      if let last = kept.last(), last.lower() == "s" { let _ = kept.pop() }
+      if !kept.isEmpty() { cleanPath = "/{kept.joined(separator: "/")}" }
+    }
+  }
+  return "https://{auth}{cleanPath}"
+}
+
+/// Resolves the effective HTTPS share service base URL, falling back to the official default when blank or invalid.
+pub fn resolveShareServiceBase(raw: string) -> string {
+  if let norm = normalizeShareServiceBase(raw), !norm.isEmpty() { return norm }
+  return shareWebOrigin
+}
+
+/// Returns the active share service host (plus optional subpath) without the https:// scheme for compact UI display.
+pub fn shareServiceDisplayHost(raw: string) -> string {
+  let base = resolveShareServiceBase(raw)
+  return if base.hasPrefix("https://", ignoreCase: true) { base.byteSlice(8) } else { base }
+}
+
+/// Builds a stateless shareable search URL carrying only sanitized metadata (never cover URLs or plugin/track IDs).
+pub fn buildShareUrl(title: string, artist: string, album: string = "", durationMs: int = 0, serviceBase: string = "") -> string {
+  let t = sanitizeShareField(title, shareMaxTitle)
+  if t.isEmpty() { return "" }
+  let a = sanitizeShareField(artist, shareMaxArtist)
+  let alb = sanitizeShareField(album, shareMaxAlbum)
+  let durSec = clampDurationSec(durationMs / 1000)
+  var parts: [string] = ["title={encodeShareParam(t)}"]
+  if !a.isEmpty() { parts.push("artist={encodeShareParam(a)}") }
+  if !alb.isEmpty() { parts.push("album={encodeShareParam(alb)}") }
+  if durSec > 0 { parts.push("duration={durSec}") }
+  let qs = parts.joined(separator: "&")
+  let base = resolveShareServiceBase(serviceBase)
+  return "{base}{shareWebPath}?{qs}"
+}
+
+/// Formats a two-line human-readable share message: title/artist summary followed by the percent-encoded share URL.
+pub fn formatShareMessage(title: string, artist: string, album: string = "", durationMs: int = 0, serviceBase: string = "") -> string {
+  let t = sanitizeShareField(title, shareMaxTitle)
+  if t.isEmpty() { return "" }
+  let a = sanitizeShareField(artist, shareMaxArtist)
+  let link = buildShareUrl(t, a, album, durationMs, serviceBase)
+  if link.isEmpty() { return "" }
+  let headline = if !a.isEmpty() { "{t} — {a}" } else { t }
+  return "{headline}\n{link}"
+}
+
+let shareLinkPrefixes: [string] = [
+  "https://share.asuka-mujica.rei.ci/s?",
+  "https://share.asuka-mujica.rei.ci/s/?",
+  "asuka-mujica://share?",
+  "asuka-mujica://share/?",
+  "asuka-mujica://search?",
+  "asuka-mujica://search/?",
+  "mygo-music://search?",
+  "mygo-music://search/?",
+]
+
+struct ExtractedShareQuery {
+  query: string
+  allowQFallback: bool
+}
+
+fn stripFragment(raw: string) -> string {
+  if let hash = raw.find("#") { return raw.byteSlice(0, hash) }
+  return raw
+}
+
+fn unwrapToken(rawToken: string) -> string {
+  var token = rawToken.trim()
+  if ((token.hasPrefix("<") && token.hasSuffix(">")) || (token.hasPrefix("(") && token.hasSuffix(")"))) && token.count() > 2 {
+    token = token.slice(1, token.count() - 1).trim()
+  }
+  return token
+}
+
+fn extractQueryFromToken(rawToken: string, customBase: string, allowAnyHttpsShare: bool) -> ExtractedShareQuery? {
+  let token = unwrapToken(rawToken)
+  if !customBase.isEmpty() && customBase != shareWebOrigin {
+    for suffix in ["/s?", "/s/?"] {
+      let pref = "{customBase}{suffix}"
+      if token.hasPrefix(pref, ignoreCase: true) {
+        return ExtractedShareQuery(query: stripFragment(token.slice(pref.count())), allowQFallback: true)
+      }
+    }
+  }
+  for prefix in shareLinkPrefixes {
+    if token.hasPrefix(prefix, ignoreCase: true) {
+      return ExtractedShareQuery(query: stripFragment(token.slice(prefix.count())), allowQFallback: true)
+    }
+  }
+  if allowAnyHttpsShare && token.hasPrefix("https://", ignoreCase: true) {
+    if let qPos = token.find("?") {
+      let beforeQuery = token.byteSlice(0, qPos)
+      let lowerBefore = beforeQuery.lower()
+      if (lowerBefore.hasSuffix("/s") || lowerBefore.hasSuffix("/s/")) && normalizeShareServiceBase(beforeQuery).isSome() {
+        return ExtractedShareQuery(query: stripFragment(token.byteSlice(qPos + 1)), allowQFallback: false)
+      }
+    }
+  }
+  return none
+}
+
+fn findShareQuery(raw: string, customBase: string, allowAnyHttpsShare: bool) -> ExtractedShareQuery? {
+  let trimmed = raw.trim()
+  if trimmed.isEmpty() { return none }
+  let hasNewline = trimmed.contains("\n") || trimmed.contains("\r")
+  if !allowAnyHttpsShare && !hasNewline {
+    if let direct = extractQueryFromToken(trimmed, customBase, false) { return direct }
+  }
+  for tok in trimmed.fields() {
+    if let matched = extractQueryFromToken(tok, customBase, allowAnyHttpsShare) { return matched }
+  }
+  return none
+}
+
+/// Parses an Asuka Mujica web share URL, configured custom/third-party share URL, private share/search scheme,
+/// or legacy mygo-music://search link (including multi-line share messages pasted into the search box).
+pub fn parseShareLink(raw: string, customServiceBase: string = "", allowAnyHttpsShare: bool = false) -> ShareTrackRef? {
+  let customBase = normalizeShareServiceBase(customServiceBase) ?? ""
+  let extracted = findShareQuery(raw, customBase, allowAnyHttpsShare) else { return none }
+  var rawTitle = ""
+  var rawArtist = ""
+  var rawAlbum = ""
+  var rawDuration = ""
+  var rawQ = ""
+  for field in extracted.query.split("&") {
+    if field.isEmpty() { continue }
+    let eq = field.find("=")
+    let key = (if let pos = eq { decodeShareParam(field.byteSlice(0, pos)) } else { decodeShareParam(field) }).trim().lower()
+    let val = if let pos = eq { decodeShareParam(field.byteSlice(pos + 1)) } else { "" }
+    match key {
+      "title" => { if rawTitle.isEmpty() { rawTitle = val } }
+      "artist" => { if rawArtist.isEmpty() { rawArtist = val } }
+      "album" => { if rawAlbum.isEmpty() { rawAlbum = val } }
+      "duration" => { if rawDuration.isEmpty() { rawDuration = val } }
+      "q" => { if rawQ.isEmpty() { rawQ = val } }
+      _ => {}
+    }
+  }
+  let chosenTitle = if !rawTitle.trim().isEmpty() { rawTitle } else if extracted.allowQFallback { rawQ } else { "" }
+  let title = sanitizeShareField(chosenTitle, shareMaxTitle)
+  if title.isEmpty() { return none }
+  let artist = sanitizeShareField(rawArtist, shareMaxArtist)
+  let album = sanitizeShareField(rawAlbum, shareMaxAlbum)
+  let parsedDur = rawDuration.trim().toInt() ?? 0
+  let durationSec = if parsedDur > 0 { clampDurationSec(parsedDur) } else { 0 }
+  return ShareTrackRef(title: title, artist: artist, album: album, durationSec: durationSec)
+}
+
+/// Builds the readable search query string from a parsed ShareTrackRef.
+pub fn shareSearchQuery(ref: ShareTrackRef) -> string = "{ref.title} {ref.artist}".trim()

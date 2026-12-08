@@ -59,6 +59,33 @@
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density"
             android:theme="@style/Theme.AppCompat.DayNight.NoActionBar" />
 
+        <!-- Manifest Merger entry attaching Asuka Mujica's isolated share scheme
+             and Android App Links to the host AsukaActivity (keeping asuka.toml's
+             mygo-music:// scheme untouched for upstream compatibility). -->
+        <activity
+            android:name="dev.asuka.AsukaActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="asuka-mujica" />
+            </intent-filter>
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="https"
+                    android:host="share.asuka-mujica.rei.ci"
+                    android:path="/s" />
+                <data
+                    android:scheme="https"
+                    android:host="share.asuka-mujica.rei.ci"
+                    android:path="/s/" />
+            </intent-filter>
+        </activity>
+
         <!-- Scopes read-only content:// URIs for verified in-app APK updates under cacheDir/app-updates/. -->
         <provider
             android:name="mygo_core.runtime.AppUpdateFileProvider"

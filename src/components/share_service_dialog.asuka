@@ -1,0 +1,165 @@
+import ../models
+import ../theme
+import ../stores
+
+/// Flat, centered Material 3 dialog for configuring an optional third-party HTTPS
+/// share service endpoint (no card-inside-card nesting).
+pub component ShareServiceDialog(open: bool) {
+  use app: stores.AppStore
+  event dismiss
+
+  let env = environment()
+  let surfaceBg = theme.hexColor(app.themeTokens.surfaceContainerHigh, .secondaryBackground)
+  let fieldBg = theme.hexColor(app.themeTokens.surfaceContainerHighest, .secondaryBackground)
+  let borderCol = theme.hexColor(app.themeTokens.outlineVariant, .separator).opacity(0.35)
+  let variantColor = theme.hexColor(app.themeTokens.onSurfaceVariant, .secondaryLabel)
+  let primaryColor = theme.hexColor(app.themeTokens.primary, .accent)
+  let errorColor = theme.hexColor(app.themeTokens.error, .red)
+  let availW = max(240.0, env.width - env.safeLeft - env.safeRight - 32.0)
+  let dialogW = min(340.0, availW)
+  let scrimRef = Ref()
+  let inputRef = Ref()
+  let savedToast = tr.settingsShareServiceSaved()
+  let resetToast = tr.settingsShareServiceResetDone()
+  let invalidMsg = tr.settingsShareServiceInvalid()
+
+  state mounted = peek(open)
+  state laidOut = peek(open)
+  state shown = peek(open)
+  state draft = ""
+  state focused = false
+  state errorText = ""
+
+  task((open, laidOut, env.reduceMotion)) {
+    if open {
+      if !mounted { draft = app.shareServiceUrl; errorText = "" }
+      mounted = true
+      if !laidOut {
+        let waitLayout = models.scaledMotionWaitMs(48, app.animatorDurationScale(), env.reduceMotion)
+        if waitLayout > 0 { await sleep(waitLayout * 1ms) }
+      }
+      if open && !shown {
+        let settleWait = models.scaledMotionWaitMs(16, app.animatorDurationScale(), env.reduceMotion)
+        if settleWait > 0 { await sleep(settleWait * 1ms) }
+        if open { animate(theme.motion(theme.menuOpen, env.reduceMotion)) { shown = true } }
+      }
+    } else if mounted {
+      inputRef.blur()
+      animate(theme.motion(theme.menuClose, env.reduceMotion)) { shown = false }
+      let closeWait = models.scaledMotionWaitMs(160, app.animatorDurationScale(), env.reduceMotion)
+      if closeWait > 0 { await sleep(closeWait * 1ms) }
+      if !open { mounted = false; laidOut = false; errorText = "" }
+    }
+  }
+
+  task(draft) {
+    if !errorText.isEmpty() { errorText = "" }
+  }
+
+  fn submitDraft() {
+    inputRef.blur()
+    app.haptic("tick")
+    if !app.setShareServiceUrl(draft) {
+      errorText = invalidMsg
+      return
+    }
+    errorText = ""
+    draft = app.shareServiceUrl
+    emit dismiss
+    snackbar(if app.shareServiceUrl.isEmpty() { resetToast } else { savedToast })
+  }
+
+  fn resetToDefault() {
+    inputRef.blur()
+    app.haptic("tick")
+    let _ = app.setShareServiceUrl("")
+    draft = ""
+    errorText = ""
+    emit dismiss
+    snackbar(resetToast)
+  }
+
+  Overlay {
+    open: mounted; side: .center; offset: 0; edgeGap: 0; modal: open
+    dismissOn: [.outsidePress, .escape, .back]
+    on change(o) { if !o && open { inputRef.blur(); emit dismiss } }
+    backdrop {
+      View {
+        ref: scrimRef
+        absolute: true; left: 0; right: 0; top: 0; bottom: 0
+        background: if env.dark { #00000072 } else { #00000032 }
+        opacity: if scrimRef.pressed { if shown { 1.0 } else { 0.0 } } else if shown { 1.0 } else { 0.0 }
+        on press { if open { inputRef.blur(); emit dismiss } }
+      }
+    }
+    Column {
+      width: dialogW; padding: [20, 20, 18, 20]; gap: 12; radius: 24; clip: true
+      on layout(frame) { if frame.width > 0.0 && frame.height > 0.0 && !laidOut { laidOut = true } }
+      background: surfaceBg; border: 0.75; borderColor: borderCol
+      shadow: Shadow(color: if env.dark { #00000078 } else { #00000024 }, radius: 24, x: 0, y: 12)
+      label: tr.settingsShareService(); a11yHidden: !open; disabled: !open
+      opacity: if shown { 1.0 } else { 0.0 }
+      transform: Transform(scale: if shown || env.reduceMotion { 1.0 } else { 0.92 })
+
+      Row {
+        gap: 8; align: .center
+        Symbol("link") { width: 18; height: 18; color: primaryColor }
+        Text(tr.settingsShareService()) {
+          grow: 1; minWidth: 0; lines: 1; font: Font(size: 17, weight: .semibold)
+        }
+        IconControl("xmark", tr.actionClose()) {
+          size: 36; glyphSize: 15; fg: variantColor; margin: [0, -8, 0, 0]
+          on activate { app.haptic("tick"); inputRef.blur(); emit dismiss }
+        }
+      }
+
+      Text(tr.settingsShareServiceHint()) { lines: 1; font: Font(size: 13); color: variantColor }
+
+      Row {
+        minHeight: 48; padding: [0, 14]; gap: 6; radius: 14; align: .center
+        background: fieldBg
+        border: if !errorText.isEmpty() || focused { 1.5 } else { 0.0 }
+        borderColor: if !errorText.isEmpty() { errorColor } else { primaryColor }
+        TextField {
+          ref: inputRef; bind text: draft; bind focused: focused
+          plain: true; grow: 1; returnKey: .done; font: Font(size: 14)
+          placeholder: tr.settingsShareServicePlaceholder()
+          on submit { submitDraft() }
+        }
+        if !draft.isEmpty() {
+          IconControl("xmark.circle.fill", tr.searchClear()) {
+            size: 32; glyphSize: 16; fg: variantColor
+            on activate { app.haptic("tick"); draft = "" }
+          }
+        }
+      }
+
+      if !errorText.isEmpty() {
+        Text(errorText) { lines: 2; font: Font(size: 12); color: errorColor }
+      } else {
+        Text(tr.settingsShareServiceDefaultLabel(host: models.shareServiceDisplayHost(""))) {
+          lines: 1; font: Font(size: 12); color: variantColor
+        }
+      }
+
+      Row {
+        margin: [4, 0, 0, 0]; gap: 10
+        if !app.shareServiceUrl.isEmpty() {
+          Button(tr.settingsShareServiceReset()) {
+            grow: 1; radius: 14; variant: .tinted; minHeight: 44
+            on press { resetToDefault() }
+          }
+        } else {
+          Button(tr.actionCancel()) {
+            grow: 1; radius: 14; variant: .tinted; minHeight: 44
+            on press { app.haptic("tick"); inputRef.blur(); emit dismiss }
+          }
+        }
+        Button(tr.settingsSave()) {
+          grow: 1; radius: 14; variant: .filled; minHeight: 44
+          on press { submitDraft() }
+        }
+      }
+    }
+  }
+}

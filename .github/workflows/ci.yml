@@ -57,6 +57,9 @@ jobs:
         working-directory: go/mygo-bridge
         run: go test -v ./...
 
+      - name: Share worker unit tests
+        run: node --test share-worker/test/worker.test.mjs
+
       - name: Install Android NDK ${{ env.ANDROID_NDK_VERSION }}
         run: |
           SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"

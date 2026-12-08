@@ -190,8 +190,28 @@ component RootShell {
   }
   task("{linkTick}|{app.initialized}") {
     if app.initialized && !link.isEmpty() {
-      let r = await app.handleDeepLink(link)
+      let pending = link
+      link = ""
+      let r = await app.handleDeepLink(pending)
       if !r.ok && r.code != "cancelled" { snackbar(stores.formatError(r.code, r.message)) }
+    }
+  }
+  task(app.sharedSearchTick) {
+    if app.sharedSearchTick > 0 {
+      if player.nowPlayingOpen { player.nowPlayingOpen = false }
+      if player.sheetPullActive { player.cancelSheetPull() }
+      if app.addSourceOpen { app.addSourceOpen = false }
+      if app.aboutSheetOpen { app.aboutSheetOpen = false }
+      if app.updateSheetOpen { app.updateSheetOpen = false }
+      if app.shareGuideOpen { app.shareGuideOpen = false }
+      if app.pendingInstall.isSome() && !app.pendingBusy { app.discardPending() }
+    }
+  }
+  task(app.delayedShareGuideTick) {
+    if app.delayedShareGuideTick > 0 {
+      let expectedTick = app.delayedShareGuideForTick
+      await sleep(260ms)
+      if expectedTick == app.sharedSearchTick && !app.shareDialogActive { app.maybePromptShareGuide() }
     }
   }
   task { await app.watchSignInLoop() }
@@ -214,6 +234,8 @@ component RootShell {
       isForeground = true
       app.refreshThemeTokens(env.dark)
       app.refreshBatteryOptimization()
+      app.refreshShareAppLinks()
+      app.consumePendingShareGuide()
       if app.updateDownload.status == "permissionRequired" { let _ = app.installDownloadedUpdate(false) }
     } else if l == .background {
       isForeground = false
@@ -321,6 +343,7 @@ component RootShell {
     Sheet { detents: [.fit]; grabber: true; open: app.pendingInstall.isSome(); dismissible: !app.pendingBusy; on dismiss { if !app.pendingBusy { app.discardPending() } }; screens.InstallConfirmation() }
     components.UpdateAvailableSheet()
     components.AboutAppDialog()
+    components.ShareLinkGuideDialog()
   }
 }
 app { provide stores.AppStore(); provide stores.PlayerStore(); RootShell() }

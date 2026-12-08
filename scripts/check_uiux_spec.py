@@ -197,14 +197,23 @@ def audit_color_layout_and_motion(audit: Audit) -> None:
     audit.check("UX-COLOR-01", color_ok, "Monet dynamicColor, dual crimson like-heart, rounded Snackbars & PopupMenus")
 
     # UX-LAYOUT-06: Centered Overlay dialogs, no Scroll { maxHeight }, scrim ripple suppression.
+    modal_files = (
+        ("about_sheet.asuka", about_src),
+        ("update_sheet.asuka", update_src),
+        ("share_link_guide_dialog.asuka", read_text("src/components/share_link_guide_dialog.asuka")),
+        ("share_service_dialog.asuka", read_text("src/components/share_service_dialog.asuka")),
+        ("shared_track_dialog.asuka", read_text("src/components/shared_track_dialog.asuka")),
+    )
     layout_issues: list[str] = []
-    for name, src in (("about_sheet.asuka", about_src), ("update_sheet.asuka", update_src)):
+    for name, src in modal_files:
         if "Overlay {" not in src or "side: .center" not in src:
             layout_issues.append(f"{name} must use centered Overlay")
         if re.search(r"Scroll\s*\{[^}]*maxHeight", src, re.S):
             layout_issues.append(f"{name} uses forbidden Scroll {{ maxHeight }} inside Overlay")
         if "scrimRef.pressed" not in src:
             layout_issues.append(f"{name} missing scrimRef.pressed ripple suppression")
+        if "a11yHidden: !open" not in src or "disabled: !open" not in src:
+            layout_issues.append(f"{name} missing closing-animation a11y/touch guard")
     if "notesFade" not in update_src:
         layout_issues.append("update_sheet.asuka missing bottom gradient fade mask for notes scroll")
     audit.check(
@@ -224,7 +233,7 @@ def audit_color_layout_and_motion(audit: Audit) -> None:
 
     # UX-MOTION-02 / UX-MOTION-05: In-place modal scale+fade & choreographed update footer motion.
     motion_issues: list[str] = []
-    for name, src in (("about_sheet.asuka", about_src), ("update_sheet.asuka", update_src)):
+    for name, src in modal_files:
         if "theme.menuOpen" not in src or "theme.menuClose" not in src:
             motion_issues.append(f"{name} missing menuOpen/menuClose in-place animation")
     for token, desc in (
@@ -316,12 +325,111 @@ def audit_player_updater_and_modularity(audit: Audit) -> None:
     )
 
 
+def audit_geometry_invariants(audit: Audit) -> None:
+    # UX-GEO-01: Artwork corner-mounted circular badges must match host corner curvature,
+    # use an opaque cutout ring (1.5-2.0dp), and keep safe bottom/right clearance against clipping.
+    geo1_issues: list[str] = []
+    tr_src = read_text("src/components/track_row.asuka")
+    art_m = re.search(r"Artwork\([^\n]*\)\s*\{[^}]*size:\s*([0-9.]+)\s*;\s*cornerRadius:\s*([0-9.]+)", tr_src)
+    badge_m = re.search(
+        r"absolute:\s*true\s*;\s*bottom:\s*-([0-9.]+)\s*;\s*right:\s*-([0-9.]+)\s*;"
+        r"\s*width:\s*([0-9.]+)\s*;\s*height:\s*([0-9.]+)\s*;\s*radius:\s*([0-9.]+)",
+        tr_src,
+    )
+    ring_m = re.search(r"border:\s*([0-9.]+)\s*;\s*borderColor:\s*([^\n]+)", tr_src)
+    row_m = re.search(
+        r"ref:\s*rowRef\s*\n\s*minHeight:\s*if\s+hideCover\s*\{\s*[0-9.]+\s*\}\s*else\s*\{\s*([0-9.]+)\s*\}"
+        r"[^\n]*\n[^\n]*gap:\s*(?:if\s+hideCover\s*\{\s*[0-9.]+\s*\}\s*else\s*\{\s*([0-9.]+)\s*\}|([0-9.]+))",
+        tr_src,
+    )
+    if not (art_m and badge_m and ring_m and row_m):
+        geo1_issues.append("track_row.asuka missing parseable Artwork/badge/row geometry tokens")
+    else:
+        s_dp, r_c = float(art_m.group(1)), float(art_m.group(2))
+        p_bot, p_right = float(badge_m.group(1)), float(badge_m.group(2))
+        d_w, d_h, rad = float(badge_m.group(3)), float(badge_m.group(4)), float(badge_m.group(5))
+        ring_w, ring_expr = float(ring_m.group(1)), ring_m.group(2)
+        row_h = float(row_m.group(1))
+        row_gap = float(row_m.group(2) or row_m.group(3))
+        if abs(d_w - d_h) > 0.1 or abs(rad - d_w / 2.0) > 0.1:
+            geo1_issues.append(f"badge must be circular (w={d_w}, h={d_h}, r={rad})")
+        if not (0.33 <= d_w / s_dp <= 0.42):
+            geo1_issues.append(f"badge diameter ratio {d_w/s_dp:.2f} outside [0.33, 0.42]")
+        r_in = (d_w - 2.0 * ring_w) / 2.0
+        if not (0.85 <= r_in / r_c <= 1.05):
+            geo1_issues.append(f"inner badge radius {r_in:.1f}dp vs cover corner {r_c:.1f}dp out of curvature band")
+        if not (1.5 <= ring_w <= 2.0) or ".opacity(" in ring_expr:
+            geo1_issues.append(f"cutout ring must be opaque 1.5-2.0dp (got {ring_w}dp)")
+        bot_clear = (row_h - s_dp) / 2.0 - p_bot
+        right_clear = row_gap - p_right
+        if bot_clear < 3.5:
+            geo1_issues.append(f"bottom clearance {bot_clear:.1f}dp < 3.5dp (risk of edge tangency or outline clip)")
+        if right_clear < 7.5:
+            geo1_issues.append(f"right clearance {right_clear:.1f}dp < 7.5dp (too close to neighbor column)")
+    audit.check(
+        "UX-GEO-01",
+        not geo1_issues,
+        "Artwork corner badge matches corner curvature with opaque cutout ring & safe clearances"
+        + ("" if not geo1_issues else f" ({'; '.join(geo1_issues)})"),
+    )
+
+    # UX-GEO-02: Pill SearchBar concentric symmetry, adaptive evenly-spread SearchTabBar & touch floors.
+    geo2_issues: list[str] = []
+    search_src = read_text("src/screens/search.asuka")
+    scope_src = read_text("src/screens/search_scope.asuka")
+    pill_m = re.search(
+        r"radius:\s*999\s*;\s*minHeight:\s*([0-9.]+)\s*;\s*padding:\s*\[\s*0\s*,\s*([0-9.]+)\s*,\s*0\s*,\s*([0-9.]+)\s*\]",
+        search_src,
+    )
+    if not pill_m:
+        geo2_issues.append("search pill missing explicit [0, right, 0, left] symmetric padding")
+    else:
+        pill_h, pad_r, pad_l = float(pill_m.group(1)), float(pill_m.group(2)), float(pill_m.group(3))
+        left_center = pad_l + 12.0
+        right_center = pad_r + 24.0
+        if abs(left_center - right_center) > 1.5:
+            geo2_issues.append(f"search pill icon centers asymmetric (L={left_center:.1f}dp vs R={right_center:.1f}dp)")
+        if abs(right_center - pill_h / 2.0) > 2.0:
+            geo2_issues.append(f"clear button center {right_center:.1f}dp not concentric with pill cap {pill_h/2:.1f}dp")
+    if not re.search(r'IconControl\("xmark",\s*tr\.searchClear\(\)\)\s*\{[^}]*onSurfaceVariant', search_src, re.S):
+        geo2_issues.append("search clear IconControl should match onSurfaceVariant ink")
+    if not re.search(r"minWidth:\s*(?:env\.width|targetRowMinW)", scope_src) or "justify: .spaceBetween" not in scope_src:
+        geo2_issues.append("SearchTabBar must evenly spread across full width when fitting")
+    ctx_btn = re.search(r'IconControl\("xmark",\s*tr\.searchSharedDismiss\(\)\)\s*\{[^}]*size:\s*([0-9.]+)', scope_src, re.S)
+    if not ctx_btn or float(ctx_btn.group(1)) < 32.0:
+        geo2_issues.append("SharedContextRow dismiss IconControl touch size must stay >= 32dp")
+    audit.check(
+        "UX-GEO-02",
+        not geo2_issues,
+        "Search pill concentric symmetry, adaptive evenly-spread tabs & eyebrow touch floors"
+        + ("" if not geo2_issues else f" ({'; '.join(geo2_issues)})"),
+    )
+
+    # UX-GEO-03: Flattened centered share modals free of decorative square icon boxes & recessed inputs.
+    geo3_issues: list[str] = []
+    for name in ("share_link_guide_dialog.asuka", "share_service_dialog.asuka", "shared_track_dialog.asuka"):
+        src = read_text(f"src/components/{name}")
+        if re.search(r"width:\s*(?:3[2-9]|4[0-4])\s*;\s*height:\s*(?:3[2-9]|4[0-4])[^}\n]*radius:\s*1[0-4][^}\n]*background:", src):
+            geo3_issues.append(f"{name} contains decorative square icon box")
+        if "border: 0.75" not in src or "surfaceContainerHigh" not in src:
+            geo3_issues.append(f"{name} diverges from unified M3 centered modal surface/border")
+    if "surfaceContainerHighest" not in read_text("src/components/share_service_dialog.asuka"):
+        geo3_issues.append("share_service_dialog.asuka input must use elevated surfaceContainerHighest")
+    audit.check(
+        "UX-GEO-03",
+        not geo3_issues,
+        "Flattened centered modals free of nested icon boxes & recessed input surfaces"
+        + ("" if not geo3_issues else f" ({'; '.join(geo3_issues)})"),
+    )
+
+
 def main() -> int:
     audit = Audit()
     audit_brand_and_docs(audit)
     audit_copy_and_changelogs(audit)
     audit_color_layout_and_motion(audit)
     audit_player_updater_and_modularity(audit)
+    audit_geometry_invariants(audit)
 
     for line in audit.passed:
         print(line)

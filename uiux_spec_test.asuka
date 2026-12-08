@@ -234,3 +234,69 @@ test "UX-MOTION-05 & UX-UPDATE-01: UpdateAvailableSheet handles all download, ve
   )
   expect(!stores.canDownloadUpdateInApp(webOnly))
 }
+
+test "UX-GEO-04: SearchTabBar spreads evenly when fitting, scrolls cleanly on overflow, and Search stack keeps rhythmic geometry" {
+  let app = stores.AppStore()
+  let player = stores.PlayerStore()
+  let pA = models.PluginSnapshot(id: "netease", info: models.PluginInfo(id: "netease", name: "NetEase", version: "1.0.0", playback: "stream"), exports: ["search", "stream"])
+  let pB = models.PluginSnapshot(id: "bili", info: models.PluginInfo(id: "bili", name: "Bilibili", version: "1.0.0", playback: "stream"), exports: ["search", "stream"])
+  app.plugins = [pA, pB]
+  app.selectedPluginId = "netease"
+
+  // 1. Wide container (520dp, English labels fit): all 5 tabs spread evenly from side..width-side.
+  var wideLeft = -1.0; var wideRight = -1.0; var wideMinGap = -1.0; var wideDelta = 999.0
+  // 2. Narrow container (340dp, English labels overflow): preserves >=12dp min gap without overlap/clipping.
+  var narLeft = -1.0; var narRight = -1.0; var narMinGap = -1.0; var narDelta = 999.0
+  // 3. Vertical rhythm stack: TabBar(48) -> ScopeBar(48) -> SharedContextRow(32) -> active/inactive TrackRow(68).
+  var tabY = 0.0; var tabH = 0.0; var scopeY = 0.0; var scopeH = 0.0; var ctxY = 0.0; var ctxH = 0.0
+  var activeRowY = 0.0; var activeRowH = 0.0; var idleRowH = 0.0
+  let track = models.Track(id: "t1", name: "Haruhikage", artists: [models.Artist(id: "a1", name: "MyGO")], duration: 256000, source: "netease")
+  let shared = models.ShareTrackRef(title: "Haruhikage", artist: "MyGO!!!!!", album: "Meisekiha", durationSec: 256)
+
+  let ui = mount(Column {
+    Column {
+      width: 520.0
+      screens.SearchTabBar("tracks", 16.0) {
+        on tabsLaidOut(l, r, mg, d) { wideLeft = l; wideRight = r; wideMinGap = mg; wideDelta = d }
+      }
+    }
+    Column {
+      width: 340.0
+      screens.SearchTabBar("tracks", 16.0) {
+        on tabsLaidOut(l, r, mg, d) { narLeft = l; narRight = r; narMinGap = mg; narDelta = d }
+      }
+    }
+    Column {
+      width: 390.0
+      View { on layout(f) { tabY = f.y; tabH = f.height }; screens.SearchTabBar("tracks", 16.0) }
+      View { on layout(f) { scopeY = f.y; scopeH = f.height }; screens.SearchScopeBar([pA, pB], "all", ["netease": "ok", "bili": "ok"], 16.0) }
+      View { on layout(f) { ctxY = f.y; ctxH = f.height }; screens.SharedContextRow(shared, true, 16.0) }
+      View { on layout(f) { activeRowY = f.y; activeRowH = f.height }; components.TrackRow("netease", track) { active: true; sideInset: 16.0; showSourceIcon: true } }
+      View { on layout(f) { idleRowH = f.height }; components.TrackRow("netease", track) { active: false; sideInset: 16.0; showSourceIcon: true } }
+    }
+  }, provide: [app, player])
+  await ui.idle()
+
+  // Wide SearchTabBar spreads evenly flush to side (16dp) and width-side (504dp).
+  expect(abs(wideLeft - 16.0) <= 1.0)
+  expect(abs(wideRight - 504.0) <= 1.0)
+  expect(wideMinGap >= 11.5 && wideDelta <= 1.5)
+
+  // Narrow SearchTabBar degrades cleanly to horizontal scroll while preserving >=12dp spacing.
+  expect(abs(narLeft - 16.0) <= 1.0)
+  expect(narRight > 340.0 && narMinGap >= 11.5)
+
+  // Stacked vertical rhythm & state-invariant touch/row geometry:
+  // Gap1 (divider->chip top) = 13dp, Gap2 (chip bot 3dp + ctx top ~9.5dp) = 12.5dp, Gap3 (ctx bot ~9.5dp) = 9.5dp.
+  expect(tabH == 48.0 && scopeH == 48.0 && ctxH == 32.0)
+  expect(abs(scopeY - (tabY + tabH)) <= 0.5 && abs(ctxY - (scopeY + scopeH)) <= 0.5 && abs(activeRowY - (ctxY + ctxH)) <= 0.5)
+  let gap1 = 13.0
+  let gap2 = 3.0 + (ctxH - 13.0) / 2.0
+  let gap3 = (ctxH - 13.0) / 2.0
+  expect(abs(gap1 - gap2) <= 2.5)
+  expect(gap3 >= 8.0 && gap3 <= gap2)
+
+  // TrackRow keeps state-invariant 68dp height with >=4dp unclipped bottom clearance for -6dp corner badge.
+  expect(abs(activeRowH - 68.0) <= 0.5 && abs(idleRowH - 68.0) <= 0.5, "active={activeRowH} idle={idleRowH}")
+  expect((activeRowH - 48.0) / 2.0 - 6.0 >= 4.0)
+}

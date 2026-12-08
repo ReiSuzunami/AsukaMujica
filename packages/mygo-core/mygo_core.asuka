@@ -255,6 +255,10 @@ pub platform interface MyGoHost {
   fn isBatteryOptimizationIgnored() -> bool
   /// Opens Android's battery optimization settings (or app details fallback); false if unhandled.
   fn openBatteryOptimizationSettings() -> bool
+  /// Whether Android App Links for the official share domain are verified or user-approved.
+  fn isShareAppLinkEnabled() -> bool
+  /// Opens Android's "Open by default" settings for this app (or app details fallback).
+  fn openShareAppLinkSettings() -> bool
 }
 
 /// Marketplace, GitHub discovery, 302 update checking, SAF local import, and atomic installation.

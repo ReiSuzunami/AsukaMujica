@@ -17,6 +17,16 @@ pub fn resolveSelectedPluginId(savedId: string, list: [models.PluginSnapshot]) -
   return list[0].id
 }
 
+pub fn okCallResult(data: string = "") -> mygo_core.CallResult =
+  mygo_core.CallResult(ok: true, code: "", message: "", data: data)
+
+fn normalizePersistedShareServiceUrl(raw: string) -> string {
+  if let norm = models.normalizeShareServiceBase(raw), !norm.isEmpty() && norm != models.defaultShareServiceBase() {
+    return norm
+  }
+  return ""
+}
+
 fn bridgeHaptic(kind: string) {
   do { let host = try mygo_core.MyGoHost(); try host.haptic(kind) } catch _ {}
 }
@@ -217,6 +227,14 @@ fn bridgeOpenBatteryOptimizationSettings() -> bool {
   do { let host = try mygo_core.MyGoHost(); return try host.openBatteryOptimizationSettings() } catch _ { return false }
 }
 
+fn bridgeIsShareAppLinkEnabled() -> bool {
+  do { let host = try mygo_core.MyGoHost(); return try host.isShareAppLinkEnabled() } catch _ { return false }
+}
+
+fn bridgeOpenShareAppLinkSettings() -> bool {
+  do { let host = try mygo_core.MyGoHost(); return try host.openShareAppLinkSettings() } catch _ { return false }
+}
+
 /// True when the release resolved a direct APK asset link eligible for in-app downloading.
 pub fn canDownloadUpdateInApp(info: mygo_core.AppUpdateInfo) -> bool {
   let u = info.downloadUrl.trim().lower()
@@ -334,4 +352,32 @@ async fn bridgeConfirmInstall(pendingId: string, dataMode: int) -> mygo_core.Cal
     let market = try mygo_core.MyGoMarket()
     return try await market.confirmInstall(pendingId, dataMode)
   } catch e { return failResult("internalError", e.message) }
+}
+
+async fn bridgeWatchDownloads(onUpdate: fn([mygo_core.DownloadItem]) -> void) {
+  do { let dl = try mygo_core.MyGoDownload(); try await dl.watchDownloads(onUpdate) } catch _ {}
+}
+
+async fn bridgeWatchReloads(onReload: fn(string) -> void) {
+  do { let host = try mygo_core.MyGoHost(); try await host.watchPluginReloads(onReload) } catch _ {}
+}
+
+async fn bridgeDiscoverPlugins() -> mygo_core.CallResult {
+  do { let host = try mygo_core.MyGoHost(); return try await host.discover() }
+  catch e { return failResult("internalError", e.message) }
+}
+
+async fn bridgeWatchSignIn(onState: fn(mygo_core.SignInSessionState) -> void) {
+  do { let host = try mygo_core.MyGoHost(); try await host.watchSignInSessions(onState) } catch _ {}
+}
+
+fn bridgeReadDownloadSnapshot() -> (string, bool, [mygo_core.DownloadItem]) {
+  do {
+    let dl = try mygo_core.MyGoDownload()
+    return (try dl.downloadDirLabel(), try dl.isCustomDownloadDir(), try dl.listDownloads())
+  } catch _ { return ("", false, []) }
+}
+
+async fn bridgeWatchAppUpdateDownload(onUpdate: fn(mygo_core.AppUpdateDownloadState) -> void) {
+  do { let host = try mygo_core.MyGoHost(); try await host.watchAppUpdateDownload(onUpdate) } catch _ {}
 }

@@ -44,7 +44,7 @@ pub component TrackRow(pluginId: string, track: models.Track) {
     if snap?.can("addToPlaylist") ?? false { items.push(MenuItem(id: "addToPlaylist", title: tr.trackAddToPlaylist(), icon: "list.bullet")) }
     if let a = track.album, !a.id.isEmpty() && (snap?.can("album") ?? false) { items.push(MenuItem(id: "viewAlbum", title: tr.trackViewAlbum(), icon: "play.rectangle")) }
     if let a = track.artists.first(), !a.id.isEmpty() && (snap?.can("artist") ?? false) { items.push(MenuItem(id: "viewArtist", title: tr.trackViewArtist(), icon: "person")) }
-    if !track.url.isEmpty() { items.push(MenuItem(id: "share", title: tr.trackShare(), icon: "square.and.arrow.up")) }
+    if !track.name.isEmpty() || !track.url.isEmpty() { items.push(MenuItem(id: "share", title: tr.trackShare(), icon: "square.and.arrow.up")) }
     if showRemoveFromPlaylist { items.push(MenuItem(id: "removeFromPlaylist", title: tr.trackRemoveFromPlaylist(), icon: "trash", destructive: true)) }
     return items
   }
@@ -62,7 +62,11 @@ pub component TrackRow(pluginId: string, track: models.Track) {
       "addToPlaylist" => { emit addToPlaylist(track) }
       "viewAlbum" => { if let a = track.album { emit openAlbum(a) } }
       "viewArtist" => { if let a = track.artists.first() { emit openArtist(a) } }
-      "share" => { if !track.url.isEmpty() { device.share(track.url) } }
+      "share" => {
+        let formatted = models.formatShareMessage(track.name, track.artistNames(), track.albumName(), track.duration, app.shareServiceUrl)
+        let msg = if !formatted.isEmpty() { formatted } else { track.url }
+        if !msg.isEmpty() { device.share(msg); app.queueShareGuideAfterShare() }
+      }
       "removeFromPlaylist" => { emit removeFromPlaylist(track) }
       _ => {}
     }
@@ -83,13 +87,14 @@ pub component TrackRow(pluginId: string, track: models.Track) {
     track.name
   }
   Row {
-    minHeight: if hideCover { 60 } else { 64 }; margin: [0, sideInset - 8.0]; padding: [6, 0, 6, 8]; gap: 12; align: .center; radius: 12; clip: true
+    minHeight: if hideCover { 60 } else { 68 }; margin: [0, sideInset - 8.0]; gap: 12; align: .center; radius: 12; clip: true
     background: if active { theme.hexColor(t.secondaryContainer, .secondaryBackground).opacity(0.45) } else { #00000000 }
     opacity: if track.unavailable { 0.45 } else if isPressed { 0.72 } else { 1.0 }; disabled: track.unavailable
     label: rowLabel
     Row {
       ref: rowRef
-      grow: 1; minWidth: 0; align: .center; gap: 10; radius: 12; clip: true; disabled: track.unavailable
+      minHeight: if hideCover { 60 } else { 68 }; padding: [6, 0, 6, 8]
+      grow: 1; minWidth: 0; align: .center; gap: if hideCover { 12 } else { 14 }; radius: 12; disabled: track.unavailable
       on press { if !track.unavailable { emit play } }
       on longPress { if !track.unavailable { app.haptic("tick"); menuOpen = true } }
       if hideCover {
@@ -104,9 +109,10 @@ pub component TrackRow(pluginId: string, track: models.Track) {
           Artwork(pluginId, track.coverUrl()) { size: 48; cornerRadius: 8; seedKey: track.id; monogram: track.name.slice(0, 1) }
           if active {
             Row {
-              absolute: true; bottom: 0; right: 0; width: 20; height: 20; radius: 10; align: .center; justify: .center
+              absolute: true; bottom: -6; right: -6; width: 20; height: 20; radius: 10; align: .center; justify: .center
               background: theme.hexColor(t.primary, .accent)
-              Symbol(if player.playback.playing { "waveform" } else { "pause.fill" }) { width: 12; height: 12; color: theme.hexColor(t.onPrimary, .label) }
+              border: 2; borderColor: theme.hexColor(t.surfaceContainerHigh, .secondaryBackground)
+              Symbol(if player.playback.playing { "waveform" } else { "pause.fill" }) { width: 9.5; height: 9.5; color: theme.hexColor(t.onPrimary, .label) }
             }
           }
         }

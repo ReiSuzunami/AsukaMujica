@@ -1,0 +1,141 @@
+import ../models
+import ../theme
+import ../stores
+
+component GuideStepRow(step: string, text: string) {
+  use app: stores.AppStore
+  let secondaryBg = theme.hexColor(app.themeTokens.secondaryContainer, .secondaryBackground)
+  let secondaryFg = theme.hexColor(app.themeTokens.onSecondaryContainer, .label)
+  let ink = theme.hexColor(app.themeTokens.onSurface, .label)
+  Row {
+    gap: 10; align: .start
+    Row {
+      width: 22; height: 22; radius: 11; shrink: 0; margin: [1, 0, 0, 0]; align: .center; justify: .center
+      background: secondaryBg
+      Text(step) { lines: 1; font: Font(size: 12, weight: .semibold, monospacedDigits: true); color: secondaryFg }
+    }
+    Text(text) { grow: 1; minWidth: 0; lines: 2; font: Font(size: 13.5); color: ink }
+  }
+}
+
+/// Flat, centered Material 3 guide modal walking sideload users through Android's
+/// "Open by default" approval screen so share.asuka-mujica.rei.ci links open directly.
+pub component ShareLinkGuideDialog {
+  use app: stores.AppStore
+
+  let env = environment()
+  let open = app.shareGuideOpen
+  let surfaceBg = theme.hexColor(app.themeTokens.surfaceContainerHigh, .secondaryBackground)
+  let borderCol = theme.hexColor(app.themeTokens.outlineVariant, .separator).opacity(0.35)
+  let variantColor = theme.hexColor(app.themeTokens.onSurfaceVariant, .secondaryLabel)
+  let primaryColor = theme.hexColor(app.themeTokens.primary, .accent)
+  let availW = max(240.0, env.width - env.safeLeft - env.safeRight - 32.0)
+  let dialogW = min(340.0, availW)
+  let scrimRef = Ref()
+  let unavailableToast = stores.formatError("unavailable", "")
+
+  state mounted = peek(open)
+  state laidOut = peek(open)
+  state shown = peek(open)
+
+  task((open, laidOut, env.reduceMotion)) {
+    if open {
+      mounted = true
+      if !laidOut {
+        let waitLayout = models.scaledMotionWaitMs(48, app.animatorDurationScale(), env.reduceMotion)
+        if waitLayout > 0 { await sleep(waitLayout * 1ms) }
+      }
+      if open && !shown {
+        let settleWait = models.scaledMotionWaitMs(16, app.animatorDurationScale(), env.reduceMotion)
+        if settleWait > 0 { await sleep(settleWait * 1ms) }
+        if open { animate(theme.motion(theme.menuOpen, env.reduceMotion)) { shown = true } }
+      }
+    } else if mounted {
+      animate(theme.motion(theme.menuClose, env.reduceMotion)) { shown = false }
+      let closeWait = models.scaledMotionWaitMs(160, app.animatorDurationScale(), env.reduceMotion)
+      if closeWait > 0 { await sleep(closeWait * 1ms) }
+      if !open { mounted = false; laidOut = false }
+    }
+  }
+
+  fn launchSystemSettings() {
+    app.haptic("tick")
+    if !app.openShareAppLinkSettings() { snackbar(unavailableToast) }
+  }
+
+  let enabled = app.shareAppLinkEnabled
+  let titleText = if enabled { tr.shareLinkGuideDoneTitle() } else { tr.shareLinkGuideTitle() }
+
+  Overlay {
+    open: mounted; side: .center; offset: 0; edgeGap: 0; modal: open
+    dismissOn: [.outsidePress, .escape, .back]
+    on change(o) { if !o && open { app.dismissShareGuide() } }
+    backdrop {
+      View {
+        ref: scrimRef
+        absolute: true; left: 0; right: 0; top: 0; bottom: 0
+        background: if env.dark { #00000072 } else { #00000032 }
+        opacity: if scrimRef.pressed { if shown { 1.0 } else { 0.0 } } else if shown { 1.0 } else { 0.0 }
+        on press { if open { app.dismissShareGuide() } }
+      }
+    }
+    Column {
+      width: dialogW; padding: [20, 20, 18, 20]; gap: 12; radius: 24; clip: true
+      on layout(frame) { if frame.width > 0.0 && frame.height > 0.0 && !laidOut { laidOut = true } }
+      background: surfaceBg; border: 0.75; borderColor: borderCol
+      shadow: Shadow(color: if env.dark { #00000078 } else { #00000024 }, radius: 24, x: 0, y: 12)
+      label: titleText; a11yHidden: !open; disabled: !open
+      opacity: if shown { 1.0 } else { 0.0 }
+      transform: Transform(scale: if shown || env.reduceMotion { 1.0 } else { 0.92 })
+
+      Row {
+        gap: 8; align: .center
+        Symbol(if enabled { "checkmark.circle.fill" } else { "link" }) {
+          width: 20; height: 20; color: primaryColor
+        }
+        Text(titleText) {
+          grow: 1; minWidth: 0; lines: 1; font: Font(size: 17, weight: .semibold)
+        }
+        IconControl("xmark", tr.actionClose()) {
+          size: 36; glyphSize: 15; fg: variantColor; margin: [0, -8, 0, 0]
+          on activate { app.haptic("tick"); app.dismissShareGuide() }
+        }
+      }
+
+      if enabled {
+        Text(tr.shareLinkGuideDoneBody()) { lines: 3; font: Font(size: 13.5); color: variantColor }
+      } else {
+        Text(tr.shareLinkGuideSubtitle()) { lines: 2; font: Font(size: 13); color: variantColor }
+        Column {
+          margin: [2, 0]; gap: 10
+          GuideStepRow("1", tr.shareLinkGuideStep1())
+          GuideStepRow("2", tr.shareLinkGuideStep2())
+          GuideStepRow("3", tr.shareLinkGuideStep3())
+        }
+      }
+
+      Column {
+        margin: [4, 0, 0, 0]; gap: 8
+        if enabled {
+          Button(tr.signInDone()) {
+            radius: 14; icon: "checkmark"; variant: .filled; minHeight: 46
+            on press { app.haptic("tick"); app.dismissShareGuide() }
+          }
+          Button(tr.shareLinkGuideManageSettings()) {
+            radius: 14; variant: .tinted; minHeight: 44
+            on press { launchSystemSettings() }
+          }
+        } else {
+          Button(tr.shareLinkGuideOpenSettings()) {
+            radius: 14; icon: "gearshape"; variant: .filled; minHeight: 46
+            on press { launchSystemSettings() }
+          }
+          Button(tr.shareLinkGuideLater()) {
+            radius: 14; variant: .tinted; minHeight: 44
+            on press { app.haptic("tick"); app.dismissShareGuide() }
+          }
+        }
+      }
+    }
+  }
+}

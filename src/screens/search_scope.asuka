@@ -73,7 +73,7 @@ component SearchTab(title: string, selected: bool, showFallbackBar: bool) {
     justify: .center
     Text(title) { font: Font(style: .subheadline, weight: if selected { .semibold } else { .regular }); color: ink }
     if showFallbackBar && selected {
-      View { absolute: true; left: 4; right: 4; bottom: 0; height: 3; radius: 2; background: ink; a11yHidden: true }
+      View { absolute: true; left: 6; right: 6; bottom: 0; height: 3; radius: 2; background: ink; a11yHidden: true }
     }
   }
 }
@@ -83,6 +83,7 @@ struct SearchKindSpec { id: string; title: string }
 pub component SearchTabBar(kind: string, side: float) {
   use app: stores.AppStore
   event selectKind(next: string)
+  event tabsLaidOut(firstTextLeft: float, lastTextRight: float, minGap: float, maxGapDelta: float)
   let env = environment()
   let tabs: [SearchKindSpec] = [
     SearchKindSpec(id: "tracks", title: tr.searchKindTracks()),
@@ -91,26 +92,49 @@ pub component SearchTabBar(kind: string, side: float) {
     SearchKindSpec(id: "playlists", title: tr.searchKindPlaylists()),
     SearchKindSpec(id: "shows", title: tr.searchKindShows()),
   ]
+  state barW = 0.0
   state tabX: [string: float] = [:]
   state tabW: [string: float] = [:]
   state indX = 0.0
   state indW = 0.0
   fn moveTo(id: string, animated: bool) {
     if let x = tabX[id], let w = tabW[id], w > 0.0 {
-      let targetX = x + 4.0
-      let targetW = max(12.0, w - 8.0)
+      let targetX = x + 6.0
+      let targetW = max(12.0, w - 12.0)
       if animated && indW > 0.0 { animate(theme.motion(theme.tabSlide, env.reduceMotion)) { indX = targetX; indW = targetW } }
       else { indX = targetX; indW = targetW }
     }
   }
+  fn reportLayout() {
+    var xs: [float] = []
+    var ws: [float] = []
+    for t in tabs {
+      let x = tabX[t.id] ?? -1.0; let w = tabW[t.id] ?? -1.0
+      if x < 0.0 || w <= 0.0 { return }
+      xs.push(x); ws.push(w)
+    }
+    var lo = 9999.0; var hi = -9999.0
+    var i = 0
+    while i + 1 < xs.count() {
+      let g = xs[i + 1] - (xs[i] + ws[i])
+      if g < lo { lo = g }
+      if g > hi { hi = g }
+      i += 1
+    }
+    let last = xs.count() - 1
+    emit tabsLaidOut(xs[0] + 6.0, xs[last] + ws[last] - 6.0, lo, hi - lo)
+  }
   task(kind) { moveTo(kind, true) }
+  let edgePad = max(0.0, side - 6.0)
+  let targetRowMinW = if barW > 0.0 { barW } else { env.width }
   View {
+    on layout(f) { if abs(f.width - barW) > 0.5 && f.width > 0.0 { barW = f.width } }
     View { absolute: true; left: side; right: side; bottom: 0; height: 1; background: theme.hexColor(app.themeTokens.outlineVariant, .separator).opacity(0.35) }
     Scroll {
       horizontal: true
       View {
         Row {
-          padding: [0, side]; gap: 24
+          minWidth: targetRowMinW; padding: [0, edgePad]; justify: .spaceBetween; gap: 12
           for tab in tabs key tab.id {
             SearchTab(tab.title, kind == tab.id, indW <= 0.0) {
               on measured(x, w) {
@@ -118,6 +142,7 @@ pub component SearchTabBar(kind: string, side: float) {
                 if abs(x - prevX) > 0.5 || abs(w - prevW) > 0.5 {
                   tabX[tab.id] = x; tabW[tab.id] = w
                   if tab.id == kind { moveTo(kind, indW > 0.0) }
+                  reportLayout()
                 }
               }
               on choose { moveTo(tab.id, true); emit selectKind(tab.id) }
@@ -157,7 +182,7 @@ component ScopeChip(title: string, selected: bool, pluginId: string = "", status
     ref: btn
     role: .button; label: if !a11yLabel.isEmpty() { a11yLabel } else { title }; a11ySelected: selected
     on press { emit activate }
-    minHeight: 48; padding: [4, 0]; align: .center; justify: .center
+    minHeight: 48; padding: [13, 0, 3, 0]; align: .center; justify: .center
     Row {
       height: 32; radius: 999; clip: true
       padding: if hasSlot { [0, 12, 0, 8] } else { [0, 14] }
@@ -225,10 +250,180 @@ pub component SearchScopeBar(
         }
       }
     }
-    View {
-      absolute: true; left: 0; right: 0; bottom: 0; height: 1
-      background: theme.hexColor(app.themeTokens.outlineVariant, .separator).opacity(0.22)
-      a11yHidden: true
+  }
+}
+
+/// Applies shared-track ranking when displaying track results for an active shared target.
+pub fn applySharedTrackRanking(target: models.ShareTrackRef?, kind: string, s: models.Section) -> models.Section {
+  if kind != "tracks" || s.tracks.isEmpty() { return s }
+  if let ref = target {
+    var next = s
+    next.tracks = models.rankSharedTracks(ref, s.tracks)
+    return next
+  }
+  return s
+}
+
+/// Returns whether a plugin exports the playback method required by its playback mode.
+pub fn canPlayFromPlugin(p: models.PluginSnapshot) -> bool = if p.isRemote() { p.can("remotePlay") } else { p.can("stream") }
+
+/// Resolves the effective search scope, preferring the sole searchable source when active lacks search.
+/// Falls back to active only when its exports have not been probed yet (empty exports list).
+pub fn resolveSearchScope(
+  multiCapable: bool, scope: string, active: models.PluginSnapshot?, searchable: [models.PluginSnapshot],
+) -> string {
+  if !multiCapable {
+    if let a = active, a.can("search") { return a.id }
+    if let first = searchable.first() { return first.id }
+    if let a = active, a.exports.isEmpty() { return a.id }
+    return ""
+  }
+  return if scope == "all" || searchable.any(p => p.id == scope) { scope } else { "all" }
+}
+
+/// Snapshot passed from SearchBody to the unified SharedTrackDialog.
+pub struct ShareDialogViewState {
+  stage: string = "searching"
+  outcome: models.ShareMatchOutcome = models.ShareMatchOutcome()
+  settledSources: int = 0
+  totalSources: int = 0
+}
+
+/// Computes unified ShareTrackDialog stage ("searching" | "exact" | "candidate" | "none")
+/// filtering out non-playable search-only sources and honoring an already-locked exact match.
+pub fn computeShareDialogState(
+  target: models.ShareTrackRef?,
+  kind: string,
+  isAllScope: bool,
+  searchable: [models.PluginSnapshot],
+  perSource: [string: SourceSearchCache],
+  effectiveScope: string,
+  preferredPluginId: string,
+  allSettled: bool,
+  displayTracks: [models.Track],
+  lockedExactKey: string = "",
+) -> ShareDialogViewState {
+  let total = if isAllScope { searchable.count() } else if !effectiveScope.isEmpty() { 1 } else { 0 }
+  let settled = if isAllScope {
+    searchable.filter(p => { let st = perSource[p.id]?.status ?? "idle"; return st == "ok" || st == "error" }).count()
+  } else {
+    let st = perSource[effectiveScope]?.status ?? "idle"
+    if st == "ok" || st == "error" { 1 } else { 0 }
+  }
+  let ref = target else { return ShareDialogViewState(settledSources: settled, totalSources: total) }
+  if kind != "tracks" || total == 0 { return ShareDialogViewState(settledSources: settled, totalSources: total) }
+  var rawPool = displayTracks
+  if isAllScope && rawPool.isEmpty() {
+    for p in searchable {
+      if let c = perSource[p.id], c.status == "ok" {
+        for t in c.section.tracks { rawPool.push(t) }
+      }
+    }
+  }
+  let playableIds = searchable.filter(p => canPlayFromPlugin(p)).map(p => p.id)
+  let pool = rawPool.filter(t => {
+    let pid = if !t.source.isEmpty() { t.source } else { effectiveScope }
+    return playableIds.contains(pid)
+  })
+  if !lockedExactKey.isEmpty() {
+    if let locked = pool.find(t => "{if !t.source.isEmpty() { t.source } else { effectiveScope }}|{t.id}" == lockedExactKey) {
+      let recheck = models.assessSharedTrackMatch(ref, [locked], preferredPluginId)
+      if recheck.kind == "exact" {
+        return ShareDialogViewState(
+          stage: "exact",
+          outcome: recheck,
+          settledSources: settled,
+          totalSources: total,
+        )
+      }
+    }
+  }
+  let outcome = models.assessSharedTrackMatch(ref, pool, preferredPluginId)
+  let prefPlayable = !preferredPluginId.isEmpty() && playableIds.contains(preferredPluginId)
+  let prefSt = perSource[preferredPluginId]?.status ?? "idle"
+  let activeSettled = !prefPlayable || !isAllScope || prefSt == "ok" || prefSt == "error"
+  let allDone = if isAllScope { allSettled && settled >= total } else { settled >= 1 }
+  let earlyExact = outcome.kind == "exact" && (outcome.track?.source == preferredPluginId || activeSettled)
+  let stage = if !allDone && !earlyExact { "searching" } else { outcome.kind }
+  return ShareDialogViewState(stage: stage, outcome: outcome, settledSources: settled, totalSources: total)
+}
+
+/// Formats "Title · Artist · Album · m:ss" metadata summary for the shared-track banner.
+pub fn formatSharedTrackSummary(ref: models.ShareTrackRef) -> string {
+  var parts: [string] = []
+  if !ref.title.isEmpty() { parts.push(ref.title) }
+  if !ref.artist.isEmpty() { parts.push(ref.artist) }
+  if !ref.album.isEmpty() { parts.push(ref.album) }
+  if ref.durationSec > 0 { parts.push(models.formatDuration(ref.durationSec * 1000)) }
+  return parts.joined(separator: " · ")
+}
+
+/// Formats compact extra reference metadata (album & duration) not already shown in the search box.
+pub fn formatSharedContextRef(ref: models.ShareTrackRef) -> string {
+  var parts: [string] = []
+  let distinctAlbum = !ref.album.isEmpty() && ref.album.lower() != ref.title.lower()
+  if distinctAlbum { parts.push(ref.album) }
+  if ref.durationSec > 0 { parts.push(models.formatDuration(ref.durationSec * 1000)) }
+  return parts.joined(separator: " ")
+}
+
+/// Lightweight single-line list eyebrow unifying "Best Match" and "From Share" context
+/// without adding another boxed card beneath the search tabs and source chips.
+pub component SharedContextRow(
+  target: models.ShareTrackRef,
+  hasBestMatch: bool,
+  side: float,
+  showFullSummary: bool = false,
+) {
+  use app: stores.AppStore
+  event dismiss
+  let t = app.themeTokens
+  let primaryColor = theme.hexColor(t.primary, .accent)
+  let variantColor = theme.hexColor(t.onSurfaceVariant, .secondaryLabel)
+  let detail = if showFullSummary { formatSharedTrackSummary(target) } else { formatSharedContextRef(target) }
+  Row {
+    padding: [if showFullSummary { 12.0 } else { 0.0 }, max(6.0, side - 8.0), 0, side]; gap: 6; align: .center
+    Symbol(if hasBestMatch { "sparkles" } else { "link" }) { width: 14; height: 14; shrink: 0; color: primaryColor }
+    Text(if hasBestMatch { tr.searchSharedBestMatch() } else { tr.searchSharedTitle() }) {
+      shrink: 0; lines: 1; font: Font(size: 12.5, weight: .semibold); color: primaryColor
+    }
+    if !detail.isEmpty() {
+      Text("· {detail}") {
+        grow: 1; minWidth: 0; lines: 1; font: Font(size: 12.5); color: variantColor
+      }
+    } else if hasBestMatch {
+      Text("· {tr.searchSharedTitle()}") {
+        grow: 1; minWidth: 0; lines: 1; font: Font(size: 12.5); color: variantColor
+      }
+    } else {
+      View { grow: 1 }
+    }
+    components.IconControl("xmark", tr.searchSharedDismiss()) {
+      size: 32; glyphSize: 13; fg: variantColor
+      on activate { app.haptic("tick"); emit dismiss }
+    }
+  }
+}
+
+/// Explicit empty state when sources are installed but none export search().
+pub component NoSearchableSources(side: float) {
+  use app: stores.AppStore
+  let t = app.themeTokens
+  Column {
+    grow: 1
+    if let shared = app.sharedSearchTarget {
+      SharedContextRow(shared, false, side, true) { on dismiss { app.clearSharedSearchTarget() } }
+    }
+    Column {
+      grow: 1; justify: .center; align: .center; padding: [0, max(32.0, side), 48, max(32.0, side)]; gap: 12
+      Row {
+        width: 72; height: 72; radius: 24; align: .center; justify: .center
+        background: theme.hexColor(t.secondaryContainer, .secondaryBackground)
+        Symbol("magnifyingglass") { width: 28; height: 28; color: theme.hexColor(t.onSecondaryContainer, .label) }
+      }
+      Text(tr.searchNoSearchableSourcesTitle()) { font: Font(style: .title3, weight: .semibold); textAlign: .center }
+      Text(tr.searchNoSearchableSourcesBody()) { font: .callout; textAlign: .center; color: theme.hexColor(t.onSurfaceVariant, .secondaryLabel) }
+      Button(tr.emptyNoSourcesAction()) { style: theme.primaryAction; variant: .filled; icon: "plus"; on press { app.openSources() } }
     }
   }
 }

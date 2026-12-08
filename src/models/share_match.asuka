@@ -1,0 +1,183 @@
+/// Classification of search results against a shared track reference.
+/// kind: "exact" | "candidate" | "none"
+/// reason (only for "candidate"): "album" | "duration" | "metadata"
+pub struct ShareMatchOutcome {
+  kind: string = "none"
+  track: Track? = none
+  reason: string = ""
+}
+
+fn symSim(a: string, b: string) -> float {
+  if a.isEmpty() || b.isEmpty() { return 0.0 }
+  if a == b { return 1.0 }
+  return 0.5 * (searchSim(a, b) + searchSim(b, a))
+}
+
+let artistSplitTokens = ["feat.", "Feat.", "FEAT.", "ft.", "Ft.", "FT.", "、", "／", "/", "&", ";", "；"]
+
+fn splitArtistTokens(raw: string) -> [string] {
+  if raw.trim().isEmpty() { return [] }
+  var cleaned = raw
+  for sep in artistSplitTokens { cleaned = cleaned.replace(sep, ",") }
+  var out: [string] = []
+  for part in cleaned.split(",") {
+    let n = searchNorm(part)
+    if !n.isEmpty() && !out.contains(n) { out.push(n) }
+  }
+  return out
+}
+
+fn trackArtistTokens(track: Track) -> [string] {
+  var out: [string] = []
+  for a in track.artists {
+    for tk in splitArtistTokens(a.name) {
+      if !out.contains(tk) { out.push(tk) }
+    }
+  }
+  return out
+}
+
+fn artistExactMatch(targetRaw: string, targetTokens: [string], track: Track) -> bool {
+  if searchNorm(targetRaw).isEmpty() || targetTokens.isEmpty() { return false }
+  let candTokens = trackArtistTokens(track)
+  if candTokens.isEmpty() || targetTokens.count() != candTokens.count() { return false }
+  for tt in targetTokens {
+    if !candTokens.contains(tt) { return false }
+  }
+  return true
+}
+
+fn artistOverlapScore(targetRaw: string, targetTokens: [string], track: Track) -> float {
+  let tFull = searchNorm(targetRaw)
+  if tFull.isEmpty() { return 0.0 }
+  let cFull = searchNorm(track.artistNames())
+  if cFull.isEmpty() { return 0.0 }
+  var best = symSim(tFull, cFull)
+  let candTokens = trackArtistTokens(track)
+  if !targetTokens.isEmpty() && !candTokens.isEmpty() {
+    var sum = 0.0
+    for tt in targetTokens {
+      var m = 0.0
+      for ct in candTokens { m = max(m, symSim(tt, ct)) }
+      sum += m
+    }
+    best = max(best, sum / float(targetTokens.count()))
+  }
+  return best
+}
+
+struct SharedMatchScore {
+  track: Track
+  index: int
+  playable: bool
+  eligible: bool
+  exact: bool
+  total: float
+  titleScore: float
+  artistScore: float
+  albumScore: float
+  durDiffMs: int
+}
+
+fn evaluateSharedTrack(
+  target: ShareTrackRef, targetFull: string, targetBase: string,
+  targetArtistTokens: [string], targetAlbumFull: string, targetAlbumBase: string,
+  track: Track, index: int,
+) -> SharedMatchScore {
+  let (candBaseRaw, candOrnRaw) = splitTitleOrnaments(track.name)
+  let candFull = searchNorm(track.name)
+  let titleRaw = max(symSim(targetFull, candFull), 0.95 * symSim(targetBase, searchNorm(candBaseRaw)))
+  let titleScore = max(0.0, titleRaw - trackNoisePenalty(candOrnRaw, target.title))
+  let artistScore = artistOverlapScore(target.artist, targetArtistTokens, track)
+  let candAlbumName = track.albumName()
+  let candAlbumFull = searchNorm(candAlbumName)
+  let (candAlbumBaseRaw, _) = splitTitleOrnaments(candAlbumName)
+  let albumScore = if targetAlbumFull.isEmpty() || candAlbumFull.isEmpty() { 0.0 } else {
+    max(symSim(targetAlbumFull, candAlbumFull), 0.95 * symSim(targetAlbumBase, searchNorm(candAlbumBaseRaw)))
+  }
+  var durBonus = 0.0
+  var durDiffMs = -1
+  if target.durationSec > 0 && track.duration > 0 {
+    durDiffMs = abs(track.duration - target.durationSec * 1000)
+    if durDiffMs <= 3000 { durBonus = 0.25 }
+    else if durDiffMs <= 6000 { durBonus = 0.12 }
+    else if durDiffMs > 30000 { durBonus = -0.08 }
+  }
+  let durExact = target.durationSec > 0 && track.duration > 0 && durDiffMs >= 0 && durDiffMs <= 3000
+  let playable = !track.unavailable
+  let hasTargetArtist = !searchNorm(target.artist).isEmpty()
+  let eligible = playable
+    && !track.id.isEmpty()
+    && (if hasTargetArtist { titleScore >= 0.72 && artistScore >= 0.5 } else { titleScore >= 0.85 })
+    && !(durDiffMs > 30000 && albumScore < 0.85)
+  let exact = eligible
+    && !targetFull.isEmpty()
+    && candFull == targetFull
+    && artistExactMatch(target.artist, targetArtistTokens, track)
+    && !targetAlbumFull.isEmpty()
+    && candAlbumFull == targetAlbumFull
+    && durExact
+  let total = 0.55 * titleScore + 0.30 * artistScore + 0.15 * albumScore + durBonus
+  return SharedMatchScore(track: track, index: index, playable: playable, eligible: eligible, exact: exact, total: total, titleScore: titleScore, artistScore: artistScore, albumScore: albumScore, durDiffMs: durDiffMs)
+}
+
+fn sharedScoreBetter(a: SharedMatchScore, b: SharedMatchScore) -> bool {
+  if a.exact != b.exact { return a.exact }
+  if a.eligible != b.eligible { return a.eligible }
+  if a.playable != b.playable { return a.playable }
+  if abs(a.total - b.total) > 0.000001 { return a.total > b.total }
+  return a.index < b.index
+}
+
+fn scoreAllSharedTracks(target: ShareTrackRef, tracks: [Track]) -> [SharedMatchScore] {
+  let (targetBaseRaw, _) = splitTitleOrnaments(target.title)
+  let targetFull = searchNorm(target.title)
+  let targetBase = searchNorm(targetBaseRaw)
+  let targetArtistTokens = splitArtistTokens(target.artist)
+  let (targetAlbumBaseRaw, _) = splitTitleOrnaments(target.album)
+  let targetAlbumFull = searchNorm(target.album)
+  let targetAlbumBase = searchNorm(targetAlbumBaseRaw)
+  var scored: [SharedMatchScore] = []
+  for (idx, t) in tracks.enumerated() {
+    scored.push(evaluateSharedTrack(target, targetFull, targetBase, targetArtistTokens, targetAlbumFull, targetAlbumBase, t, idx))
+  }
+  return scored.sorted(by: (a, b) => sharedScoreBetter(a, b))
+}
+
+/// Re-ranks candidate tracks against a shared track reference by exact match, eligibility,
+/// playability, title similarity, artist overlap, album match, and duration closeness.
+pub fn rankSharedTracks(target: ShareTrackRef, tracks: [Track]) -> [Track] {
+  if tracks.count() <= 1 || searchNorm(target.title).isEmpty() { return tracks }
+  return scoreAllSharedTracks(target, tracks).map(s => s.track)
+}
+
+/// Returns "{source}|{id}" of the highest-confidence playable match, or "" when no track meets confidence.
+pub fn bestSharedTrackKey(target: ShareTrackRef, tracks: [Track]) -> string {
+  if tracks.isEmpty() || searchNorm(target.title).isEmpty() { return "" }
+  let best = scoreAllSharedTracks(target, tracks).find(s => s.eligible) else { return "" }
+  return "{best.track.source}|{best.track.id}"
+}
+
+/// Classifies candidate search tracks as "exact", "candidate", or "none" against a shared reference.
+/// Strict "exact" requires exact normalized title, matching artist set, non-empty matching album,
+/// non-empty shared duration within <=3s, and playability. Prefers `preferredPluginId` on exact ties.
+pub fn assessSharedTrackMatch(target: ShareTrackRef, tracks: [Track], preferredPluginId: string = "") -> ShareMatchOutcome {
+  if tracks.isEmpty() || searchNorm(target.title).isEmpty() { return ShareMatchOutcome() }
+  let scored = scoreAllSharedTracks(target, tracks)
+  let exacts = scored.filter(s => s.exact)
+  if !exacts.isEmpty() {
+    if !preferredPluginId.isEmpty() {
+      if let pref = exacts.find(s => s.track.source == preferredPluginId) {
+        return ShareMatchOutcome(kind: "exact", track: pref.track)
+      }
+    }
+    return ShareMatchOutcome(kind: "exact", track: exacts[0].track)
+  }
+  let best = scored.find(s => s.eligible) else { return ShareMatchOutcome() }
+  let targetAlbum = searchNorm(target.album)
+  let candAlbum = searchNorm(best.track.albumName())
+  let durMismatch = target.durationSec > 0 && (best.track.duration <= 0 || best.durDiffMs > 3000)
+  let albumMismatch = targetAlbum.isEmpty() || candAlbum != targetAlbum
+  let reason = if durMismatch { "duration" } else if albumMismatch { "album" } else { "metadata" }
+  return ShareMatchOutcome(kind: "candidate", track: best.track, reason: reason)
+}

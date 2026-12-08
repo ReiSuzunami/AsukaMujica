@@ -36,10 +36,14 @@ component DetailHero(horizontal: bool, side: float, backdrop: Gradient) {
 pub screen Detail(target: models.DetailTarget) {
   use app: stores.AppStore
   use player: stores.PlayerStore
+  state ownerTab = peek(app.activeTabIndex)
+  state mountedShareTick = peek(app.sharedSearchTick)
   effect() {
-    let ownerTab = app.activeTabIndex
     app.pushTabScreen(ownerTab)
     cleanup { app.popTabScreen(ownerTab) }
+  }
+  task(app.sharedSearchTick) {
+    if ownerTab == 1 && app.sharedSearchTick > mountedShareTick { pop() }
   }
   let d = destination(target)
   let snap = app.pluginById(d.pid)

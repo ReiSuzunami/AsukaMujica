@@ -1,0 +1,209 @@
+import mygo_core
+import ./src/models
+import ./src/stores
+import ./src/screens
+import ./src/components
+
+fn makeFlowPlugin(id: string, name: string, exports: [string], playback: string = "stream") -> models.PluginSnapshot =
+  models.PluginSnapshot(
+    id: id,
+    info: models.PluginInfo(id: id, name: name, version: "1.0.0", playback: playback),
+    exports: exports,
+  )
+
+test "P1: incoming share queries the sole searchable source even when a non-searchable source is selected" {
+  let app = stores.AppStore()
+  let player = stores.PlayerStore()
+  app.plugins = [
+    makeFlowPlugin("browseOnly", "Browse Only", ["home", "stream"]),
+    makeFlowPlugin("searchable", "Searchable Source", ["search", "stream"]),
+  ]
+  app.selectedPluginId = "browseOnly"
+
+  var queriedPids: [string] = []
+  app.openSharedTrack(models.ShareTrackRef(title: "春日影", artist: "MyGO!!!!!", album: "迷跡波", durationSec: 309))
+  let ui = mount(screens.SearchBody((pid, _params) => {
+    queriedPids.push(pid)
+    return mygo_core.CallResult(
+      ok: true, code: "", message: "",
+      data: r#"{"tracks":[{"id":"ok1","name":"春日影","artists":[{"name":"MyGO!!!!!"}],"album":{"name":"迷跡波"},"duration":309000}]}"#,
+    )
+  }), provide: [app, player])
+  await ui.idle()
+  expect(queriedPids == ["searchable"])
+  ui.expect("Exact Match Found")
+  ui.expect("Play Now")
+}
+
+test "P1b: installed sources lacking search show explicit empty state instead of querying non-searchable source" {
+  let app = stores.AppStore()
+  let player = stores.PlayerStore()
+  app.plugins = [makeFlowPlugin("browseOnly", "Browse Only", ["home", "stream"])]
+  app.selectedPluginId = "browseOnly"
+
+  var queried = false
+  app.openSharedTrack(models.ShareTrackRef(title: "春日影", artist: "MyGO!!!!!"))
+  let ui = mount(screens.SearchBody((_pid, _params) => {
+    queried = true
+    return mygo_core.CallResult(ok: true, code: "", message: "", data: r#"{}"#)
+  }), provide: [app, player])
+  await ui.idle()
+  expect(!queried)
+  ui.expect("Search Unavailable")
+  ui.expect("From Share")
+}
+
+test "P2: search-only source without stream/remotePlay stays browsable but never wins SharedTrackDialog Play Now" {
+  let app = stores.AppStore()
+  let player = stores.PlayerStore()
+  app.plugins = [
+    makeFlowPlugin("readonly", "ReadOnly", ["search"]),
+    makeFlowPlugin("playable", "Playable", ["search", "stream"]),
+  ]
+  app.selectedPluginId = "readonly"
+
+  app.openSharedTrack(models.ShareTrackRef(title: "春日影", artist: "MyGO!!!!!", album: "迷跡波", durationSec: 309))
+  let ui = mount(screens.SearchBody((pid, _params) => {
+    if pid == "readonly" {
+      return mygo_core.CallResult(
+        ok: true, code: "", message: "",
+        data: r#"{"tracks":[{"id":"ro1","name":"春日影","artists":[{"name":"MyGO!!!!!"}],"album":{"name":"迷跡波"},"duration":309000}]}"#,
+      )
+    }
+    return mygo_core.CallResult(ok: true, code: "", message: "", data: r#"{"tracks":[]}"#)
+  }), provide: [app, player])
+  await ui.idle()
+  ui.expect("No Exact Match")
+  ui.expectNo("Play Now")
+  ui.tap("View All Results")
+  await ui.idle()
+  ui.expect("春日影")
+}
+
+screen SearchStackProbeRoot {
+  Column {
+    Text("Search Root Marker")
+    Button("Open Album Detail") { on press { push(screens.Detail(.album(pluginId: "a", id: "alb1", title: "Test Album"))) } }
+  }
+}
+
+test "P2: incoming share unwinds pushed Detail screen on Search tab back to root" {
+  let app = stores.AppStore()
+  let player = stores.PlayerStore()
+  app.plugins = [makeFlowPlugin("a", "Alpha", ["search", "stream", "album"])]
+  app.selectedPluginId = "a"
+  app.activeTabIndex = 1
+
+  let stackUi = mount(Stack { SearchStackProbeRoot() }, provide: [app, player])
+  await stackUi.idle()
+  stackUi.expect("Search Root Marker")
+  expect(app.isAtTabRoot(1))
+
+  // Push Detail onto Search's Stack, then trigger an incoming share: Detail must pop back to root.
+  stackUi.tap("Open Album Detail")
+  await stackUi.idle()
+  expect(!app.isAtTabRoot(1))
+  app.openSharedTrack(models.ShareTrackRef(title: "春日影", artist: "MyGO!!!!!"))
+  await stackUi.waitFor("Search Root Marker")
+  expect(app.isAtTabRoot(1) && app.activeTabIndex == 1)
+}
+
+test "P2 & P3: Plan A guide never overlaps active SharedTrackDialog and cancels stale delayed prompts" {
+  let app = stores.AppStore()
+  let player = stores.PlayerStore()
+  let ui = mount(RootShell(), provide: [app, player])
+  await ui.idle()
+
+  // While SharedTrackDialog is active, foreground pending prompt is suppressed without burning prompted flag.
+  app.shareDialogActive = true
+  app.queueShareGuideAfterShare()
+  app.consumePendingShareGuide()
+  expect(!app.shareGuideOpen && !app.shareGuidePrompted)
+
+  // Stale delayed prompt scheduled for tick 1 must not open if tick 2 arrives during the 260ms delay.
+  app.shareDialogActive = false
+  app.openSharedTrack(models.ShareTrackRef(title: "First", artist: "Band"))
+  let tick1 = app.sharedSearchTick
+  app.scheduleShareGuidePrompt(tick1)
+  app.openSharedTrack(models.ShareTrackRef(title: "Second", artist: "Band"))
+  await sleep(320ms)
+  await ui.idle()
+  expect(!app.shareGuideOpen && !app.shareGuidePrompted)
+
+  // Once dialog closes cleanly on current tick, delayed prompt opens once and marks prompted only on dismiss.
+  let tick2 = app.sharedSearchTick
+  app.scheduleShareGuidePrompt(tick2)
+  await ui.waitFor("Enable Direct Share Links")
+  expect(app.shareGuideOpen && !app.shareGuidePrompted)
+  ui.tap("Not Now")
+  await ui.idle()
+  expect(!app.shareGuideOpen && app.shareGuidePrompted)
+}
+
+test "P3: TrackRow Share action with whitespace-only title falls back cleanly to track.url" {
+  let app = stores.AppStore()
+  let player = stores.PlayerStore()
+  let blankTitleTrack = models.Track(
+    id: "t1", source: "a", name: "   ",
+    url: "https://music.example/track/1",
+  )
+  let ui = mount(components.TrackRow("a", blankTitleTrack), provide: [app, player])
+  await ui.idle()
+  ui.tap("More")
+  await ui.idle()
+  ui.expect("Share")
+  ui.tap("Share")
+  await ui.idle()
+  expect(!app.shareGuideOpen)
+}
+
+test "P3: locked exact match stays stable when another source settles later" {
+  let pA = makeFlowPlugin("a", "Alpha", ["search", "stream"])
+  let pB = makeFlowPlugin("b", "Beta", ["search", "stream"])
+  let target = models.ShareTrackRef(title: "春日影", artist: "MyGO!!!!!", album: "迷跡波", durationSec: 309)
+  let tA = models.Track(id: "ea", source: "a", name: "春日影", artists: [models.Artist(name: "MyGO!!!!!")], album: models.Album(name: "迷跡波"), duration: 309000)
+  let tB = models.Track(id: "eb", source: "b", name: "春日影", artists: [models.Artist(name: "MyGO!!!!!")], album: models.Album(name: "迷跡波"), duration: 309000)
+
+  let cacheMap: [string: screens.SourceSearchCache] = [
+    "a": screens.SourceSearchCache(status: "ok", section: models.Section(tracks: [tA])),
+    "b": screens.SourceSearchCache(status: "ok", section: models.Section(tracks: [tB])),
+  ]
+  // Even if preferred plugin is "b", once "a|ea" is locked as exact, it stays locked on "a|ea".
+  let locked = screens.computeShareDialogState(target, "tracks", true, [pA, pB], cacheMap, "all", "b", true, [tB, tA], "a|ea")
+  expect(locked.stage == "exact" && locked.outcome.track.isSome() && locked.outcome.track!.id == "ea")
+
+  // If the previously locked track becomes unavailable or changes metadata on refresh, the lock must NOT force exact.
+  let tAUnavail = models.Track(id: "ea", name: "春日影", artists: [models.Artist(id: "ar", name: "MyGO!!!!!")], album: models.Album(id: "al", name: "迷跡波"), duration: 309000, source: "a", unavailable: true)
+  let refreshed = screens.computeShareDialogState(target, "tracks", true, [pA, pB], cacheMap, "all", "b", true, [tB, tAUnavail], "a|ea")
+  expect(refreshed.stage == "exact" && refreshed.outcome.track.isSome() && refreshed.outcome.track!.id == "eb")
+
+  let tAMismatched = models.Track(id: "ea", name: "Different Song", artists: [models.Artist(id: "ar", name: "Other")], duration: 120000, source: "a")
+  let refreshedNone = screens.computeShareDialogState(target, "tracks", true, [pA], ["a": screens.SourceSearchCache(status: "ok")], "a", "a", true, [tAMismatched], "a|ea")
+  expect(refreshedNone.stage == "none")
+}
+
+test "delta review: search-only match never marks Best match in list and failed openShareAppLinkSettings preserves prompt" {
+  let app = stores.AppStore()
+  let player = stores.PlayerStore()
+  let searchOnly = makeFlowPlugin("search_only", "SearchOnly", ["search"])
+  app.plugins = [searchOnly]
+  app.selectedPluginId = "search_only"
+  app.openSharedTrack(models.ShareTrackRef(title: "春日影", artist: "MyGO!!!!!", album: "迷跡波", durationSec: 309))
+  let ui = mount(screens.SearchBody((pid, params) => {
+    return mygo_core.CallResult(ok: true, code: "", message: "", data: r#"{"tracks":[{"id":"s1","name":"春日影","artists":[{"name":"MyGO!!!!!"}],"album":{"name":"迷跡波"},"duration":309000}]}"#)
+  }), provide: [app, player])
+  await ui.idle()
+  ui.expect("No Exact Match")
+  ui.tap("View All Results")
+  await ui.idle()
+  // List remains browsable, but SharedContextRow must NOT claim "Best match" for an unplayable source.
+  ui.expect("春日影")
+  ui.expectNo("Best match")
+  ui.expect("From Share")
+
+  // Calling openShareAppLinkSettings when platform launch returns false (test host) must NOT burn shareGuidePrompted.
+  expect(!app.shareGuidePrompted)
+  let opened = app.openShareAppLinkSettings()
+  expect(!opened)
+  expect(!app.shareGuidePrompted)
+}

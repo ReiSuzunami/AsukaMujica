@@ -166,8 +166,8 @@ pub component NowPlayingOverlay {
   }
   fn openSettings() { close(false); app.requestPluginSettings(p.pluginId) }
   fn shareTrack() {
-    let text = player.currentShareText()
-    if !text.isEmpty() { device.share(text) }
+    let text = player.currentShareText(app.shareServiceUrl)
+    if !text.isEmpty() { device.share(text); app.queueShareGuideAfterShare() }
   }
   fn pan(g: Gesture) {
     if g.state == .began || g.state == .changed {

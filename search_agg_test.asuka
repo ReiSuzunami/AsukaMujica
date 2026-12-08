@@ -187,3 +187,245 @@ test "UX-LAYOUT-02: SearchScopeBar chips keep state-invariant dimensions across 
   expect(errW == idleW && errH == idleH)
   expect(selW == idleW && selH == idleH)
 }
+
+test "share deep link closes utility & NowPlaying, lands on Search, ranks exact match first, and never auto-plays" {
+  let app = stores.AppStore()
+  let player = stores.PlayerStore()
+  app.plugins = [makeSearchPlugin("a", "Alpha"), makeSearchPlugin("b", "Beta")]
+  app.selectedPluginId = "a"
+  app.openSettings()
+  player.nowPlayingOpen = true
+  let shell = mount(RootShell(), provide: [app, player])
+  await shell.idle()
+
+  let shareUrl = models.buildShareUrl("春日影", "MyGO!!!!!", "迷跡波", 309000)
+  let r = await app.handleDeepLink(shareUrl)
+  await shell.idle()
+  expect(r.ok)
+  expect(app.activeTabIndex == 1)
+  expect(app.utilityPages.isEmpty())
+  expect(!player.nowPlayingOpen)
+  expect(!player.playback.playing)
+  expect(app.sharedSearchTarget.isSome() && app.sharedSearchTarget!.title == "春日影")
+
+  // Mount SearchBody with the active shared target: searches All sources as Tracks and floats exact playable match to row 0.
+  var seenParams: [string] = []
+  let ui = mount(screens.SearchBody((pid, params) => {
+    seenParams.push("{pid}:{params}")
+    if pid == "a" {
+      return mygo_core.CallResult(ok: true, code: "", message: "", data: r#"{"tracks":[{"id":"live","name":"春日影 (Live)","artists":[{"name":"MyGO!!!!!"}],"album":{"name":"Live 2024"},"duration":325000},{"id":"unavail","name":"春日影","artists":[{"name":"MyGO!!!!!"}],"album":{"name":"迷跡波"},"duration":309000,"unavailable":true}]}"#)
+    }
+    return mygo_core.CallResult(ok: true, code: "", message: "", data: r#"{"tracks":[{"id":"other","name":"春日影 翻唱","artists":[{"name":"Cover"}],"album":{"name":"Covers"},"duration":290000},{"id":"exact","name":"春日影","artists":[{"name":"MyGO!!!!!"}],"album":{"name":"迷跡波"},"duration":308000}]}"#)
+  }), provide: [app, player])
+  await ui.idle()
+
+  expect(seenParams.count() == 2)
+  expect(seenParams.all(p => p.contains("\"kind\":\"tracks\"") && p.contains("春日影 MyGO!!!!!")))
+  // Unified modal shows exact match confirmation (never auto-plays) and returns to ranked results on dismiss.
+  ui.expect("Exact Match Found")
+  ui.expect("Play Now")
+  expect(!player.playback.playing)
+  ui.tap("View All Results")
+  await ui.idle()
+  ui.expectNo("Exact Match Found")
+  ui.expect("Best match")
+  ui.expect("· 迷跡波 5:09")
+  expect(!player.playback.playing)
+  let texts = ui.texts()
+  let bestHintIdx = texts.index(t => t == "Best match") ?? -1
+  let exactIdx = texts.index(t => t == "春日影") ?? -1
+  let liveIdx = texts.index(t => t == "春日影 (Live)") ?? -1
+  expect(bestHintIdx >= 0 && exactIdx > bestHintIdx && liveIdx > exactIdx)
+
+  // Dismissing the shared context row clears sharedSearchTarget and hides the row.
+  ui.tap("Dismiss shared track")
+  await ui.idle()
+  expect(app.sharedSearchTarget.isNone())
+  ui.expectNo("· 迷跡波 5:09")
+  ui.expectNo("Best match")
+}
+
+test "pasting a share link or share message into Search converts to readable query and clears on manual search" {
+  let app = stores.AppStore()
+  let player = stores.PlayerStore()
+  app.plugins = [makeSearchPlugin("a", "Alpha"), makeSearchPlugin("b", "Beta")]
+  app.selectedPluginId = "a"
+  var queries: [string] = []
+  let ui = mount(screens.SearchBody((pid, params) => {
+    queries.push("{pid}:{params}")
+    if params.contains("Lemon") {
+      if pid == "a" {
+        return mygo_core.CallResult(ok: true, code: "", message: "", data: r#"{"tracks":[{"id":"remix","name":"Lemon (Remix)","artists":[{"name":"DJ"}],"duration":200000}]}"#)
+      }
+      return mygo_core.CallResult(ok: true, code: "", message: "", data: r#"{"tracks":[{"id":"orig","name":"Lemon","artists":[{"name":"Kenshi Yonezu"}],"album":{"name":"STRAY SHEEP"},"duration":255000}]}"#)
+    }
+    return mygo_core.CallResult(ok: true, code: "", message: "", data: r#"{"tracks":[{"id":"f1","name":"Flamingo","artists":[{"name":"Kenshi Yonezu"}],"duration":196000}]}"#)
+  }), provide: [app, player])
+
+  let pastedMsg = models.formatShareMessage("Lemon", "Kenshi Yonezu", "STRAY SHEEP", 255000)
+  ui.type(pastedMsg, into: "Search music…")
+  ui.submit("Search music…")
+  await ui.idle()
+
+  expect(app.sharedSearchTarget.isSome() && app.sharedSearchTarget!.title == "Lemon")
+  expect(queries.count() == 2 && queries.all(q => q.contains("Lemon Kenshi Yonezu") && !q.contains("https://")))
+  ui.expect("Exact Match Found")
+  ui.tap("View All Results")
+  await ui.idle()
+  ui.expect("Best match")
+  ui.expect("· STRAY SHEEP 4:15")
+  let texts = ui.texts()
+  let origIdx = texts.index(t => t == "Lemon") ?? -1
+  let remixIdx = texts.index(t => t == "Lemon (Remix)") ?? -1
+  expect(origIdx >= 0 && remixIdx > origIdx)
+
+  // Manually submitting a normal search query clears sharedSearchTarget and removes shared UI.
+  ui.type("Flamingo", into: "Search music…")
+  ui.submit("Search music…")
+  await ui.idle()
+  expect(app.sharedSearchTarget.isNone())
+  ui.expectNo("· STRAY SHEEP 4:15")
+  ui.expectNo("Best match")
+  ui.expect("Flamingo, Alpha")
+}
+
+test "third-party share service settings save, format outgoing share, reset cleanly, and paste works cross-host" {
+  let app = stores.AppStore()
+  let player = stores.PlayerStore()
+  // Reject invalid insecure URL without mutating current setting.
+  expect(!app.setShareServiceUrl("http://insecure.example"))
+  expect(app.shareServiceUrl == "" && app.effectiveShareServiceUrl() == models.defaultShareServiceBase())
+
+  // Save custom HTTPS subpath service and verify outgoing PlayerStore share message uses it.
+  expect(app.setShareServiceUrl("https://share.community.example/music/s/"))
+  expect(app.shareServiceUrl == "https://share.community.example/music")
+  var p = stores.idlePlaybackState()
+  p.title = "春日影"; p.artist = "MyGO!!!!!"; p.durationMs = 309000
+  player.playback = p
+  expect(player.currentShareText(app.shareServiceUrl) == "春日影 — MyGO!!!!!\nhttps://share.community.example/music/s?title=%E6%98%A5%E6%97%A5%E5%BD%B1&artist=MyGO%21%21%21%21%21&duration=309")
+
+  // Entering the built-in default URL collapses back to default empty override.
+  expect(app.setShareServiceUrl(models.defaultShareServiceBase()))
+  expect(app.shareServiceUrl == "")
+
+  // AppSettingsBody exposes calm 2-row Sharing card + ShareServiceDialog + RootShell ShareLinkGuideDialog.
+  let rootUi = mount(RootShell(), provide: [app, player])
+  await rootUi.idle()
+  rootUi.tap("App Settings")
+  await rootUi.idle()
+  rootUi.expect("Sharing")
+  rootUi.expect("Direct Share Links")
+  rootUi.expect("Share Link Service")
+  rootUi.expect("share.asuka-mujica.rei.ci")
+  // Open ShareServiceDialog to configure & reset custom third-party HTTPS service.
+  rootUi.tap("Share Link Service")
+  await rootUi.idle()
+  rootUi.expectNo("Reset")
+  rootUi.type("http://insecure.example", into: "https://share.example.com")
+  rootUi.tap("Save")
+  await rootUi.idle()
+  rootUi.expect("Enter a valid HTTPS share service URL")
+  expect(app.shareServiceUrl == "")
+  rootUi.type("https://share.alt.example", into: "https://share.example.com")
+  rootUi.tap("Save")
+  await rootUi.idle()
+  expect(app.shareServiceUrl == "https://share.alt.example")
+  rootUi.expect("share.alt.example")
+  rootUi.expect("Custom")
+  rootUi.tap("Share Link Service")
+  await rootUi.idle()
+  rootUi.expect("Reset")
+  rootUi.tap("Reset")
+  await rootUi.idle()
+  expect(app.shareServiceUrl == "")
+  rootUi.expect("share.asuka-mujica.rei.ci")
+  // Plan A contextual one-time prompt: queues on share, fires once on foreground, never repeats.
+  expect(!app.shareGuidePrompted && !app.shareGuideOpen)
+  app.queueShareGuideAfterShare()
+  app.consumePendingShareGuide()
+  await rootUi.idle()
+  expect(app.shareGuideOpen && !app.shareGuidePrompted)
+  rootUi.expect("Enable Direct Share Links")
+  rootUi.expect("Open System Settings")
+  rootUi.tap("Not Now")
+  await rootUi.idle()
+  expect(!app.shareGuideOpen && app.shareGuidePrompted)
+  app.queueShareGuideAfterShare()
+  app.consumePendingShareGuide()
+  expect(!app.shareGuideOpen)
+  // Manual entry from Settings still opens the guide anytime and shows enabled copy once approved.
+  app.shareAppLinkEnabled = true
+  rootUi.tap("Direct Share Links: Enabled")
+  await rootUi.idle()
+  rootUi.expect("Direct Share Links Enabled")
+  rootUi.expect("View System Settings")
+  rootUi.tap("Done")
+  await rootUi.idle()
+  expect(!app.shareGuideOpen)
+
+  // Search box accepts pasted links from an unconfigured third-party host.
+  app.plugins = [makeSearchPlugin("a", "Alpha")]
+  app.selectedPluginId = "a"
+  let searchUi = mount(screens.SearchBody((_pid, _params) => mygo_core.CallResult(
+    ok: true, code: "", message: "",
+    data: r#"{"tracks":[{"id":"t1","name":"Lemon","artists":[{"name":"Kenshi Yonezu"}],"duration":255000}]}"#,
+  )), provide: [app, player])
+  searchUi.type("https://share.thirdparty.org/s?title=Lemon&artist=Kenshi%20Yonezu&duration=255", into: "Search music…")
+  searchUi.submit("Search music…")
+  await searchUi.idle()
+  expect(app.sharedSearchTarget.isSome() && app.sharedSearchTarget!.title == "Lemon")
+  searchUi.expect("Possible Match")
+  searchUi.expect("Play This Track")
+  searchUi.tap("View All Results")
+  await searchUi.idle()
+  searchUi.expectNo("Possible Match")
+  searchUi.expect("Best match")
+  searchUi.expect("· 4:15")
+}
+
+test "SharedTrackDialog shows live search progress bar, transitions to candidate or no-match, and honors early dismiss" {
+  let app = stores.AppStore()
+  let player = stores.PlayerStore()
+  app.plugins = [makeSearchPlugin("a", "Alpha"), makeSearchPlugin("b", "Beta")]
+  app.selectedPluginId = "a"
+
+  // Case 1: Live progress while slow source is still loading, then resolves to Possible Match once settled.
+  app.openSharedTrack(models.ShareTrackRef(title: "春日影", artist: "MyGO!!!!!", album: "迷跡波", durationSec: 309))
+  let ui = mount(screens.SearchBody(async (pid, _params) => {
+    if pid == "a" {
+      await sleep(20ms)
+      return mygo_core.CallResult(ok: true, code: "", message: "", data: r#"{"tracks":[{"id":"noalb","name":"春日影","artists":[{"name":"MyGO!!!!!"}],"duration":309000}]}"#)
+    }
+    await sleep(160ms)
+    return mygo_core.CallResult(ok: true, code: "", message: "", data: r#"{"tracks":[]}"#)
+  }), provide: [app, player])
+  await ui.waitFor("1/2")
+  ui.expect("Finding Shared Track")
+  ui.expect("1/2")
+  await ui.idle()
+  ui.expect("Possible Match")
+  ui.expect("Play This Track")
+  ui.tap("View All Results")
+  await ui.idle()
+  ui.expectNo("Possible Match")
+
+  // Case 2: Early dismiss during searching prevents modal from re-opening when slow search finishes.
+  app.openSharedTrack(models.ShareTrackRef(title: "Unmatched", artist: "Nobody", album: "None", durationSec: 120))
+  await ui.waitFor("Finding Shared Track")
+  ui.tap("View All Results")
+  await ui.idle()
+  ui.expectNo("Finding Shared Track")
+  ui.expectNo("No Exact Match")
+  ui.expectNo("Possible Match")
+
+  // Case 3: Unmatched result settles cleanly into No Exact Match state.
+  let uiNone = mount(screens.SearchBody((_pid, _params) => mygo_core.CallResult(
+    ok: true, code: "", message: "",
+    data: r#"{"tracks":[{"id":"x","name":"Other Song","artists":[{"name":"Someone"}],"duration":200000}]}"#,
+  )), provide: [app, player])
+  await uiNone.idle()
+  uiNone.expect("No Exact Match")
+  uiNone.tap("View All Results")
+  await uiNone.idle()
+  uiNone.expectNo("No Exact Match")
+}
