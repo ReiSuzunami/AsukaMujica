@@ -185,6 +185,29 @@ class PlayQueue(
         return true
     }
 
+    /** Applies an authoritative playOrder permutation (for Listen Together shuffle-pinning). */
+    internal fun restoreOrderForRoom(order: List<String>) {
+        if (order.size == tracks.size) {
+            playOrder = order.toList()
+        }
+    }
+
+    /** Replaces queue state directly from an authoritative Listen Together room snapshot. */
+    internal fun applyRoomSnapshot(
+        items: List<QueueTrack>,
+        order: List<String>,
+        currentId: String,
+        repeat: String,
+        isShuffle: Boolean,
+    ) {
+        tracks = items.toList()
+        playOrder = if (order.size == items.size) order.toList() else items.map { it.itemId }
+        currentItemId = if (currentId.isNotEmpty() && indexOf(currentId) >= 0) currentId else ""
+        repeatMode = normalizeRepeat(repeat) ?: REPEAT_OFF
+        shuffle = isShuffle
+        version++
+    }
+
     // ---- navigation ----------------------------------------------------------------------
 
     /**

@@ -36,11 +36,13 @@ import (
 
 	"github.com/AsukaMujica/mygo-bridge/pkg/bridgecore"
 	"github.com/AsukaMujica/mygo-bridge/pkg/i18n"
+	"github.com/AsukaMujica/mygo-bridge/pkg/lt"
 	"github.com/AsukaMujica/mygo-bridge/pkg/plugin"
 )
 
 var (
-	mgr = bridgecore.NewManager()
+	mgr   = bridgecore.NewManager()
+	ltMgr = lt.NewManager()
 
 	// Process-level static callback contract: registered once on JNI load and
 	// kept alive for process lifetime so in-flight host callbacks can never UAF.
@@ -110,6 +112,9 @@ func mygo_set_host_callback(fn C.mygo_host_callback_fn, freeFn C.mygo_host_free_
 	hostFree = freeFn
 	hostUser = userData
 	cbMu.Unlock()
+	ltMgr.SetEventCallback(func(payload map[string]any) {
+		_, _ = invokeHost("lt.event", payload)
+	})
 	installBridgeHooksOnce()
 }
 
@@ -178,6 +183,17 @@ func mygo_call(pluginID, method, paramsJSON *C.char) (ret *C.char) {
 		raw = []byte(C.GoString(paramsJSON))
 	}
 	res, err := mgr.Call(C.GoString(pluginID), C.GoString(method), raw)
+	return cJSON(res, err)
+}
+
+//export mygo_lt_call
+func mygo_lt_call(method, paramsJSON *C.char) (ret *C.char) {
+	defer recoverCJSON(&ret)
+	var raw []byte
+	if paramsJSON != nil {
+		raw = []byte(C.GoString(paramsJSON))
+	}
+	res, err := ltMgr.Call(C.GoString(method), raw)
 	return cJSON(res, err)
 }
 

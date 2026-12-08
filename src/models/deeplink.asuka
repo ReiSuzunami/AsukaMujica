@@ -27,6 +27,21 @@ pub fn repoFromLink(url: string) -> string {
   return ""
 }
 
+/// Returns true when url is a Listen Together room invite link (`mygo-music://lt/join?...`).
+pub fn isListenJoinLink(url: string) -> bool {
+  let trimmed = url.trim()
+  let prefix = "mygo-music://lt/join?"
+  if !trimmed.hasPrefix(prefix, ignoreCase: true) { return false }
+  let query = trimmed.slice(prefix.count()).split("#")[0]
+  var hasR = false
+  var hasP = false
+  for field in query.split("&") {
+    if field.hasPrefix("r=") && field.count() > 2 { hasR = true }
+    if field.hasPrefix("p=") && field.count() > 2 { hasP = true }
+  }
+  return hasR && hasP
+}
+
 /// Normalizes direct user input ("owner/repo", "https://github.com/owner/repo",
 /// "https://github.com/owner/repo/tree/main", or "owner/repo.git") to "owner/repo".
 pub fn normalizeRepoInput(raw: string) -> string {

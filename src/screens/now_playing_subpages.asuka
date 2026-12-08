@@ -88,41 +88,66 @@ component QueueRow(item: mygo_core.QueueTrack, index: int, active: bool) {
         Text(item.artist) { lines: 1; font: .footnote; color: theme.hexColor(pal.onSurfaceVariant, .secondaryLabel) }
       }
     }
-    components.MoreMenuButton([components.MenuItem(id: "remove", title: tr.trackRemoveFromQueue(), icon: "trash", destructive: true)]) {
-      palette: pal
-      iconColor: theme.hexColor(pal.onSurfaceVariant, .secondaryLabel)
-      on select(id) { if id == "remove" { emit remove } }
+    if !player.listenReadOnly() {
+      components.MoreMenuButton([components.MenuItem(id: "remove", title: tr.trackRemoveFromQueue(), icon: "trash", destructive: true)]) {
+        palette: pal
+        iconColor: theme.hexColor(pal.onSurfaceVariant, .secondaryLabel)
+        on select(id) { if id == "remove" { emit remove } }
+      }
     }
   }
 }
 
 component QueuePage {
   event removeItem(item: mygo_core.QueueTrack, index: int)
+  use app: stores.AppStore
   use player: stores.PlayerStore
   let p = player.playback
   let pal = player.albumPalette
   let listRef = Ref()
   let removeLabel = tr.actionRemove()
+  let readOnlyMsg = tr.listenReadOnlyToast()
+  fn openGlobalAddSongs() {
+    player.nowPlayingSubpage = "cover"
+    player.nowPlayingOpen = false
+    app.activeTabIndex = 1
+  }
+  async fn playQueueItem(itemId: string) {
+    if player.listenReadOnly() { snackbar(readOnlyMsg); return }
+    report(await player.playItem(itemId))
+  }
   task(player.nowPlayingSubpage) {
     if player.nowPlayingSubpage == "queue" && p.queueIndex >= 0 { listRef.scrollToItem(p.queueIndex, animated: false) }
   }
-  if player.queue.isEmpty() { Column { grow: 1; padding: 24; align: .center; justify: .center; Text(tr.emptyQueue()) { color: theme.hexColor(pal.onSurface, .label) } } }
-  else { List {
-    appearance: .bare
-    ref: listRef; grow: 1
-    for (i, item) in player.queue.enumerated() key item.itemId {
-      Column {
-        swipeActions: [.button(title: removeLabel, role: .destructive, run: () => { emit removeItem(item, i) })]
-        if p.queueIndex >= 0 && (i == p.queueIndex || (!p.shuffle && i == p.queueIndex + 1)) {
-          Row { padding: [24, 24, 8, 24]; Text(if i == p.queueIndex { tr.queueNowPlaying() } else { tr.queueUpNext() }) { style: theme.pageSection; color: theme.hexColor(pal.onSurface, .label) } }
-        }
-        QueueRow(item, i, item.itemId == p.currentItemId) {
-          on play { report(await player.playItem(item.itemId)) }
-          on remove { emit removeItem(item, i) }
+  Column {
+    grow: 1
+    if player.listenActive() && !player.listenReadOnly() {
+      Row {
+        padding: [8, 24, 4, 24]; justify: .end
+        Button(tr.listenAddSongs()) {
+          variant: .tinted; icon: "plus"; minHeight: 40
+          on press { openGlobalAddSongs() }
         }
       }
     }
-  } }
+    if player.queue.isEmpty() { Column { grow: 1; padding: 24; align: .center; justify: .center; Text(tr.emptyQueue()) { color: theme.hexColor(pal.onSurface, .label) } } }
+    else { List {
+      appearance: .bare
+      ref: listRef; grow: 1
+      for (i, item) in player.queue.enumerated() key item.itemId {
+        Column {
+          swipeActions: if player.listenReadOnly() { [] } else { [.button(title: removeLabel, role: .destructive, run: () => { emit removeItem(item, i) })] }
+          if p.queueIndex >= 0 && (i == p.queueIndex || (!p.shuffle && i == p.queueIndex + 1)) {
+            Row { padding: [24, 24, 8, 24]; Text(if i == p.queueIndex { tr.queueNowPlaying() } else { tr.queueUpNext() }) { style: theme.pageSection; color: theme.hexColor(pal.onSurface, .label) } }
+          }
+          QueueRow(item, i, item.itemId == p.currentItemId) {
+            on play { await playQueueItem(item.itemId) }
+            on remove { emit removeItem(item, i) }
+          }
+        }
+      }
+    } }
+  }
 }
 
 component CommentRow(pluginId: string, comment: models.Comment, canLike: bool, fg: Color, secondary: Color, primary: Color, cardBg: Color) {

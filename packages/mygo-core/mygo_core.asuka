@@ -197,6 +197,24 @@ pub struct AudioOutputDevice {
   name: string = ""
 }
 
+/// Live Listen Together P2P room state snapshot pushed from MediaSessionService.
+pub struct ListenState {
+  active: bool = false
+  roomId: string = ""
+  role: string = ""
+  status: string = "idle"
+  peerId: string = ""
+  remotePeerId: string = ""
+  joinUrl: string = ""
+  guestPolicy: string = "full"
+  phase: string = "empty"
+  rttMs: int = 0
+  error: string = ""
+  lyricsJson: string = ""
+  lyricsItemId: string = ""
+  lyricsVersion: int = 0
+}
+
 /// Host bridge managing Go moejs plugin instances, settings, permissions, sign-in, and calls.
 pub platform interface MyGoHost {
   async fn init(appVersion: string, language: string, memoryLimitBytes: int) -> CallResult
@@ -291,63 +309,32 @@ pub platform interface MyGoMarket {
 
 /// Background Media3 ExoPlayer + MediaSessionService + PlaybackRemote controller.
 pub platform interface MyGoPlayer {
-  /// Replaces the queue owned by MediaSessionService and starts playback at startIndex.
+  /// Replaces the service-owned queue and starts playback at startIndex.
   async fn setQueueAndPlay(tracks: [QueueTrack], startIndex: int, quality: string) -> CallResult
-  /// Inserts track immediately after the current track in the playback order.
   async fn enqueueNext(track: QueueTrack) -> CallResult
-  /// Appends tracks to the end of the service-owned queue (hydrating persisted queue first).
   async fn appendToQueue(tracks: [QueueTrack]) -> CallResult
-  /// Removes the entry with itemId from the service-owned queue.
   async fn removeFromQueue(itemId: string) -> CallResult
-  /// Jumps playback to the entry with itemId in the service-owned queue.
   async fn playItem(itemId: string) -> CallResult
-  /// Returns the current service-owned queue and its version (main-thread safe).
   async fn getQueue() -> QueueSnapshot
-  /// Resumes playback.
   fn play()
-  /// Pauses playback.
   fn pause()
-  /// Seeks to positionMs in the current track.
   fn seekTo(positionMs: int)
-  /// Skips to next track in the service-owned playback order.
   async fn skipNext() -> CallResult
-  /// Skips to previous track in the service-owned playback order.
   async fn skipPrev() -> CallResult
-  /// Sets service-owned repeat mode: "off" | "all" | "one".
   fn setRepeatMode(mode: string)
-  /// Enables or disables service-owned shuffle order without reloading the current track.
   fn setShuffle(enabled: bool)
-  /// Sets preferred stream quality ("low" | "normal" | "high" | "lossless") for subsequent loads.
   fn setQuality(quality: string)
-  /// Sets volume (0.0 to 1.0) or remote percentage.
   fn setVolume(volume: float)
-  /// Returns the latest playback state snapshot immediately.
   fn currentState() -> PlaybackState
-  /// Streams real-time PlaybackState updates from MediaSessionService until cancelled.
   async fn watchState(onState: fn(PlaybackState))
-  /// Inserts track at display index (clamped to 0..queueLength), e.g. to undo a removal.
-  /// With shuffle it plays right after the current track. CallResult.data is its itemId.
   async fn insertIntoQueue(track: QueueTrack, index: int) -> CallResult
-  /// Moves playback in the service-owned queue without changing desiredPlaying and
-  /// without the 3-second restart rule used by transport skipPrev().
-  /// If `itemId` is non-empty, selects that exact queued entry (returning notFound if absent);
-  /// otherwise steps by `delta` (> 0 next, < 0 previous) in the authoritative playOrder.
-  /// Commits the queue move and starts loading in the background, returning immediately
-  /// with CallResult.data set to the selected itemId (or "" on a boundary no-op).
   async fn stepQueue(delta: int, itemId: string) -> CallResult
-  /// Enables or disables smooth playback fade-in on start/resume and fade-out on pause.
   fn setFadeEnabled(enabled: bool)
-  /// Configures track-change crossfade overlap in milliseconds (0 disables crossfade; clamped to 0..10000).
   fn setCrossfadeMs(ms: int)
-  /// Enables or disables ReplayGain / plugin-reported loudness normalization.
   fn setNormalizeEnabled(enabled: bool)
-  /// Synchronizes liked state toggled in-app back to the media notification heart button.
   fn syncLikedState(pluginId: string, trackId: string, liked: bool, known: bool)
-  /// Returns the currently active media audio output device synchronously.
   fn currentAudioOutput() -> AudioOutputDevice
-  /// Streams active media audio output changes on the main thread until cancelled.
   async fn watchAudioOutput(onDevice: fn(AudioOutputDevice))
-  /// Opens Android's system Media Output Switcher (with OEM fallbacks).
   fn openAudioOutputSwitcher() -> bool
 }
 
@@ -380,6 +367,25 @@ pub platform interface MyGoDownload {
   async fn watchDownloads(onItems: fn([DownloadItem]))
   /// Returns cached offline lyrics JSON (matching plugin lyrics() payload) for downloadId, or "".
   async fn offlineLyrics(downloadId: string) -> string
+}
+
+/// Accountless P2P Listen Together room controller (1v1 PQC mTLS + LtBlob pull-on-demand).
+pub platform interface MyGoListen {
+  async fn createRoom(signalUrl: string) -> CallResult
+  async fn joinRoom(joinUrl: string, signalUrl: string) -> CallResult
+  async fn joinFriendRoom(roomSlot: string, hostPeerId: string, signalUrl: string) -> CallResult
+  async fn leaveRoom() -> CallResult
+  async fn setGuestPolicy(policy: string) -> CallResult
+  async fn pickNow(track: QueueTrack) -> CallResult
+  async fn appendBatch(tracks: [QueueTrack]) -> CallResult
+  async fn localPeerId() -> string
+  fn listFriends() -> string
+  async fn addFriend(peerId: string, nickname: string) -> CallResult
+  async fn removeFriend(peerId: string) -> CallResult
+  async fn inviteFriend(peerId: string, signalUrl: string) -> CallResult
+  async fn pollFriendInvites(signalUrl: string, afterSeq: int) -> CallResult
+  fn currentState() -> ListenState
+  async fn watchState(onState: fn(ListenState))
 }
 
 /// Expressive wavy seekbar (Material 3 Expressive): a sine wave along the played track

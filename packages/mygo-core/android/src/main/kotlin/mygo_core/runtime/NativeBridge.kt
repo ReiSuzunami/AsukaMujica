@@ -51,6 +51,8 @@ object NativeBridge {
     fun listPlugins(): String = guard { nativeListPlugins() }
     fun call(pluginId: String, method: String, paramsJson: String): String =
         guard { nativeCall(enc(pluginId), enc(method), enc(paramsJson)) }
+    fun ltCall(method: String, paramsJson: String): String =
+        guard { nativeLtCall(enc(method), enc(paramsJson)) }
     fun headersFor(pluginId: String, url: String, kind: String): String =
         guard { nativeHeadersFor(enc(pluginId), enc(url), enc(kind)) }
     fun getSetting(pluginId: String, key: String): String = guard { nativeGetSetting(enc(pluginId), enc(key)) }
@@ -131,6 +133,10 @@ object NativeBridge {
                 payload.optJSONObject("snapshot")?.let { BridgeCoordinator.onPluginReloaded(it.toString()) }
                 OK
             }
+            "lt.event" -> {
+                ltEventHandler?.invoke(payload)
+                OK
+            }
             else -> errorJson("unknown host op: $op")
         }
     } catch (t: Throwable) {
@@ -139,6 +145,8 @@ object NativeBridge {
     }
 
     private const val OK = """{"ok":true}"""
+
+    @Volatile var ltEventHandler: ((JSONObject) -> Unit)? = null
 
     /** The shim's entry point: UTF-8 bytes in and out (see the class comment). */
     @JvmStatic
@@ -171,6 +179,7 @@ object NativeBridge {
     @JvmStatic private external fun nativeDiscover(): ByteArray?
     @JvmStatic private external fun nativeListPlugins(): ByteArray?
     @JvmStatic private external fun nativeCall(pluginId: ByteArray, method: ByteArray, paramsJson: ByteArray): ByteArray?
+    @JvmStatic private external fun nativeLtCall(method: ByteArray, paramsJson: ByteArray): ByteArray?
     @JvmStatic private external fun nativeHeadersFor(pluginId: ByteArray, url: ByteArray, kind: ByteArray): ByteArray?
     @JvmStatic private external fun nativeGetSetting(pluginId: ByteArray, key: ByteArray): ByteArray?
     @JvmStatic private external fun nativeSetSetting(pluginId: ByteArray, key: ByteArray, value: ByteArray): ByteArray?

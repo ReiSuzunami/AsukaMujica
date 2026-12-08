@@ -1,0 +1,294 @@
+package mygo_core
+
+import mygo_core.listen.LtBlobMeta
+import mygo_core.listen.LtClockDrift
+import mygo_core.listen.LtGuestPolicy
+import mygo_core.listen.LtIntentDispatch
+import mygo_core.listen.LtPhase
+import mygo_core.listen.LtSequencer
+import mygo_core.listen.LtWireItem
+import mygo_core.listen.LtWireSnapshot
+import mygo_core.player.PlayQueue
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.random.Random
+
+class LtRoomStateTest {
+
+    private fun item(id: String, peer: String = "peerA", durMs: Long = 200_000L) = LtWireItem(
+        itemId = id,
+        sourcePeer = peer,
+        title = "Track $id",
+        artist = "Artist",
+        album = "Album",
+        durationMs = durMs,
+    )
+
+    @Test
+    fun batchAppendDedupsAgainstQueueAndWithinBatchAndEnforcesCap() {
+        val seq = LtSequencer()
+        // Pre-seed 1 item.
+        val r1 = seq.commitAppend(listOf(item("i1")), fromGuest = false, roomNowMs = 100L)
+        assertEquals(listOf("i1"), r1.acceptedIds)
+        assertEquals(LtPhase.PREPARING, r1.snapshot!!.phase)
+        assertFalse(r1.snapshot!!.paused)
+
+        // Batch containing existing "i1", duplicate "i2", and fresh "i3".
+        val r2 = seq.commitAppend(listOf(item("i1"), item("i2"), item("i2"), item("i3")), fromGuest = true, roomNowMs = 200L)
+        assertTrue(r2.ok)
+        assertEquals(listOf("i2", "i3"), r2.acceptedIds)
+        assertEquals(0, r2.truncated)
+        assertEquals(3, seq.pq.size)
+
+        // Fill up to MAX_QUEUE_SIZE (200) and verify exact truncation count.
+        val bulk = (1..210).map { item("b_$it") }
+        val r3 = seq.commitAppend(bulk, fromGuest = true, roomNowMs = 300L)
+        assertEquals(197, r3.acceptedIds.size)
+        assertEquals(13, r3.truncated)
+        assertEquals(LtSequencer.MAX_QUEUE_SIZE, seq.pq.size)
+
+        // Full queue append returns 0 accepted and never triggers auto-play.
+        val prevRev = seq.rev
+        val r4 = seq.commitAppend(listOf(item("overflow")), fromGuest = true, roomNowMs = 400L)
+        assertTrue(r4.acceptedIds.isEmpty())
+        assertEquals(1, r4.truncated)
+        assertEquals(prevRev, seq.rev)
+    }
+
+    @Test
+    fun endedAutoPlayPinsFirstAcceptedItemEvenWithShuffleTrue() {
+        val pq = PlayQueue(random = Random(42))
+        val seq = LtSequencer(pq)
+        seq.commitAppend(listOf(item("e1")), fromGuest = false, roomNowMs = 10L)
+        seq.commitSetShuffle(true, fromGuest = false)
+        seq.onSourceReady("peerA", "e1", seq.playRev, LtBlobMeta("b1", 1000, "audio/mpeg"), roomNowMs = 20L)
+        // Natural track end reaches ENDED (repeatMode == off).
+        val ended = seq.onTrackEnded(seq.playRev, roomNowMs = 30L)
+        assertNotNull(ended)
+        assertEquals(LtPhase.ENDED, ended!!.phase)
+        assertTrue(ended.paused)
+
+        // Appending [a1, a2, a3, a4] in ENDED with shuffle=true must select a1 and pin it before a2..a4.
+        val res = seq.commitAppend(listOf(item("a1"), item("a2"), item("a3"), item("a4")), fromGuest = false, roomNowMs = 40L)
+        val snap = res.snapshot!!
+        assertEquals(LtPhase.PREPARING, snap.phase)
+        assertFalse(snap.paused)
+        assertEquals("a1", snap.currentItemId)
+        val posA1 = snap.playOrder.indexOf("a1")
+        for (other in listOf("a2", "a3", "a4")) {
+            assertTrue("expected a1 ($posA1) before $other (${snap.playOrder.indexOf(other)})", posA1 < snap.playOrder.indexOf(other))
+        }
+    }
+
+    @Test
+    fun manuallyPausedRoomDoesNotAutoResumeOnAppend() {
+        val seq = LtSequencer()
+        seq.commitAppend(listOf(item("t1")), fromGuest = false, roomNowMs = 10L)
+        seq.onSourceReady("peerA", "t1", seq.playRev, LtBlobMeta("b1", 1000, "audio/mpeg"), roomNowMs = 20L)
+        seq.commitPause(seq.playRev, fromGuest = false, roomNowMs = 30L)
+        assertTrue(seq.paused)
+        assertEquals(LtPhase.PLAYING, seq.phase)
+
+        val res = seq.commitAppend(listOf(item("t2")), fromGuest = true, roomNowMs = 40L)
+        assertTrue(res.snapshot!!.paused)
+        assertEquals("t1", res.snapshot!!.currentItemId)
+    }
+
+    @Test
+    fun preparingHandoffPreservesPauseAndReadOnlyStillAllowsSourceReports() {
+        val seq = LtSequencer()
+        seq.commitAppend(listOf(item("g1", peer = "guestPeer")), fromGuest = true, roomNowMs = 10L)
+        // Host switches room to read_only and pauses during preparing.
+        seq.commitSetGuestPolicy(LtGuestPolicy.READ_ONLY, fromGuest = false)
+        seq.commitPause(seq.playRev, fromGuest = false, roomNowMs = 15L)
+
+        // Guest active controls are rejected with read_only.
+        val blocked = seq.commitPlay(seq.playRev, fromGuest = true, roomNowMs = 16L)
+        assertFalse(blocked.ok)
+        assertEquals(LtGuestPolicy.READ_ONLY, blocked.errorCode)
+
+        // Wrong peer cannot report source.ready.
+        assertNull(seq.onSourceReady("peerA", "g1", seq.playRev, LtBlobMeta("b_fake", 10, "audio/mpeg"), 20L))
+
+        // Bound guest sourcePeer CAN still report source.ready under read_only, and pause is preserved.
+        val ready = seq.onSourceReady("guestPeer", "g1", seq.playRev, LtBlobMeta("b_real", 5000, "audio/mpeg"), 25L)
+        assertNotNull(ready)
+        assertEquals(LtPhase.PLAYING, ready!!.phase)
+        assertTrue("pause during preparing must be preserved on ready", ready.paused)
+    }
+
+    @Test
+    fun repeatOnePreservesBlobIdAndConcurrentTrackEndIsConsumedOnce() {
+        val seq = LtSequencer()
+        seq.commitAppend(listOf(item("t1"), item("t2")), fromGuest = false, roomNowMs = 10L)
+        seq.commitSetRepeat(PlayQueue.REPEAT_ONE, fromGuest = false)
+        seq.onSourceReady("peerA", "t1", seq.playRev, LtBlobMeta("b1", 1000, "audio/mpeg"), roomNowMs = 20L)
+        val firstPlayRev = seq.playRev
+
+        val restarted = seq.onTrackEnded(firstPlayRev, roomNowMs = 100L)
+        assertNotNull(restarted)
+        assertEquals("b1", restarted!!.blob!!.blobId)
+        assertTrue(restarted.playRev > firstPlayRev)
+        assertEquals(0L, restarted.positionMs)
+
+        // Duplicate trackEnded from the other peer with stale playRev is ignored.
+        assertNull(seq.onTrackEnded(firstPlayRev, roomNowMs = 105L))
+    }
+
+    @Test
+    fun replaceBlob403PreservesProjectedPositionAndBumpsPlayRev() {
+        val seq = LtSequencer()
+        seq.commitAppend(listOf(item("t1", durMs = 180_000L)), fromGuest = false, roomNowMs = 1000L)
+        seq.onSourceReady("peerA", "t1", seq.playRev, LtBlobMeta("b_old", 1000, "audio/mpeg"), roomNowMs = 1000L)
+        val oldPlayRev = seq.playRev
+
+        val replaced = seq.onSourceReplaceBlob(
+            senderPeer = "peerA",
+            itemId = "t1",
+            forPlayRev = oldPlayRev,
+            oldBlobId = "b_old",
+            newBlob = LtBlobMeta("b_new", 2000, "audio/mp4"),
+            roomNowMs = 46_000L,
+        )
+        assertNotNull(replaced)
+        assertEquals("b_new", replaced!!.blob!!.blobId)
+        assertTrue(replaced.playRev > oldPlayRev)
+        assertEquals(45_000L, replaced.positionMs)
+    }
+
+    @Test
+    fun driftCheckTriggersOnlyAbove2000MsWhilePlaying() {
+        val snap = LtWireSnapshot(
+            rev = 5,
+            playRev = 3,
+            phase = LtPhase.PLAYING,
+            currentItemId = "t1",
+            paused = false,
+            positionMs = 10_000L,
+            positionAtMonoMs = 1000L,
+            items = listOf(item("t1", durMs = 200_000L)),
+        )
+        // At roomNowMs=6000, expected is 15000ms.
+        assertNull(LtClockDrift.driftTargetMs(snap, localPositionMs = 13_500L, roomNowMs = 6000L))
+        assertEquals(15_000L, LtClockDrift.driftTargetMs(snap, localPositionMs = 12_000L, roomNowMs = 6000L))
+        // When paused, never drift-correct.
+        assertNull(LtClockDrift.driftTargetMs(snap.copy(paused = true), localPositionMs = 0L, roomNowMs = 6000L))
+    }
+
+    @Test
+    fun wireSnapshotTransportOnlyOmitsQueueAndRestoresFromPrevious() {
+        val full = LtWireSnapshot(
+            rev = 2,
+            playRev = 2,
+            phase = LtPhase.PLAYING,
+            currentItemId = "t1",
+            paused = false,
+            positionMs = 1000L,
+            positionAtMonoMs = 5000L,
+            playOrder = listOf("t1", "t2"),
+            blob = LtBlobMeta("b1", 1234, "audio/mpeg"),
+            items = listOf(item("t1"), item("t2")),
+        )
+        val transportJson = full.copy(rev = 3, paused = true, positionMs = 4200L).toJson(includeQueue = false)
+        assertFalse(transportJson.has("items"))
+        assertFalse(transportJson.has("playOrder"))
+
+        val merged = LtWireSnapshot.fromJson(transportJson, previous = full)
+        assertEquals(3L, merged.rev)
+        assertTrue(merged.paused)
+        assertEquals(4200L, merged.positionMs)
+        assertEquals(2, merged.items.size)
+        assertEquals(listOf("t1", "t2"), merged.playOrder)
+    }
+
+    @Test
+    fun concurrentSkipWithStalePlayRevIsIgnoredAndExplicitSeekBumpsSeekSeq() {
+        val seq = LtSequencer()
+        seq.commitAppend(listOf(item("t1"), item("t2"), item("t3")), fromGuest = false, roomNowMs = 10L)
+        seq.onSourceReady("peerA", "t1", seq.playRev, LtBlobMeta("b1", 1000, "audio/mpeg"), roomNowMs = 20L)
+        val firstPlayRev = seq.playRev
+        val firstSeekSeq = seq.seekSeq
+
+        // Explicit small seek (+500ms) bumps seekSeq so receivers execute it regardless of 2s drift threshold.
+        val seekRes = seq.commitSeek(firstPlayRev, 500L, fromGuest = false, roomNowMs = 30L)
+        assertTrue(seekRes.snapshot!!.seekSeq > firstSeekSeq)
+
+        // Two peers press skipNext against firstPlayRev -> only the first advances to t2.
+        val s1 = seq.commitSkipNext(expectedPlayRev = firstPlayRev, fromGuest = false, roomNowMs = 40L)
+        assertEquals("t2", s1.snapshot!!.currentItemId)
+        val s2 = seq.commitSkipNext(expectedPlayRev = firstPlayRev, fromGuest = true, roomNowMs = 45L)
+        assertEquals("t2", s2.snapshot!!.currentItemId)
+    }
+
+    @Test
+    fun blobMetaRejectsPathTraversalAndPrematureGuestTrackEndedIsIgnored() {
+        val bad = org.json.JSONObject().put("blobId", "../../files/mygo_queue_state.json").put("length", 10).put("mime", "audio/mpeg")
+        assertNull(LtBlobMeta.fromJson(bad))
+        val good = org.json.JSONObject().put("blobId", "b_valid_123").put("length", 10).put("mime", "audio/mpeg")
+        assertEquals("b_valid_123", LtBlobMeta.fromJson(good)?.blobId)
+
+        val seq = LtSequencer()
+        seq.commitAppend(listOf(item("t1", durMs = 180_000L), item("t2")), fromGuest = false, roomNowMs = 1000L)
+        seq.onSourceReady("peerA", "t1", seq.playRev, LtBlobMeta("b1", 1000, "audio/mpeg"), roomNowMs = 1000L)
+        // Premature guest trackEnded at t=5s of a 180s track must be rejected.
+        assertNull(seq.onTrackEnded(seq.playRev, roomNowMs = 6000L, fromGuest = true))
+        // Near end (t=178s of 180s) is accepted.
+        assertNotNull(seq.onTrackEnded(seq.playRev, roomNowMs = 179_000L, fromGuest = true))
+    }
+
+    @Test
+    fun sourceExtrasUpdatesArtworkAndLyricsWithoutBumpingPlayRev() {
+        val seq = LtSequencer()
+        seq.commitAppend(listOf(item("t1", peer = "peerA")), fromGuest = false, roomNowMs = 10L)
+        seq.onSourceReady("peerA", "t1", seq.playRev, LtBlobMeta("b_audio", 1000, "audio/mpeg"), roomNowMs = 20L)
+        val playRevBefore = seq.playRev
+        val revBefore = seq.rev
+
+        // Wrong peer and traversal blobId are rejected.
+        assertNull(seq.onSourceExtras("peerB", "t1", playRevBefore, "a_123", "l_456"))
+        assertNull(seq.onSourceExtras("peerA", "t1", playRevBefore, "../bad", ""))
+
+        // Valid extras update blob meta, bump rev, and preserve playRev.
+        val snap = seq.onSourceExtras("peerA", "t1", playRevBefore, "a_123", "l_456")
+        assertNotNull(snap)
+        assertEquals(playRevBefore, snap!!.playRev)
+        assertTrue(snap.rev > revBefore)
+        assertEquals("a_123", snap.blob!!.artBlobId)
+        assertEquals("l_456", snap.blob!!.lyricsBlobId)
+    }
+
+    @Test
+    fun readOnlyGuestTrackEndedAndMissingPlayRevIntentsAreRejected() {
+        val seq = LtSequencer()
+        seq.commitAppend(listOf(item("t1", durMs = 0L), item("t2")), fromGuest = false, roomNowMs = 1000L)
+        seq.onSourceReady("peerA", "t1", seq.playRev, LtBlobMeta("b1", 1000, "audio/mpeg"), roomNowMs = 1000L)
+
+        // Unknown-duration track played < 2000ms rejects premature guest trackEnded.
+        assertNull(seq.onTrackEnded(seq.playRev, roomNowMs = 1500L, fromGuest = true))
+
+        // Under READ_ONLY, guest trackEnded is ALWAYS rejected even after track finishes.
+        seq.commitSetGuestPolicy(LtGuestPolicy.READ_ONLY, fromGuest = false)
+        assertNull(seq.onTrackEnded(seq.playRev, roomNowMs = 10_000L, fromGuest = true))
+
+        // Back to FULL, transport intents without explicit expectedPlayRev are rejected.
+        seq.commitSetGuestPolicy(LtGuestPolicy.FULL, fromGuest = false)
+        val missingPause = LtIntentDispatch.applyGuestIntent(seq, "guest", JSONObject().put("action", "pause"), 5000L)
+        assertNotNull(missingPause)
+        assertFalse(missingPause!!.ok)
+        assertEquals("missing_play_rev", missingPause.errorCode)
+
+        val missingSeek = LtIntentDispatch.applyGuestIntent(seq, "guest", JSONObject().put("action", "seek").put("positionMs", 1000L), 5000L)
+        assertNotNull(missingSeek)
+        assertFalse(missingSeek!!.ok)
+        assertEquals("missing_play_rev", missingSeek.errorCode)
+
+        val validPause = LtIntentDispatch.applyGuestIntent(seq, "guest", JSONObject().put("action", "pause").put("expectedPlayRev", seq.playRev), 5000L)
+        assertNotNull(validPause)
+        assertTrue(validPause!!.ok)
+    }
+}

@@ -279,8 +279,37 @@ internal class PlaybackStatePublisher(private val svc: MyGoMediaSessionService) 
         }
     }
 
+    /** Resets hydration flag so leaving a Listen Together room reloads mygo_queue_state.json cleanly. */
+    fun resetHydrated() {
+        hydrated = false
+    }
+
+    /**
+     * Synchronous pre-room persistence barrier (spec §5.3): confirms atomic STATE_FILE
+     * replacement and synchronized position prefs before closing the persistence gate.
+     */
+    fun persistForRoomEntrySync(): Boolean {
+        if (!this::store.isInitialized) return false
+        val pos = svc.currentPosition().coerceAtLeast(0L)
+        return try {
+            if (this::writer.isInitialized) writer.flush()
+            store.writeAtomicStrict(pq.toJson(pos).toString())
+            val prefsOk = svc.getSharedPreferences(POSITION_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putString(POS_KEY_ITEM_ID, pq.currentItemId)
+                .putLong(POS_KEY_QUEUE_VERSION, pq.version)
+                .putLong(POS_KEY_MS, pos)
+                .commit()
+            prefsOk
+        } catch (e: Exception) {
+            Log.w(TAG, "pre-room queue persistence failed: ${e.javaClass.simpleName}")
+            false
+        }
+    }
+
     /** Lightweight position-only checkpoint (SharedPreferences.apply(), zero JSON serialization or fsync). */
     fun persistPosition(positionMs: Long = svc.currentPosition()) {
+        if (svc.listen.active) return
         val pos = positionMs.coerceAtLeast(0L)
         runCatching {
             svc.getSharedPreferences(POSITION_PREFS, Context.MODE_PRIVATE).edit {
@@ -297,6 +326,7 @@ internal class PlaybackStatePublisher(private val svc: MyGoMediaSessionService) 
      * checkpoints (`immediate = false`) write only the lightweight [POSITION_PREFS] entry.
      */
     fun persist(immediate: Boolean, positionMs: Long = svc.currentPosition()) {
+        if (svc.listen.active) return
         val pos = positionMs.coerceAtLeast(0L)
         persistPosition(pos)
         if (!immediate || !this::writer.isInitialized) return

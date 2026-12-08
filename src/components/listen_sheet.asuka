@@ -1,0 +1,253 @@
+import ../theme
+import ../stores
+import platform/device
+
+/// Accountless P2P Listen Together sheet (Create / Join / Active controls / Persistent Friends).
+pub component ListenTogetherSheet {
+  use app: stores.AppStore
+  use player: stores.PlayerStore
+  let t = app.themeTokens
+  let st = player.listen
+  let copiedMessage = tr.listenCopied()
+  let peerCopiedMsg = tr.listenPeerIdCopied()
+  let inviteSentMsg = tr.listenInviteSent()
+  state joinInput = ""
+  state friendPeerInput = ""
+  state friendNickInput = ""
+  state busy = false
+  state errText = ""
+
+  task { await player.refreshListenFriends() }
+  task(player.listenPendingJoinUrl) {
+    if !player.listenPendingJoinUrl.isEmpty() {
+      joinInput = player.listenPendingJoinUrl
+      player.listenPendingJoinUrl = ""
+    }
+  }
+
+  let displayErr = if !errText.isEmpty() { errText } else if !st.error.isEmpty() { stores.formatError(st.error, st.error) } else { "" }
+
+  fn copyInvite(url: string) { device.copy(url); snackbar(copiedMessage) }
+  fn copyPeerId(id: string) { device.copy(id); snackbar(peerCopiedMsg) }
+
+  async fn setPolicy(policy: string) {
+    let r = await player.setListenGuestPolicy(policy)
+    if !r.ok { snackbar(stores.formatError(r.code, r.message)) }
+  }
+
+  async fn addFriendAction() {
+    busy = true; errText = ""
+    let r = await player.addListenFriend(friendPeerInput.trim(), friendNickInput.trim())
+    busy = false
+    if !r.ok { errText = stores.formatError(r.code, r.message) }
+    else { friendPeerInput = ""; friendNickInput = "" }
+  }
+
+  async fn inviteFriendAction(peerId: string) {
+    let r = await player.inviteListenFriend(peerId)
+    if r.ok { snackbar(inviteSentMsg) }
+    else { snackbar(stores.formatError(r.code, r.message)) }
+  }
+
+  async fn acceptIncoming(inv: stores.ListenFriendInvite) {
+    busy = true; errText = ""
+    let r = await player.joinFriendListenRoom(inv)
+    busy = false
+    if !r.ok { errText = stores.formatError(r.code, r.message) }
+  }
+
+  let statusLabel = match st.status {
+    "connected" => if st.rttMs > 0 { "{tr.listenStatusConnected()} · {st.rttMs} ms" } else { tr.listenStatusConnected() }
+    "reconnecting" => tr.listenStatusReconnecting()
+    _ => tr.listenStatusConnecting()
+  }
+
+  Scroll {
+    Column {
+      padding: [8, 20, 24, 20]; gap: 14
+      Row {
+        align: .center; gap: 10
+        Row {
+          width: 36; height: 36; radius: 18; align: .center; justify: .center
+          background: theme.hexColor(t.primaryContainer, .secondaryBackground)
+          Symbol("person.2") { width: 18; height: 18; color: theme.hexColor(t.onPrimaryContainer, .accent) }
+        }
+        Column {
+          grow: 1; minWidth: 0; gap: 2
+          Text(tr.listenTitle()) { font: Font(style: .title3, weight: .semibold); lines: 1; color: theme.hexColor(t.onSurface, .label) }
+          if st.active {
+            Text(statusLabel) { font: .footnote; lines: 1; color: theme.hexColor(t.primary, .accent) }
+          }
+        }
+      }
+
+      if !displayErr.isEmpty() {
+        Text(displayErr) { font: .footnote; color: theme.hexColor(t.error, .red) }
+      }
+
+      if let inv = player.listenIncomingInvite {
+        Column {
+          padding: 12; radius: 14; gap: 8
+          background: theme.hexColor(t.primaryContainer, .secondaryBackground)
+          Text(tr.listenIncomingInvite(name: player.friendName(inv.fromPeerId))) {
+            font: Font(style: .subheadline, weight: .medium)
+            color: theme.hexColor(t.onPrimaryContainer, .label)
+          }
+          Row {
+            gap: 8
+            Button(tr.listenAcceptInvite()) {
+              grow: 1; variant: .filled; minHeight: 40; disabled: busy
+              on press { await acceptIncoming(inv) }
+            }
+            Button(tr.actionClose()) {
+              variant: .tinted; minHeight: 40
+              on press { player.dismissIncomingInvite() }
+            }
+          }
+        }
+      }
+
+      if !st.active {
+        TextField {
+          plain: true; minHeight: 48; padding: [8, 16]; radius: 14
+          background: theme.hexColor(t.surfaceContainerHigh, .secondaryBackground)
+          bind text: player.listenServerUrl; placeholder: tr.listenServerHint()
+        }
+        Button(tr.listenCreateRoom()) {
+          variant: .filled; icon: "plus"; minHeight: 48; disabled: busy
+          on press {
+            busy = true; errText = ""
+            let r = await player.createListenRoom()
+            busy = false
+            if !r.ok { errText = stores.formatError(r.code, r.message) }
+          }
+        }
+        TextField {
+          plain: true; minHeight: 48; padding: [8, 16]; radius: 14
+          background: theme.hexColor(t.surfaceContainerHigh, .secondaryBackground)
+          bind text: joinInput; placeholder: tr.listenPasteHint()
+        }
+        Button(tr.listenJoinRoom()) {
+          variant: .tinted; icon: "link"; minHeight: 48; disabled: busy || joinInput.trim().isEmpty()
+          on press {
+            busy = true; errText = ""
+            let r = await player.joinListenRoom(joinInput.trim())
+            busy = false
+            if !r.ok { errText = stores.formatError(r.code, r.message) }
+            else { joinInput = "" }
+          }
+        }
+      } else {
+        if st.role == "host" && !st.joinUrl.isEmpty() {
+          Column {
+            padding: 12; radius: 14; gap: 8
+            background: theme.hexColor(t.surfaceContainerHigh, .secondaryBackground)
+            Text(tr.listenInviteLink()) { font: .caption; color: theme.hexColor(t.onSurfaceVariant, .secondaryLabel) }
+            Text(st.joinUrl) { font: .footnote; lines: 2; color: theme.hexColor(t.onSurface, .label) }
+            Row {
+              gap: 10
+              Button(tr.listenShareInvite()) {
+                grow: 1; variant: .filled; icon: "square.and.arrow.up"; minHeight: 44
+                on press { device.share(st.joinUrl) }
+              }
+              Button(tr.listenCopyLink()) {
+                grow: 1; variant: .tinted; icon: "doc.on.doc"; minHeight: 44
+                on press { copyInvite(st.joinUrl) }
+              }
+            }
+          }
+        }
+
+        if st.role == "host" {
+          Column {
+            gap: 6
+            Text(tr.listenGuestPolicy()) { font: .footnote; color: theme.hexColor(t.onSurfaceVariant, .secondaryLabel) }
+            Row {
+              gap: 8
+              Button(tr.listenPolicyFull()) {
+                grow: 1; minHeight: 44
+                variant: if st.guestPolicy == "full" { .filled } else { .tinted }
+                on press { await setPolicy("full") }
+              }
+              Button(tr.listenPolicyReadOnly()) {
+                grow: 1; minHeight: 44
+                variant: if st.guestPolicy == "read_only" { .filled } else { .tinted }
+                on press { await setPolicy("read_only") }
+              }
+            }
+          }
+        }
+
+        Button(tr.listenLeaveRoom()) {
+          variant: .tinted; role: .destructive; icon: "xmark"; minHeight: 48; disabled: busy
+          on press {
+            busy = true
+            let _ = await player.leaveListenRoom()
+            busy = false
+            player.listenSheetOpen = false
+          }
+        }
+      }
+
+      // Phase 2: Accountless Persistent Identity & Local Friends
+      if !player.listenPeerId.isEmpty() {
+        Row {
+          padding: [10, 12]; radius: 14; align: .center; gap: 8
+          background: theme.hexColor(t.surfaceContainerHigh, .secondaryBackground)
+          Column {
+            grow: 1; minWidth: 0; gap: 2
+            Text(tr.listenMyPeerId()) { font: .caption; color: theme.hexColor(t.onSurfaceVariant, .secondaryLabel) }
+            Text(player.listenPeerId) { font: .caption; lines: 1; color: theme.hexColor(t.onSurface, .label) }
+          }
+          Button("") {
+            style: theme.iconButton; icon: "doc.on.doc"; label: tr.listenCopyLink()
+            on press { copyPeerId(player.listenPeerId) }
+          }
+        }
+      }
+
+      Column {
+        gap: 8
+        Text(tr.listenFriendsTitle()) { font: Font(style: .subheadline, weight: .semibold); color: theme.hexColor(t.onSurface, .label) }
+        for f in player.listenFriends key f.peerId {
+          Row {
+            padding: [8, 12]; radius: 12; align: .center; gap: 8
+            background: theme.hexColor(t.surfaceContainerHigh, .secondaryBackground)
+            Column {
+              grow: 1; minWidth: 0; gap: 2
+              Text(f.nickname) { font: Font(style: .callout, weight: .medium); lines: 1; color: theme.hexColor(t.onSurface, .label) }
+              Text(f.peerId) { font: .caption; lines: 1; color: theme.hexColor(t.onSurfaceVariant, .secondaryLabel) }
+            }
+            if st.active && st.role == "host" {
+              Button(tr.listenInvite()) {
+                variant: .tinted; minHeight: 36
+                on press { await inviteFriendAction(f.peerId) }
+              }
+            }
+            Button("") {
+              style: theme.iconButton; icon: "trash"; label: tr.actionRemove()
+              on press { let _ = await player.removeListenFriend(f.peerId) }
+            }
+          }
+        }
+        TextField {
+          plain: true; minHeight: 44; padding: [8, 14]; radius: 12
+          background: theme.hexColor(t.surfaceContainerHigh, .secondaryBackground)
+          bind text: friendPeerInput; placeholder: tr.listenFriendPeerHint()
+        }
+        Row {
+          gap: 8; align: .center
+          TextField {
+            grow: 1; plain: true; minHeight: 44; padding: [8, 14]; radius: 12
+            background: theme.hexColor(t.surfaceContainerHigh, .secondaryBackground)
+            bind text: friendNickInput; placeholder: tr.listenFriendNickHint()
+          }
+          Button(tr.listenAddFriend()) {
+            variant: .tinted; minHeight: 44; disabled: busy || friendPeerInput.trim().isEmpty()
+            on press { await addFriendAction() }
+          }
+        }
+      }
+    }
+  }
+}

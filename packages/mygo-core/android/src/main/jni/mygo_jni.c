@@ -85,6 +85,7 @@ static struct {
     fn_s0_t discover;
     fn_s0_t list_plugins;
     fn_s3_t call;
+    fn_s2_t lt_call;
     fn_s3_t headers_for;
     fn_s2_t get_setting;
     fn_s3_t set_setting;
@@ -123,6 +124,7 @@ SAME_TYPE(fn_s1_t, mygo_set_github_mirror);
 SAME_TYPE(fn_s0_t, mygo_discover);
 SAME_TYPE(fn_s0_t, mygo_list_plugins);
 SAME_TYPE(fn_s3_t, mygo_call);
+SAME_TYPE(fn_s2_t, mygo_lt_call);
 SAME_TYPE(fn_s3_t, mygo_headers_for);
 SAME_TYPE(fn_s2_t, mygo_get_setting);
 SAME_TYPE(fn_s3_t, mygo_set_setting);
@@ -216,6 +218,7 @@ static int load_engine(void) {
     SYM(discover, "mygo_discover");
     SYM(list_plugins, "mygo_list_plugins");
     SYM(call, "mygo_call");
+    SYM(lt_call, "mygo_lt_call");
     SYM(headers_for, "mygo_headers_for");
     SYM(get_setting, "mygo_get_setting");
     SYM(set_setting, "mygo_set_setting");
@@ -579,6 +582,7 @@ S1(n_set_github_mirror, set_github_mirror)
 S0(n_discover, discover)
 S0(n_list_plugins, list_plugins)
 S3(n_call, call)
+S2(n_lt_call, lt_call)
 S3(n_headers_for, headers_for)
 S2(n_get_setting, get_setting)
 S3(n_set_setting, set_setting)
@@ -629,6 +633,7 @@ static const JNINativeMethod kMethods[] = {
     {"nativeDiscover", "()" B, (void *)n_discover},
     {"nativeListPlugins", "()" B, (void *)n_list_plugins},
     {"nativeCall", "(" B B B ")" B, (void *)n_call},
+    {"nativeLtCall", "(" B B ")" B, (void *)n_lt_call},
     {"nativeHeadersFor", "(" B B B ")" B, (void *)n_headers_for},
     {"nativeGetSetting", "(" B B ")" B, (void *)n_get_setting},
     {"nativeSetSetting", "(" B B B ")" B, (void *)n_set_setting},

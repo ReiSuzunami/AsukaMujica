@@ -20,6 +20,9 @@ internal class PlaybackQueueCommands(private val svc: MyGoMediaSessionService) {
     private val publisher get() = svc.publisher
 
     fun setQueue(tracks: List<QueueTrack>, startIndex: Int, quality: String): Deferred<Unit> {
+        if (svc.listen.active) {
+            throw IllegalStateException("setQueueAndPlay is blocked during Listen Together; use enqueueNext/append/pick")
+        }
         if (quality.isNotBlank()) pq.quality = quality
         val start = pq.set(tracks, startIndex)
         status.resumeAt(0L)
@@ -33,6 +36,9 @@ internal class PlaybackQueueCommands(private val svc: MyGoMediaSessionService) {
     }
 
     fun enqueueNext(track: QueueTrack): QueueTrack {
+        if (svc.listen.active) {
+            throw IllegalStateException("enqueueNext must use PlayerController suspend room path during Listen Together")
+        }
         publisher.ensureHydrated()
         val added = pq.enqueueNext(track)
         svc.crossfade.onSeekOrQueueChanged()
@@ -43,6 +49,9 @@ internal class PlaybackQueueCommands(private val svc: MyGoMediaSessionService) {
     }
 
     fun insertAt(track: QueueTrack, index: Int): QueueTrack {
+        if (svc.listen.active) {
+            throw IllegalStateException("insertIntoQueue is blocked during Listen Together")
+        }
         publisher.ensureHydrated()
         val added = pq.insertAt(track, index)
         svc.crossfade.onSeekOrQueueChanged()
@@ -53,6 +62,9 @@ internal class PlaybackQueueCommands(private val svc: MyGoMediaSessionService) {
     }
 
     fun append(tracks: List<QueueTrack>): List<QueueTrack> {
+        if (svc.listen.active) {
+            throw IllegalStateException("append must use PlayerController suspend room path during Listen Together")
+        }
         publisher.ensureHydrated()
         val added = pq.append(tracks)
         svc.crossfade.onSeekOrQueueChanged()
@@ -63,6 +75,7 @@ internal class PlaybackQueueCommands(private val svc: MyGoMediaSessionService) {
     }
 
     fun remove(itemId: String): Deferred<Unit>? {
+        if (svc.listen.active) return svc.listen.onUserRemove(itemId)
         val r = pq.remove(itemId) ?: return null
         svc.crossfade.onSeekOrQueueChanged()
         publisher.persist(immediate = true)
@@ -89,6 +102,7 @@ internal class PlaybackQueueCommands(private val svc: MyGoMediaSessionService) {
     }
 
     fun playItem(itemId: String): Deferred<Unit>? {
+        if (svc.listen.active) return svc.listen.onUserPlayItem(itemId)
         if (pq.indexOf(itemId) < 0) return null
         status.wantPlaying(true)
         pq.resetErrors()
@@ -96,6 +110,7 @@ internal class PlaybackQueueCommands(private val svc: MyGoMediaSessionService) {
     }
 
     fun stepQueue(delta: Int, itemId: String): String? {
+        if (svc.listen.active) return svc.listen.onUserStepQueue(delta, itemId)
         publisher.ensureHydrated()
         // Loaded, or a load of the current entry in flight: selecting it again restarts nothing.
         val settled = loader.current != null || loader.loadJob?.isActive == true

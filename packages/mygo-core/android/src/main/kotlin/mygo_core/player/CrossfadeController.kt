@@ -210,7 +210,7 @@ internal class CrossfadeController(private val svc: MyGoMediaSessionService) {
      */
     fun retireActiveForManualSkip(current: Loaded?, nextPluginId: String): Boolean {
         cancelDecks()
-        if (crossfadeMs <= 0L || current == null || !svc.exo.isPlaying || svc.remotes.remote != null) {
+        if (svc.listen.active || crossfadeMs <= 0L || current == null || !svc.exo.isPlaying || svc.remotes.remote != null) {
             return false
         }
         if (hasPendingSwap(current.track.pluginId, nextPluginId)) return false
@@ -228,7 +228,7 @@ internal class CrossfadeController(private val svc: MyGoMediaSessionService) {
     // ---- auto-next pre-resolution & overlap crossfade -----------------------------------
 
     fun onPlaybackTick() {
-        if (svc.destroyed || !svc.isPlayerInitialized()) return
+        if (svc.destroyed || !svc.isPlayerInitialized() || svc.listen.active) return
         val cur = svc.loader.current ?: return
         if (svc.remotes.remote != null || svc.loader.loading || pendingPauseAction != null) return
 
@@ -271,7 +271,7 @@ internal class CrossfadeController(private val svc: MyGoMediaSessionService) {
     /** Arms one exact delayed wake for background crossfade (zero 1 s polling). */
     fun syncBackgroundWake() {
         cancelScheduledWake()
-        if (AppVisibility.isForeground || crossfadeMs <= 0L || svc.destroyed || !svc.isPlayerInitialized()) return
+        if (svc.listen.active || AppVisibility.isForeground || crossfadeMs <= 0L || svc.destroyed || !svc.isPlayerInitialized()) return
         val cur = svc.loader.current ?: return
         if (svc.remotes.remote != null || svc.loader.loading || pendingPauseAction != null) return
         val nextId = svc.pq.next(auto = true)

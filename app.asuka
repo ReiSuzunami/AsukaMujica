@@ -156,10 +156,17 @@ component RootShell {
   use player: stores.PlayerStore
   let removedMessage = tr.queueRemovedToast()
   let undoLabel = tr.actionUndo()
+  let readOnlyMsg = tr.listenReadOnlyToast()
+  let roomEndedMsg = tr.listenRoomEnded()
+  let incomingInviteKey = if let inv = player.listenIncomingInvite { stores.inviteKey(inv) } else { "" }
+  let incomingInviteMsg = if let inv = player.listenIncomingInvite { tr.listenIncomingInvite(name: player.friendName(inv.fromPeerId)) } else { "" }
+  let incomingInviteAction = tr.listenTitle()
   // Root owns the removal and Undo callback: removing the last item unmounts the overlay.
   async fn removeQueueItem(item: mygo_core.QueueTrack, index: int) {
+    if player.listenReadOnly() { snackbar(readOnlyMsg); return }
     let r = await player.removeFromQueue(item.itemId)
     if !r.ok { snackbar(stores.formatError(r.code, r.message)); return }
+    if player.listenActive() { snackbar(removedMessage); return }
     let undo: Action = .button(title: undoLabel, run: () => {
       let result = await player.insertIntoQueue(item, index)
       if !result.ok { snackbar(stores.formatError(result.code, result.message)) }
@@ -192,6 +199,11 @@ component RootShell {
     if app.initialized && !link.isEmpty() {
       let pending = link
       link = ""
+      if models.isListenJoinLink(pending) {
+        player.listenPendingJoinUrl = pending
+        player.listenSheetOpen = true
+        return
+      }
       let r = await app.handleDeepLink(pending)
       if !r.ok && r.code != "cancelled" { snackbar(stores.formatError(r.code, r.message)) }
     }
@@ -200,6 +212,7 @@ component RootShell {
     if app.sharedSearchTick > 0 {
       if player.nowPlayingOpen { player.nowPlayingOpen = false }
       if player.sheetPullActive { player.cancelSheetPull() }
+      if player.listenSheetOpen { player.listenSheetOpen = false }
       if app.addSourceOpen { app.addSourceOpen = false }
       if app.aboutSheetOpen { app.aboutSheetOpen = false }
       if app.updateSheetOpen { app.updateSheetOpen = false }
@@ -219,10 +232,24 @@ component RootShell {
   task { await app.watchDownloadsLoop() }
   task { await app.watchAppUpdateDownloadLoop() }
   task { await player.watchStateLoop() }
+  task { await player.watchListenLoop() }
+  task(player.listen.error) { if !player.listen.active && player.listen.error == "host_left" { snackbar(roomEndedMsg) } }
+  task(incomingInviteKey) {
+    if !incomingInviteKey.isEmpty() && !player.listenSheetOpen {
+      snackbar(incomingInviteMsg, action: .button(title: incomingInviteAction, run: () => { player.listenSheetOpen = true }))
+    }
+  }
+  // Phase 2 foreground-only friend invite mailbox H(peerId): stops automatically when backgrounded.
+  task("{isForeground}|{player.listenFriends.count()}") {
+    while isForeground && !player.listenFriends.isEmpty() {
+      await player.pollListenMailboxOnce()
+      await sleep(1500ms)
+    }
+  }
   task(player.nowPlayingOpen) { if player.nowPlayingOpen { await player.watchAudioOutputLoop() } }
   task(player.playback.queueVersion) { await player.syncQueue() }
   state isForeground = true
-  let extrasKey = "{isForeground}|{player.trackKey()}|{app.pluginById(player.playback.pluginId).isSome()}|{app.signInSuccessTick}"
+  let extrasKey = "{isForeground}|{player.trackKey()}|{app.pluginById(player.playback.pluginId).isSome()}|{app.signInSuccessTick}|{player.listen.lyricsVersion}"
   task(extrasKey) { if isForeground { await player.loadLyrics(app) } }
   task(extrasKey) { if isForeground { await player.loadLiked(app) } }
   task(app.signInSuccessTick) { if !app.lastSucceededPluginId.isEmpty() { await app.refreshAccount(app.lastSucceededPluginId) } }
@@ -245,9 +272,9 @@ component RootShell {
   task("{isForeground}|{player.artworkKey()}|{player.playback.artworkPath}|{app.contentGeneration}|{app.downloads.count()}") { if isForeground { await player.resolveFallbackArtwork(app) } }
   task((isForeground, player.effectiveArtworkPath(), env.dark, app.themeTokens)) { if isForeground { await player.refreshAlbumPalette(env.dark, app.themeTokens) } }
   state miniVisible = false
-  task(player.hasTrack()) {
+  task((player.hasTrack(), player.listenActive())) {
     animate(theme.motion(theme.spatialDefault, env.reduceMotion)) {
-      miniVisible = player.hasTrack()
+      miniVisible = player.hasTrack() || player.listenActive()
       if !miniVisible && (player.nowPlayingOpen || player.sheetPullActive) {
         player.nowPlayingOpen = false
         player.cancelSheetPull()
@@ -339,6 +366,7 @@ component RootShell {
       }
     }
     Sheet { detents: [.fit]; grabber: true; open: app.addSourceOpen; on dismiss { app.addSourceOpen = false }; screens.AddSourceSheet() }
+    Sheet { detents: [.fit]; grabber: true; open: player.listenSheetOpen; on dismiss { player.listenSheetOpen = false }; components.ListenTogetherSheet() }
     Sheet { detents: [.fit]; grabber: true; open: !app.signInSheetPluginId.isEmpty(); on dismiss { app.dismissSignInSheet() }; components.SignInSheet() }
     Sheet { detents: [.fit]; grabber: true; open: app.pendingInstall.isSome(); dismissible: !app.pendingBusy; on dismiss { if !app.pendingBusy { app.discardPending() } }; screens.InstallConfirmation() }
     components.UpdateAvailableSheet()

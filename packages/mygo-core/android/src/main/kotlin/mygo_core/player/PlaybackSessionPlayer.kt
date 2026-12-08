@@ -45,6 +45,8 @@ internal interface SessionPlayerHost {
     /** The player failed on the current track: play() resolves it afresh. */
     val playerErrored: Boolean
     val remoteActive: Boolean
+    val listenActive: Boolean get() = false
+    val listenReadOnly: Boolean get() = false
     fun ensureHydrated()
     fun currentPosition(): Long
     /** The listener wants playback (onPlaybackResumption). */
@@ -75,6 +77,8 @@ internal class ServiceSessionPlayerHost(private val svc: MyGoMediaSessionService
     override val currentArtworkPath get() = svc.loader.current?.artworkPath.orEmpty()
     override val playerErrored get() = svc.loader.playerErrored
     override val remoteActive get() = svc.remotes.remote != null
+    override val listenActive get() = svc.listen.active
+    override val listenReadOnly get() = svc.listen.isGuestReadOnly()
     override fun ensureHydrated() = svc.publisher.ensureHydrated()
     override fun currentPosition() = svc.currentPosition()
     override fun desirePlaying() = svc.status.wantPlaying(true)
@@ -153,8 +157,8 @@ internal class SessionCallback(private val host: SessionPlayerHost) : MediaSessi
         if (!isForPlayback) {
             return Futures.immediateFuture(MediaSession.MediaItemsWithStartPosition(listOf(described), 0, position))
         }
-        if (host.remoteActive) {
-            // A remote device is the player (ExoPlayer holds nothing): just resume it.
+        if (host.remoteActive || host.listenActive) {
+            // A remote device or Listen Together room owns playback: route play through the service.
             host.play()
             return Futures.immediateFuture(MediaSession.MediaItemsWithStartPosition(listOf(described), 0, C.TIME_UNSET))
         }
@@ -210,12 +214,14 @@ internal class QueuePlayer(player: Player, private val host: SessionPlayerHost) 
     }
 
     private fun queueCommands(): Player.Commands = Player.Commands.Builder().apply {
-        if (pq.hasNext()) addAll(Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
-        if (pq.hasPrevious()) add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
-        if (pq.hasPrevious() || host.hasCurrent) add(Player.COMMAND_SEEK_TO_PREVIOUS)
+        if (!host.listenReadOnly) {
+            if (pq.hasNext()) addAll(Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+            if (pq.hasPrevious()) add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+            if (pq.hasPrevious() || host.hasCurrent) add(Player.COMMAND_SEEK_TO_PREVIOUS)
+            add(Player.COMMAND_SET_REPEAT_MODE)
+            add(Player.COMMAND_SET_SHUFFLE_MODE)
+        }
         add(Player.COMMAND_PLAY_PAUSE)
-        add(Player.COMMAND_SET_REPEAT_MODE)
-        add(Player.COMMAND_SET_SHUFFLE_MODE)
     }.build()
 
     /**
@@ -232,6 +238,20 @@ internal class QueuePlayer(player: Player, private val host: SessionPlayerHost) 
                 Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
                 Player.COMMAND_CHANGE_MEDIA_ITEMS,
             )
+            .apply {
+                if (host.listenActive) {
+                    remove(Player.COMMAND_STOP)
+                    remove(Player.COMMAND_SEEK_TO_MEDIA_ITEM)
+                    remove(Player.COMMAND_SEEK_TO_DEFAULT_POSITION)
+                }
+                if (host.listenReadOnly) {
+                    remove(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
+                    remove(Player.COMMAND_SEEK_BACK)
+                    remove(Player.COMMAND_SEEK_FORWARD)
+                    remove(Player.COMMAND_SET_REPEAT_MODE)
+                    remove(Player.COMMAND_SET_SHUFFLE_MODE)
+                }
+            }
             .addAll(queueCommands())
             .build()
 
@@ -257,6 +277,26 @@ internal class QueuePlayer(player: Player, private val host: SessionPlayerHost) 
 
     override fun seekTo(positionMs: Long) = host.seekTo(positionMs)
 
+    override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
+        if (host.listenActive) host.seekTo(positionMs) else super.seekTo(mediaItemIndex, positionMs)
+    }
+
+    override fun seekToDefaultPosition() {
+        if (host.listenActive) host.seekTo(0L) else super.seekToDefaultPosition()
+    }
+
+    override fun seekToDefaultPosition(mediaItemIndex: Int) {
+        if (host.listenActive) host.seekTo(0L) else super.seekToDefaultPosition(mediaItemIndex)
+    }
+
+    override fun seekForward() {
+        if (host.listenActive) host.seekTo(currentPosition + seekForwardIncrement) else super.seekForward()
+    }
+
+    override fun seekBack() {
+        if (host.listenActive) host.seekTo((currentPosition - seekBackIncrement).coerceAtLeast(0L)) else super.seekBack()
+    }
+
     /** A controller's play: unless it is the one Media3 sends after a resumption the user paused. */
     override fun play() {
         if (!host.resumption.allowSessionPlay()) {
@@ -278,7 +318,7 @@ internal class QueuePlayer(player: Player, private val host: SessionPlayerHost) 
     }
 
     override fun stop() {
-        host.stopAll()
+        if (host.listenActive) host.pause() else host.stopAll()
     }
 
     override fun setPlayWhenReady(playWhenReady: Boolean) {

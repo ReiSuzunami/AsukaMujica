@@ -96,7 +96,13 @@ object StreamDataSources {
      * cache key is of the generation it was resolved under, which an identity
      * change purges); sign-out and uninstall stop it explicitly.
      */
-    fun mediaSource(context: Context, item: MediaItem, stream: TrackStream): MediaSource {
+    /**
+     * Reusable upstream DataSource.Factory (HeadersStay OkHttp -> optional chunked range ->
+     * per-URL header resolution -> optional SimpleCache). Listen Together's source LtBlob filler
+     * calls this with bypassCache=true on 403 representation refreshes so an old cached prefix is
+     * never spliced with a new upstream representation.
+     */
+    fun upstreamFactory(context: Context, stream: TrackStream, bypassCache: Boolean = false): DataSource.Factory {
         val http = OkHttpDataSource.Factory(HeadersStay.client)
         val transport: DataSource.Factory = if (stream.requestChunkBytes > 0) {
             DataSource.Factory { ChunkedHttpDataSource(http.createDataSource(), stream.requestChunkBytes) }
@@ -104,7 +110,7 @@ object StreamDataSources {
             http
         }
         val resolving = ResolvingDataSource.Factory(transport, TrackResolver(stream))
-        val factory: DataSource.Factory = if (stream.adaptive) {
+        return if (stream.adaptive || bypassCache) {
             resolving
         } else {
             CacheDataSource.Factory()
@@ -113,8 +119,10 @@ object StreamDataSources {
                 .setCacheKeyFactory(trackKeyFactory(stream.cacheKey))
                 .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
         }
-        return DefaultMediaSourceFactory(factory).createMediaSource(item)
     }
+
+    fun mediaSource(context: Context, item: MediaItem, stream: TrackStream): MediaSource =
+        DefaultMediaSourceFactory(upstreamFactory(context, stream, bypassCache = false)).createMediaSource(item)
 
     /** Every request of the track is cached under its key, never under its URL. */
     private fun trackKeyFactory(key: String) = CacheKeyFactory { _ -> key }

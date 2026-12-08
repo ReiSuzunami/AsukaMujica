@@ -86,8 +86,17 @@ pub component MiniPlayer {
   let cardBg = theme.hexColor(curBgHex, .secondaryBackground)
   let barAccent = theme.hexColor(curPrimaryHex, .accent)
   let shownOnSurface = theme.hexColor(curInkHex, .label)
-  MiniPlayerCarousel(cardBg, barAccent, shownOnSurface, curInkHex, curSubInkHex) {
-    on holdPaletteChanged(holding) { holdPalette = holding }
-    on openNowPlaying { openNowPlaying() }
+  View {
+    MiniPlayerCarousel(cardBg, barAccent, shownOnSurface, curInkHex, curSubInkHex) {
+      on holdPaletteChanged(holding) { holdPalette = holding }
+      on openNowPlaying { openNowPlaying() }
+    }
+    if player.listenActive() {
+      View {
+        a11yHidden: true
+        absolute: true; top: 8; right: 10; width: 8; height: 8; radius: 4
+        background: barAccent
+      }
+    }
   }
 }

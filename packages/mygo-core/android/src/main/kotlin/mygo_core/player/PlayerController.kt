@@ -23,10 +23,13 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import mygo_core.AudioOutputDevice
 import mygo_core.CallResult
+import mygo_core.ListenState
 import mygo_core.MyGoError
 import mygo_core.PlaybackState
 import mygo_core.QueueSnapshot
 import mygo_core.QueueTrack
+import mygo_core.listen.ListenController
+import mygo_core.listen.ListenUiState
 import mygo_core.runtime.BridgeCoordinator
 import org.json.JSONArray
 
@@ -144,9 +147,26 @@ object PlayerController {
         }
 
     /** data: the new entry's itemId. */
-    suspend fun enqueueNext(track: QueueTrack): CallResult = BridgeCoordinator.callResult {
+    suspend fun enqueueNext(track: QueueTrack): CallResult = try {
         val s = service()
-        withContext(Dispatchers.Main.immediate) { s.enqueueNext(track).itemId }
+        val roomDeferred = withContext(Dispatchers.Main.immediate) {
+            if (s.listen.active) s.listen.onUserEnqueueNextAsync(track) else null
+        }
+        if (roomDeferred != null) {
+            val res = roomDeferred.await()
+            if (!res.ok) res
+            else {
+                val ids = runCatching { org.json.JSONObject(res.data).optJSONArray("acceptedIds") }.getOrNull()
+                if (ids == null || ids.length() == 0) CallResult(false, "queue_full", "room queue is full", "")
+                else CallResult(true, "", "", ids.getString(0))
+            }
+        } else {
+            BridgeCoordinator.callResult { withContext(Dispatchers.Main.immediate) { s.enqueueNext(track).itemId } }
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (t: Throwable) {
+        CallResult(false, BridgeCoordinator.codeOf(t), BridgeCoordinator.describeSanitized(t), "")
     }
 
     /** data: the inserted entry's itemId. */
@@ -157,16 +177,45 @@ object PlayerController {
     }
 
     /** data: JSON array of the new entries' itemIds. */
-    suspend fun appendToQueue(tracks: List<QueueTrack>): CallResult = BridgeCoordinator.callResult {
+    suspend fun appendToQueue(tracks: List<QueueTrack>): CallResult = try {
         val s = service()
-        withContext(Dispatchers.Main.immediate) { JSONArray(s.append(tracks).map { it.itemId }).toString() }
+        val roomDeferred = withContext(Dispatchers.Main.immediate) {
+            if (s.listen.active) s.listen.onUserAppendBatchAsync(tracks) else null
+        }
+        if (roomDeferred != null) {
+            val res = roomDeferred.await()
+            if (!res.ok) res
+            else {
+                val ids = runCatching { org.json.JSONObject(res.data).optJSONArray("acceptedIds") }.getOrNull()
+                if (ids == null || ids.length() == 0) CallResult(false, "queue_full", "room queue is full", "")
+                else CallResult(true, "", "", ids.toString())
+            }
+        } else {
+            BridgeCoordinator.callResult { withContext(Dispatchers.Main.immediate) { JSONArray(s.append(tracks).map { it.itemId }).toString() } }
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (t: Throwable) {
+        CallResult(false, BridgeCoordinator.codeOf(t), BridgeCoordinator.describeSanitized(t), "")
     }
 
-    suspend fun removeFromQueue(itemId: String): CallResult = BridgeCoordinator.callResult {
+    suspend fun removeFromQueue(itemId: String): CallResult = try {
         val s = service()
-        val job = withContext(Dispatchers.Main.immediate) { s.remove(itemId) } ?: throw notQueued()
-        awaitLoad(job)
-        ""
+        val roomDeferred = withContext(Dispatchers.Main.immediate) {
+            if (s.listen.active) s.listen.onUserRemoveAsync(itemId) else null
+        }
+        if (roomDeferred != null) {
+            roomDeferred.await()
+        } else {
+            BridgeCoordinator.callResult {
+                val job = withContext(Dispatchers.Main.immediate) { s.remove(itemId) } ?: throw notQueued()
+                awaitLoad(job); ""
+            }
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (t: Throwable) {
+        CallResult(false, BridgeCoordinator.codeOf(t), BridgeCoordinator.describeSanitized(t), "")
     }
 
     suspend fun playItem(itemId: String): CallResult = BridgeCoordinator.callResult {
@@ -314,6 +363,75 @@ object PlayerController {
         withContext(Dispatchers.Main.immediate) {
             MyGoMediaSessionService.instance?.stopIfPlayingOffline(downloadId)
         }
+    }
+
+    private fun ListenUiState.toAsuka(): ListenState = ListenState(
+        active = active,
+        roomId = roomId,
+        role = role,
+        status = status,
+        peerId = peerId,
+        remotePeerId = remotePeerId,
+        joinUrl = joinUrl,
+        guestPolicy = guestPolicy,
+        phase = phase,
+        rttMs = rttMs, error = error, lyricsJson = lyricsJson, lyricsItemId = lyricsItemId, lyricsVersion = lyricsVersion,
+    )
+
+    fun currentListenState(): ListenState = ListenController.currentUiState().toAsuka()
+
+    suspend fun watchListenState(onState: (ListenState) -> Unit) {
+        kotlinx.coroutines.suspendCancellableCoroutine<Unit> { cont ->
+            val remove = ListenController.addUiListener { st ->
+                val mapped = st.toAsuka()
+                if (Looper.myLooper() == Looper.getMainLooper()) {
+                    onState(mapped)
+                } else {
+                    mainHandler.post { onState(mapped) }
+                }
+            }
+            cont.invokeOnCancellation { remove() }
+        }
+    }
+
+    private suspend fun runListenCall(block: suspend () -> CallResult): CallResult = try {
+        block()
+    } catch (e: CancellationException) { throw e }
+    catch (t: Throwable) { CallResult(false, BridgeCoordinator.codeOf(t), BridgeCoordinator.describeSanitized(t), "") }
+
+    suspend fun createListenRoom(signalUrl: String): CallResult = runListenCall {
+        NotificationPermissionPrompt.requestIfNeeded()
+        val s = service(); withContext(Dispatchers.Main.immediate) { s.listen.createRoom(signalUrl) }
+    }
+
+    suspend fun joinListenRoom(joinUrl: String, signalUrl: String): CallResult = runListenCall {
+        NotificationPermissionPrompt.requestIfNeeded()
+        val s = service(); withContext(Dispatchers.Main.immediate) { s.listen.joinRoom(joinUrl, signalUrl) }
+    }
+
+    suspend fun joinFriendListenRoom(roomSlot: String, hostPeerId: String, signalUrl: String): CallResult = runListenCall {
+        NotificationPermissionPrompt.requestIfNeeded()
+        val seedB64 = withContext(Dispatchers.IO) { mygo_core.listen.LtIdentityStore.getOrCreateSeedBase64(BridgeCoordinator.context) }
+        if (seedB64.isEmpty()) CallResult(false, "internalError", "Persistent identity unavailable", "")
+        else { val s = service(); withContext(Dispatchers.Main.immediate) { s.listen.joinFriendRoom(roomSlot, hostPeerId, signalUrl, seedB64) } }
+    }
+
+    suspend fun leaveListenRoom(): CallResult = runListenCall {
+        val s = MyGoMediaSessionService.instance
+        if (s != null && !s.destroyed) withContext(Dispatchers.Main.immediate) { s.listen.leaveRoom() }
+        CallResult(true, "", "", "")
+    }
+
+    suspend fun setListenGuestPolicy(policy: String): CallResult = runListenCall {
+        val s = service(); withContext(Dispatchers.Main.immediate) { s.listen.setGuestPolicy(policy) }
+    }
+
+    suspend fun pickInListenRoom(track: QueueTrack): CallResult = runListenCall {
+        val s = service(); withContext(Dispatchers.Main.immediate) { s.listen.onUserPickNowAsync(track) }.await()
+    }
+
+    suspend fun appendBatchInListenRoom(tracks: List<QueueTrack>): CallResult = runListenCall {
+        val s = service(); withContext(Dispatchers.Main.immediate) { s.listen.onUserAppendBatchAsync(tracks) }.await()
     }
 
     /** Streams every state until the caller is cancelled. Must invoke Asuka callback on main thread. */

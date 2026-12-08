@@ -445,7 +445,7 @@ object BridgeCoordinator {
      * Consumers of its paths (the album palette) re-check them.
      */
     fun artworkRoots(): List<File> =
-        listOf(File(cacheDir, ARTWORK_DIR), pluginsDir, TrackDownloader.offlineArtworkDir())
+        listOfNotNull(File(cacheDir, ARTWORK_DIR), pluginsDir, TrackDownloader.offlineArtworkDir(), mygo_core.listen.ListenExtrasTransfer.activeArtworkRoot())
 
     suspend fun resolveArtwork(pluginId: String, url: String, sizePx: Long): String =
         artwork.resolveArtwork(pluginId, url, sizePx)

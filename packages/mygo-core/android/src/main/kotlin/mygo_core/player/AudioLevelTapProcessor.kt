@@ -212,11 +212,11 @@ internal fun mygoMediaAudioAttributes(): AudioAttributes = AudioAttributes.Build
  * entries need only CPU wake ([C.WAKE_MODE_LOCAL]), avoiding unnecessary Wi-Fi locks;
  * active online streaming uses [C.WAKE_MODE_NETWORK].
  */
-internal fun wakeModeForTrack(pluginId: String, remoteMode: Boolean): Int =
-    if (remoteMode || pluginId.isEmpty() || pluginId == TrackDownloader.OFFLINE_PLUGIN_ID) {
-        C.WAKE_MODE_LOCAL
-    } else {
-        C.WAKE_MODE_NETWORK
+internal fun wakeModeForTrack(pluginId: String, remoteMode: Boolean, listenActive: Boolean = false): Int =
+    when {
+        listenActive -> C.WAKE_MODE_NETWORK
+        remoteMode || pluginId.isEmpty() || pluginId == TrackDownloader.OFFLINE_PLUGIN_ID -> C.WAKE_MODE_LOCAL
+        else -> C.WAKE_MODE_NETWORK
     }
 
 /**

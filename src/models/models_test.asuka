@@ -10,6 +10,9 @@ test "install deep links extract only repo parameter and ignore auth-complete" {
   expect(isAuthCompleteLink("MYGO-MUSIC://auth-complete?ok=1"))
   expect(!isAuthCompleteLink("mygo-music://auth-completed"))
   expect(!isAuthCompleteLink("mygo-music://install-plugin?repo=a/b"))
+  expect(isListenJoinLink("mygo-music://lt/join?r=MDEyMzQ1Njc4OWFiY2RlZg&p=K9XHp_0TpWIMPkCBRUtOOylOAEJGWpT_kC9R6aIOPx4"))
+  expect(!isListenJoinLink("mygo-music://lt/join?r=MDEyMzQ1Njc4OWFiY2RlZg"))
+  expect(!isListenJoinLink("https://evil.example/lt/join?r=abc&p=def"))
 }
 
 test "SectionList keeps tracks individually keyed across mixed sections" {

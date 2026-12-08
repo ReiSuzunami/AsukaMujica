@@ -36,19 +36,35 @@ pub store PlayerStore {
   pub state albumPaletteKey = ""
   state albumPaletteEnv = ""
   pub state audioOutput = mygo_core.AudioOutputDevice()
+  pub state listen: mygo_core.ListenState = idleListenState()
+  pub state listenSheetOpen = false; pub state listenServerUrl = ""; pub state listenPendingJoinUrl = ""
+  pub state listenPeerId = ""; pub state listenFriends: [ListenFriend] = []
+  pub state listenIncomingInvite: ListenFriendInvite? = none; state listenMailboxSeq = 0; state handledInviteKeys: [string] = []
 
-  pub fn cancelSheetPull() {
-    sheetPullActive = false
-    sheetPullDelta = 0.0
-    sheetPullGen += 1
-  }
-
+  pub fn listenActive() -> bool = listen.active
+  pub fn listenReadOnly() -> bool = listen.active && listen.role == "guest" && listen.guestPolicy == "read_only"
+  pub async fn refreshListenFriends() { listenPeerId = await listenLocalPeerId(); listenFriends = listenListFriends(); if let inv = listenIncomingInvite, !listenFriends.any(f => f.peerId == inv.fromPeerId) { listenIncomingInvite = none } }
+  pub async fn addListenFriend(peerId: string, nickname: string) -> mygo_core.CallResult { let r = await listenAddFriend(peerId, nickname); if r.ok { await refreshListenFriends() }; return r }
+  pub async fn removeListenFriend(peerId: string) -> mygo_core.CallResult { let r = await listenRemoveFriend(peerId); if r.ok { await refreshListenFriends() }; return r }
+  pub async fn inviteListenFriend(peerId: string) -> mygo_core.CallResult = await listenInviteFriend(peerId, listenServerUrl.trim())
+  fn markInviteHandled(inv: ListenFriendInvite) { let k = inviteKey(inv); if !handledInviteKeys.contains(k) { handledInviteKeys.push(k); if handledInviteKeys.count() > 64 { handledInviteKeys = handledInviteKeys.slice(handledInviteKeys.count() - 64, handledInviteKeys.count()) } } }
+  pub fn dismissIncomingInvite() { if let inv = listenIncomingInvite { markInviteHandled(inv); listenIncomingInvite = none } }
+  pub async fn pollListenMailboxOnce() { if !listenFriends.isEmpty(), let resp = await listenPollFriendInvites(listenServerUrl.trim(), listenMailboxSeq) { listenMailboxSeq = resp.seq; if let inv = pickNextPendingInvite(resp.invites, listenFriends, handledInviteKeys), listenIncomingInvite?.inviteId != inv.inviteId { listenIncomingInvite = inv } } }
+  pub fn friendName(peerId: string) -> string = listenFriends.find(f => f.peerId == peerId)?.nickname ?? peerId.slice(0, 8)
+  pub async fn watchListenLoop() { listen = listenCurrentState(); await refreshListenFriends(); await listenWatchState(st => { listen = st }) }
+  pub async fn createListenRoom() -> mygo_core.CallResult { let r = await listenCreateRoom(listenServerUrl.trim()); if r.ok { listen = listenCurrentState(); await syncQueue() }; return r }
+  pub async fn joinListenRoom(joinUrl: string) -> mygo_core.CallResult { let r = await listenJoinRoom(joinUrl, listenServerUrl.trim()); if r.ok { listen = listenCurrentState(); await syncQueue() }; return r }
+  pub async fn joinFriendListenRoom(inv: ListenFriendInvite) -> mygo_core.CallResult { markInviteHandled(inv); listenIncomingInvite = none; if !listenFriends.any(f => f.peerId == inv.fromPeerId) { return failResult("unauthorized", "") }; let srv = if !inv.serverUrl.isEmpty() { inv.serverUrl } else { listenServerUrl.trim() }; let r = await listenJoinFriendRoom(inv.roomSlot, inv.hostPeerId, srv); if r.ok { listen = listenCurrentState(); await syncQueue() }; return r }
+  pub async fn leaveListenRoom() -> mygo_core.CallResult { let r = await listenLeaveRoom(); listen = listenCurrentState(); await syncQueue(); return r }
+  pub async fn setListenGuestPolicy(policy: string) -> mygo_core.CallResult { let r = await listenSetGuestPolicy(policy); if r.ok { listen = listenCurrentState() }; return r }
+  pub async fn pickTrackNow(pluginId: string, track: models.Track, remoteMode: bool) -> mygo_core.CallResult { if listenReadOnly() { return failResult("read_only", "") }; rememberTracks(pluginId, [track]); let r = await listenPickNow(toQueueTrack(pluginId, track, remoteMode)); if r.ok { await syncQueue() }; return r }
+  pub async fn pickOfflineNow(item: mygo_core.DownloadItem) -> mygo_core.CallResult { if listenReadOnly() { return failResult("read_only", "") }; let r = await listenPickNow(toOfflineQueueTrack(item)); if r.ok { await syncQueue() }; return r }
+  pub async fn appendRoomBatch(qTracks: [mygo_core.QueueTrack], shuffled: bool, seed: int) -> mygo_core.CallResult { if listenReadOnly() { return failResult("read_only", "") }; let r = await listenAppendFilteredBatch(qTracks, shuffled, seed); if r.ok { await syncQueue() }; return r }
+  pub fn cancelSheetPull() { sheetPullActive = false; sheetPullDelta = 0.0; sheetPullGen += 1 }
   pub fn rememberTracks(pluginId: string, tracks: [models.Track]) {
     for t in tracks {
       let pid = if !t.source.isEmpty() { t.source } else { pluginId }
-      if !pid.isEmpty() && !t.id.isEmpty() && !t.url.isEmpty() {
-        trackUrls["{pid}|{t.id}"] = t.url
-      }
+      if !pid.isEmpty() && !t.id.isEmpty() && !t.url.isEmpty() { trackUrls["{pid}|{t.id}"] = t.url }
     }
   }
 
@@ -257,8 +273,12 @@ pub store PlayerStore {
       lyricsSeq += 1; lyrics = []; lyricsJson = "[]"; lyricsTrackKey = ""; lyricsLoading = false; lyricsSignInTick = -1
       return
     }
-    let pid = playback.pluginId
-    let tid = playback.trackId
+    let pid = playback.pluginId; let tid = playback.trackId
+    if pid == "lt" {
+      lyricsLoading = false; lyricsTrackKey = key
+      if listen.lyricsItemId == playback.currentItemId, let lines = decodeLyricsLines(listen.lyricsJson) { lyrics = lines; lyricsJson = json.encode(lines) } else { lyrics = []; lyricsJson = "[]" }
+      return
+    }
     let snap = app.pluginById(pid)
     if pid != offlinePluginId() && snap.isNone() {
       if lyricsTrackKey != key {
@@ -305,17 +325,10 @@ pub store PlayerStore {
   ) {
     let key = trackKey()
     if key.isEmpty() { bindLikeTrack(""); return }
-    let pid = playback.pluginId
-    let tid = playback.trackId
+    let pid = playback.pluginId; let tid = playback.trackId
     let snap = app.pluginById(pid)
-    if pid != offlinePluginId() && snap.isNone() {
-      if likedTrackKey != key { bindLikeTrack("") }
-      return
-    }
-    if pid == offlinePluginId() {
-      if likedTrackKey != key { bindLikeTrack(key) }
-      return
-    }
+    if pid != offlinePluginId() && snap.isNone() { if likedTrackKey != key { bindLikeTrack("") }; return }
+    if pid == offlinePluginId() { if likedTrackKey != key { bindLikeTrack(key) }; return }
     let needBindLike = likedTrackKey != key
     if needBindLike { bindLikeTrack(key) }
     // Adopt MediaSessionService's NotificationLikeController result when already known;
@@ -354,7 +367,14 @@ pub store PlayerStore {
 
   async fn setQueueTracks(qTracks: [mygo_core.QueueTrack], startIndex: int, quality: string) -> mygo_core.CallResult {
     if qTracks.isEmpty() { return failResult("notFound", "") }
-    let res = await playerSetQueueAndPlay(qTracks, max(0, min(startIndex, qTracks.count() - 1)), quality)
+    let idx = max(0, min(startIndex, qTracks.count() - 1))
+    // Single convergence point for single-track taps during Listen Together (spec §5.4):
+    // route to non-interrupting enqueueNext (or read_only error) without replacing the room queue.
+    if listenActive() {
+      if listenReadOnly() { return failResult("read_only", "") }
+      return await enqueueQueueTrack(qTracks[idx])
+    }
+    let res = await playerSetQueueAndPlay(qTracks, idx, quality)
     if res.ok { await syncQueue() }
     return res
   }

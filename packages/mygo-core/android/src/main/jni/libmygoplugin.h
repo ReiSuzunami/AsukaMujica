@@ -119,6 +119,7 @@ extern char* mygo_set_github_mirror(char* mirrorURL);
 extern char* mygo_discover(void);
 extern char* mygo_list_plugins(void);
 extern char* mygo_call(char* pluginID, char* method, char* paramsJSON);
+extern char* mygo_lt_call(char* method, char* paramsJSON);
 extern char* mygo_headers_for(char* pluginID, char* rawURL, char* kind);
 extern char* mygo_get_setting(char* pluginID, char* key);
 extern char* mygo_set_setting(char* pluginID, char* key, char* value);

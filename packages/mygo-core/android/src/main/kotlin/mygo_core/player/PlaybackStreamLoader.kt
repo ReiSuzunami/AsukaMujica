@@ -147,6 +147,32 @@ internal class PlaybackStreamLoader(private val svc: MyGoMediaSessionService) {
         }
     }
 
+    internal fun resolveStreamForListen(track: QueueTrack): TrackStream = streams.resolveStream(
+        track, LoadContext(track.pluginId, track.trackId, track.itemId, pq.quality, BridgeCoordinator.sessionGen(track.pluginId), loadGen),
+    )
+
+    internal fun applyLtPrepared(track: QueueTrack?, source: MediaSource?, startPositionMs: Long, playWhenReady: Boolean, isSourcePeer: Boolean) {
+        loadJob?.cancel(); val gen = ++loadGen; playerErrored = false; status.clearError(); status.wantPlaying(playWhenReady)
+        if (track == null) { loading = false; current = null; exo.stop(); exo.clearMediaItems(); publish(); return }
+        svc.updateWakeModeForTrack(track)
+        if (source == null) { loading = true; current = null; showPending(track); publish(); return }
+        loading = false
+        val ctx = LoadContext(track.pluginId, track.trackId, track.itemId, pq.quality, 0L, gen)
+        current = Loaded(track, ctx, "", playedReported = !isSourcePeer, started = false)
+        exo.setMediaSource(source, startPositionMs.coerceAtLeast(0L))
+        exo.playWhenReady = playWhenReady; exo.prepare(); publish()
+    }
+
+    internal fun updateLtArtwork(itemId: String, path: String) {
+        val now = current ?: return
+        if (now.track.itemId != itemId || path.isEmpty() || now.artworkPath == path) return
+        now.artworkPath = path
+        if (exo.mediaItemCount > 0) runCatching {
+            exo.replaceMediaItem(0, exo.getMediaItemAt(0).buildUpon().setMediaMetadata(trackMetadata(now.track, path)).build())
+        }
+        publish()
+    }
+
     fun playerListener(): Player.Listener = playerEvents
 
     // ---- loading a track ---------------------------------------------------------------
@@ -304,7 +330,7 @@ internal class PlaybackStreamLoader(private val svc: MyGoMediaSessionService) {
     }
 
     private fun advanceAfterFailure(gen: Long) {
-        if (gen != loadGen) return
+        if (gen != loadGen || svc.listen.active) return
         val next = if (pq.recordAutoFailure()) pq.nextAfterFailure() else null
         if (next == null) {
             Log.w(TAG, "stopped advancing after ${pq.consecutiveErrors} failed track(s) in a row")
@@ -324,7 +350,7 @@ internal class PlaybackStreamLoader(private val svc: MyGoMediaSessionService) {
     }
 
     private fun reportPlayed(loaded: Loaded) {
-        if (loaded.track.pluginId == TrackDownloader.OFFLINE_PLUGIN_ID || loaded.playedReported) return
+        if (loaded.track.pluginId == TrackDownloader.OFFLINE_PLUGIN_ID || loaded.track.pluginId == "lt" || loaded.playedReported) return
         loaded.playedReported = true
         val t = loaded.track
         PlayerController.background.launch {
@@ -381,6 +407,9 @@ internal class PlaybackStreamLoader(private val svc: MyGoMediaSessionService) {
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY && svc.listen.active) {
+                svc.listen.onLocalAudioNoisyPause()
+            }
             if (PlaybackStatus.clearsDesiredPlaying(playWhenReady, reason)) {
                 status.wantPlaying(false); svc.crossfade.cancelDecks()
                 if (settleRecoveryAsPaused()) return
@@ -415,7 +444,7 @@ internal class PlaybackStreamLoader(private val svc: MyGoMediaSessionService) {
             }
             releaseHeldSession()
             val cur = current
-            if (cur != null && (cur.started || loadReason == LoadReason.RECOVER) && remote == null) {
+            if (cur != null && (cur.started || loadReason == LoadReason.RECOVER) && remote == null && !svc.listen.active) {
                 val httpStatus = StreamRecoveryPolicy.extractHttpStatusCode(error)
                 val decision = recovery.onMidTrackError(
                     errorCode = error.errorCode, httpStatusCode = httpStatus,
@@ -445,25 +474,16 @@ internal class PlaybackStreamLoader(private val svc: MyGoMediaSessionService) {
         }
     }
 
-    /**
-     * The current track ended (autonomously, no Activity needed): repeat one
-     * plays it again from the start (its prepared stream, no new stream()
-     * call: an automatic replay, so if that stream expired meanwhile the
-     * failure resolves it afresh, see [recoverReplay]), repeat all wraps to the
-     * order's first entry, off stops at the end.
-     */
+    /** Autonomous end-of-track handler (repeat one / repeat all / off, or room callback). */
     private fun onTrackEnded() {
+        if (svc.listen.active) { svc.listen.onLocalTrackEnded(); return }
         val next = pq.next(auto = true)
         val cur = current
         when {
             next == null -> stopAfterQueueEnd()
             next == pq.currentItemId && cur != null -> {
-                cur.playedReported = false
-                cur.started = false
-                loadReason = LoadReason.AUTO
-                replaying = true
-                exo.seekTo(0L)
-                exo.playWhenReady = true
+                cur.playedReported = false; cur.started = false; loadReason = LoadReason.AUTO; replaying = true
+                exo.seekTo(0L); exo.playWhenReady = true
                 if (exo.playbackState == Player.STATE_IDLE) exo.prepare()
                 publish()
             }

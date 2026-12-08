@@ -187,7 +187,7 @@ internal class PlaybackStreamResolver(
      * stream() -> the real upstream (through a virtual ffmpeg relay this plugin
      * registered under the load's session generation) and its headers.
      */
-    private fun resolveStream(track: QueueTrack, ctx: LoadContext): TrackStream {
+    internal fun resolveStream(track: QueueTrack, ctx: LoadContext): TrackStream {
         val pluginId = ctx.pluginId
         val params = JSONObject().put("id", ctx.trackId).put("quality", ctx.quality).toString()
         val data = BridgeCoordinator.callBlocking(pluginId, "stream", params)

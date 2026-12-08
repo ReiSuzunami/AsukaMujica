@@ -88,7 +88,7 @@ class BridgeErrorsTest : BridgeTestSupport() {
         val root = redactionVectors()
         assertEquals(BridgeCoordinator.MAX_MESSAGE_CHARS, root.getInt("maxChars"))
         val vectors = root.getJSONArray("vectors")
-        assertEquals(16, vectors.length())
+        assertEquals(17, vectors.length())
         for (i in 0 until vectors.length()) {
             val v = vectors.getJSONObject(i)
             assertEquals(v.getString("name"), v.getString("expected"), clean(v.getString("input")))

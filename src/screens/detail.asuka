@@ -180,7 +180,7 @@ pub screen Detail(target: models.DetailTarget) {
   title: if cover.isEmpty() { heading } else { "" }
   barColor: if detailPalette.hasColor { theme.hexColor(detailPalette.bgTop, .background) } else { theme.hexColor(app.themeTokens.surface, .background) }
   toolbar {
-    if let s = snap, !tracks.isEmpty() {
+    if let s = snap, !tracks.isEmpty(), !player.listenActive() {
       Button(tr.sourceMore()) { icon: "ellipsis"; style: theme.iconButton
         on press { moreOpen = !moreOpen }
       }
@@ -254,7 +254,7 @@ pub screen Detail(target: models.DetailTarget) {
       }
     }
   }
-  if let s = snap, !tracks.isEmpty() {
+  if let s = snap, !tracks.isEmpty(), !player.listenActive() {
     components.ActionMenuOverlay(moreOpen, none, [components.MenuItem(id: "enqueueAll", title: tr.sourceEnqueueAll(), icon: "plus")]) {
       palette: if detailPalette.hasColor { detailPalette } else { none }
       topRightFallback: true

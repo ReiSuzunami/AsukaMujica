@@ -154,32 +154,37 @@ component FeatureTileStrip(items: [models.CarouselItem]) {
   }
 }
 component PlayShuffleButtons {
+  prop inRoom = false
+  prop disabled = false
   event playAll
   event shuffle
   let env = environment()
   use app: stores.AppStore
   let playRef = Ref()
   let shuffleRef = Ref()
+  let primaryLabel = if inRoom { tr.sourceEnqueueAll() } else { tr.sourcePlayAll() }
+  let primaryIcon = if inRoom { "plus" } else { "play.fill" }
+  let secondaryLabel = if inRoom { tr.listenAddShuffled() } else { tr.detailShuffle() }
   Row { grow: 1; gap: 12
     Row {
       ref: playRef
-      grow: 1; basis: 0; height: 48; radius: 24; clip: true; gap: 8; align: .center; justify: .center
-      role: .button; label: tr.sourcePlayAll(); background: theme.hexColor(app.themeTokens.primary, .accent)
-      opacity: if playRef.pressed { 0.82 } else { 1.0 }
-      transform: Transform(scale: if playRef.pressed && !env.reduceMotion { 0.97 } else { 1.0 })
-      Symbol("play.fill") { width: 18; height: 18; color: theme.hexColor(app.themeTokens.onPrimary, .label) }
-      Text(tr.sourcePlayAll()) { font: Font(style: .subheadline, weight: .semibold); color: theme.hexColor(app.themeTokens.onPrimary, .label) }
-      on press { emit playAll }
+      grow: 1; basis: 0; height: 48; radius: 24; clip: true; gap: 8; align: .center; justify: .center; disabled: disabled
+      role: .button; label: primaryLabel; background: theme.hexColor(app.themeTokens.primary, .accent)
+      opacity: if disabled { 0.38 } else if playRef.pressed { 0.82 } else { 1.0 }
+      transform: Transform(scale: if !disabled && playRef.pressed && !env.reduceMotion { 0.97 } else { 1.0 })
+      Symbol(primaryIcon) { width: 18; height: 18; color: theme.hexColor(app.themeTokens.onPrimary, .label) }
+      Text(primaryLabel) { lines: 1; font: Font(style: .subheadline, weight: .semibold); color: theme.hexColor(app.themeTokens.onPrimary, .label) }
+      on press { if !disabled { emit playAll } }
     }
     Row {
       ref: shuffleRef
-      grow: 1; basis: 0; height: 48; radius: 24; clip: true; gap: 8; align: .center; justify: .center
-      role: .button; label: tr.detailShuffle(); background: theme.hexColor(app.themeTokens.secondaryContainer, .secondaryBackground)
-      opacity: if shuffleRef.pressed { 0.82 } else { 1.0 }
-      transform: Transform(scale: if shuffleRef.pressed && !env.reduceMotion { 0.97 } else { 1.0 })
-      on press { emit shuffle }
+      grow: 1; basis: 0; height: 48; radius: 24; clip: true; gap: 8; align: .center; justify: .center; disabled: disabled
+      role: .button; label: secondaryLabel; background: theme.hexColor(app.themeTokens.secondaryContainer, .secondaryBackground)
+      opacity: if disabled { 0.38 } else if shuffleRef.pressed { 0.82 } else { 1.0 }
+      transform: Transform(scale: if !disabled && shuffleRef.pressed && !env.reduceMotion { 0.97 } else { 1.0 })
+      on press { if !disabled { emit shuffle } }
       mygo_core.MyGoIcon { name: "shuffle"; sizeDp: 18; width: 18; height: 18; color: app.themeTokens.onSecondaryContainer; label: "" }
-      Text(tr.detailShuffle()) { font: Font(style: .subheadline, weight: .semibold); color: theme.hexColor(app.themeTokens.onSecondaryContainer, .label) }
+      Text(secondaryLabel) { lines: 1; font: Font(style: .subheadline, weight: .semibold); color: theme.hexColor(app.themeTokens.onSecondaryContainer, .label) }
     }
   }
 }
@@ -206,12 +211,23 @@ component SectionList(snap: models.PluginSnapshot, sections: [models.Section]) {
   use app: stores.AppStore
   use player: stores.PlayerStore
   let removedMessage = tr.libraryRemovedFromPlaylist()
+  let addedQueueMsg = tr.trackAddedToQueue()
   let pid = snap.id
+  let bulkDisabled = player.listenActive() && (player.listenReadOnly() || (!mixedSources && snap.isRemote()))
   fn rowPid(source: string) -> string = if mixedSources && !source.isEmpty() { source } else { pid }
   fn rowIsRemote(targetPid: string) -> bool = app.pluginById(targetPid)?.isRemote() ?? snap.isRemote()
   fn remotePluginIds() -> [string] = app.plugins.filter(p => p.isRemote()).map(p => p.id)
   async fn playSection(tracks: [models.Track], shuffle: bool) {
     if tracks.isEmpty() { return }
+    // Plan A (spec §5.4): branch on listenActive BEFORE mutating shuffle/playMode.
+    if player.listenActive() {
+      let playable = tracks.filter(t => !t.unavailable && !rowIsRemote(rowPid(t.source)))
+      if playable.isEmpty() { snackbar(stores.formatError("unsupported", "")); return }
+      let qTracks = playable.map(t => stores.toQueueTrack(rowPid(t.source), t, false))
+      let r = await player.appendRoomBatch(qTracks, shuffle, clock.now().unixMilli())
+      snackbar(stores.formatListenBatchToast(r, addedQueueMsg))
+      return
+    }
     if mixedSources {
       let firstPlayable = tracks.index(t => !t.unavailable) ?? -1
       if firstPlayable < 0 { return }
@@ -244,10 +260,16 @@ component SectionList(snap: models.PluginSnapshot, sections: [models.Section]) {
             padding: [8, side, 12, side]; gap: 12
             if queueAll {
               PlayShuffleButtons {
+                inRoom: player.listenActive(); disabled: bulkDisabled
                 on playAll { await playSection(sections[j].tracks, false) }
                 on shuffle { await playSection(sections[j].tracks, true) }
               }
-            } else { Button(tr.sourcePlayAll()) { variant: .tinted; icon: "play.fill"; minHeight: 48; on press { await playSection(sections[j].tracks, false) } } }
+            } else {
+              Button(if player.listenActive() { tr.sourceEnqueueAll() } else { tr.sourcePlayAll() }) {
+                variant: .tinted; icon: if player.listenActive() { "plus" } else { "play.fill" }; minHeight: 48; disabled: bulkDisabled
+                on press { await playSection(sections[j].tracks, false) }
+              }
+            }
           }
         }
         .track(j, i, t) => components.TrackRow(rowPid(t.source), t) {
@@ -287,7 +309,11 @@ component SectionList(snap: models.PluginSnapshot, sections: [models.Section]) {
             let r = await app.callPlugin(pid, "stationNext", json.encode(["id": a.id]))
             if r.ok {
               let tracks: [models.Track] = try json.decode(r.data)
-              report(await player.playTracks(pid, tracks, 0, snap.isRemote(), app.preferredQuality))
+              if player.listenActive() {
+                await playSection(tracks, false)
+              } else {
+                report(await player.playTracks(pid, tracks, 0, snap.isRemote(), app.preferredQuality))
+              }
             } else { report(r) }
           }
         }

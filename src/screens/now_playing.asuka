@@ -250,6 +250,13 @@ pub component NowPlayingOverlay {
               PageDots(lyricsMode, fg)
             }
           }
+          components.IconControl("person.2", tr.listenTitle()) {
+            innerBgSize: 40
+            bg: if player.listenActive() { theme.hexColor(pal.primary, .accent).opacity(0.28) } else { topBtnBg }
+            fg: if player.listenActive() { theme.hexColor(pal.primary, .accent) } else { fg }
+            glyphSize: 20
+            on activate { app.haptic("tick"); player.listenSheetOpen = true }
+          }
           components.IconControl("square.and.arrow.up", tr.trackShare()) {
             innerBgSize: 40; bg: topBtnBg; fg: fg; glyphSize: 20; glyphOffsetX: -1.0; dim: !player.hasTrack()
             on activate { if player.hasTrack() { shareTrack() } }
@@ -419,7 +426,17 @@ pub component NowPlayingOverlay {
       Row {
         absolute: true; left: 0; right: 0; top: 0; padding: [4, 16]; justify: .spaceBetween; align: .center
         components.IconControl("chevron.down", tr.actionClose()) { innerBgSize: 40; bg: topBtnBg; fg: fg; glyphSize: 26; glyphOffsetY: 1.0; on activate { close() } }
-        components.IconControl("square.and.arrow.up", tr.trackShare()) { innerBgSize: 40; bg: topBtnBg; fg: fg; glyphSize: 20; glyphOffsetX: -1.0; dim: !player.hasTrack(); on activate { if player.hasTrack() { shareTrack() } } }
+        Row {
+          gap: 4; align: .center
+          components.IconControl("person.2", tr.listenTitle()) {
+            innerBgSize: 40
+            bg: if player.listenActive() { theme.hexColor(pal.primary, .accent).opacity(0.28) } else { topBtnBg }
+            fg: if player.listenActive() { theme.hexColor(pal.primary, .accent) } else { fg }
+            glyphSize: 20
+            on activate { app.haptic("tick"); player.listenSheetOpen = true }
+          }
+          components.IconControl("square.and.arrow.up", tr.trackShare()) { innerBgSize: 40; bg: topBtnBg; fg: fg; glyphSize: 20; glyphOffsetX: -1.0; dim: !player.hasTrack(); on activate { if player.hasTrack() { shareTrack() } } }
+        }
       }
     }
     Sheet {

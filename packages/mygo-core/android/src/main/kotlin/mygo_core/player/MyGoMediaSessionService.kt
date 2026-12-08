@@ -27,6 +27,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import mygo_core.QueueSnapshot
 import mygo_core.QueueTrack
 import mygo_core.R
+import mygo_core.listen.ListenController
 import mygo_core.runtime.BridgeCoordinator
 import mygo_core.runtime.TrackDownloader
 
@@ -109,7 +110,7 @@ class MyGoMediaSessionService : MediaSessionService() {
     internal lateinit var exo: ExoPlayer
         private set
     private lateinit var sessionHost: ServiceSessionPlayerHost
-    private lateinit var queuePlayer: QueuePlayer
+    internal lateinit var queuePlayer: QueuePlayer
     private var session: MediaSession? = null
 
     internal val pq = PlayQueue()
@@ -122,6 +123,7 @@ class MyGoMediaSessionService : MediaSessionService() {
     internal val publisher = PlaybackStatePublisher(this)
     internal val loader = PlaybackStreamLoader(this)
     internal val remotes = PlaybackRemoteController(this)
+    internal val listen = ListenController(this)
     internal val crossfade = CrossfadeController(this)
     internal val likeController = NotificationLikeController(this)
     private val queueCommands = PlaybackQueueCommands(this)
@@ -135,7 +137,7 @@ class MyGoMediaSessionService : MediaSessionService() {
 
     internal fun updateWakeModeForTrack(track: QueueTrack?) {
         if (!this::exo.isInitialized) return
-        exo.setWakeMode(wakeModeForTrack(track?.pluginId.orEmpty(), track?.remoteMode == true))
+        exo.setWakeMode(wakeModeForTrack(track?.pluginId.orEmpty(), track?.remoteMode == true, listenActive = listen.active))
     }
 
     internal fun detachFromActivePlayer(player: ExoPlayer) {
@@ -246,6 +248,7 @@ class MyGoMediaSessionService : MediaSessionService() {
     override fun onDestroy() {
         destroyed = true
         instance = null
+        listen.leaveRoom()
         publisher.persist(immediate = true)
         publisher.release()
         crossfade.release()
@@ -294,6 +297,7 @@ class MyGoMediaSessionService : MediaSessionService() {
     internal fun queueSnapshot(): QueueSnapshot = queueCommands.queueSnapshot()
 
     internal fun play() {
+        if (listen.active) { listen.onUserPlay(); return }
         resumption.onUserPlay()
         val r = remotes.liveRemote()
         status.wantPlaying(true)
@@ -323,6 +327,7 @@ class MyGoMediaSessionService : MediaSessionService() {
     }
 
     internal fun pause() {
+        if (listen.active) { listen.onUserPause(); return }
         resumption.onPause()
         status.wantPlaying(false)
         if (loader.settleRecoveryAsPaused()) return
@@ -340,6 +345,7 @@ class MyGoMediaSessionService : MediaSessionService() {
     }
 
     internal fun seekTo(positionMs: Long) {
+        if (listen.active) { listen.onUserSeek(positionMs); return }
         crossfade.onSeek()
         val r = remotes.liveRemote()
         if (r != null) {
@@ -375,12 +381,14 @@ class MyGoMediaSessionService : MediaSessionService() {
         likeController.syncFromUi(pluginId, trackId, liked, known)
 
     internal fun skipNext(): Deferred<Unit> {
+        if (listen.active) return listen.onUserSkipNext()
         val next = pq.next(auto = false) ?: return CompletableDeferred(Unit)
         pq.resetErrors()
         return loader.load(next, 0L, LoadReason.USER)
     }
 
     internal fun skipPrev(): Deferred<Unit> {
+        if (listen.active) return listen.onUserSkipPrev()
         if (remotes.remote == null && loader.current != null && exo.currentPosition > PREVIOUS_RESTARTS_AFTER_MS) {
             crossfade.onSeek()
             exo.seekTo(0L)
@@ -396,12 +404,19 @@ class MyGoMediaSessionService : MediaSessionService() {
     }
 
     /** "off" | "all" | "one"; anything else is ignored. */
-    internal fun setRepeatMode(mode: String) = applyUnifiedPlayMode(pq.shuffle, mode)
+    internal fun setRepeatMode(mode: String) {
+        if (listen.active) { listen.onUserSetRepeat(mode); return }
+        applyUnifiedPlayMode(pq.shuffle, mode)
+    }
 
     /** Shuffle on (a new order starting at the current entry) or off; the current track keeps playing. */
-    internal fun setShuffle(enabled: Boolean) = applyUnifiedPlayMode(enabled, pq.repeatMode)
+    internal fun setShuffle(enabled: Boolean) {
+        if (listen.active) { listen.onUserSetShuffle(enabled); return }
+        applyUnifiedPlayMode(enabled, pq.repeatMode)
+    }
 
     internal fun applyUnifiedPlayMode(shuffle: Boolean, repeatMode: String) {
+        if (listen.active) { listen.onUserSetPlayMode(shuffle, repeatMode); return }
         val repeatChanged = pq.repeatMode != repeatMode && pq.setRepeat(repeatMode)
         val shuffleChanged = pq.shuffle != shuffle
         if (shuffleChanged) pq.setShuffle(shuffle)
@@ -459,6 +474,7 @@ class MyGoMediaSessionService : MediaSessionService() {
      * waited for (the engine refuses to change a plugin whose session is held).
      */
     internal suspend fun stopPluginPlayback(pluginId: String, reason: String) {
+        listen.onPluginRevoked(pluginId)
         crossfade.cancelAuxiliaryForPlugin(pluginId)
         val loadingIt = loader.loadJob?.isActive == true && pq.current()?.pluginId == pluginId
         if (loader.current?.track?.pluginId != pluginId && remotes.remote?.pluginId != pluginId && !loadingIt) {

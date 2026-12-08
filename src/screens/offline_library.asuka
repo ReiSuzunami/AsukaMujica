@@ -11,6 +11,7 @@ component OfflineTrackRow(item: mygo_core.DownloadItem, active: bool, sideInset:
   event play
   event playNext
   event addToQueue
+  event playNow
   event deleteFile
   event removeRecord
   use app: stores.AppStore
@@ -22,12 +23,20 @@ component OfflineTrackRow(item: mygo_core.DownloadItem, active: bool, sideInset:
   let title = if !item.title.isEmpty() { item.title } else { item.trackId }
   let sizeLabel = if item.bytesRead > 0 { formatBytes(item.bytesRead) } else if item.totalBytes > 0 { formatBytes(item.totalBytes) } else { "" }
   let subtitle = [item.artist, downloadQualityLabel(item.quality), sizeLabel].filter(s => !s.isEmpty()).joined(separator: " · ")
-  let items: [components.MenuItem] = [
-    components.MenuItem(id: "playNext", title: tr.trackPlayNext(), icon: "play.fill"),
-    components.MenuItem(id: "addToQueue", title: tr.trackAddToQueue(), icon: "plus"),
-    components.MenuItem(id: "removeRecord", title: tr.downloadsRemoveRecord(), icon: "xmark"),
-    components.MenuItem(id: "deleteFile", title: tr.downloadsDeleteFile(), icon: "trash", destructive: true),
-  ]
+  fn menuItems() -> [components.MenuItem] {
+    var out: [components.MenuItem] = []
+    if !player.listenReadOnly() {
+      out.push(components.MenuItem(id: "playNext", title: tr.trackPlayNext(), icon: "play.fill"))
+      out.push(components.MenuItem(id: "addToQueue", title: tr.trackAddToQueue(), icon: "plus"))
+      if player.listenActive() {
+        out.push(components.MenuItem(id: "playNow", title: tr.listenPlayNow(), icon: "play.circle"))
+      }
+    }
+    out.push(components.MenuItem(id: "removeRecord", title: tr.downloadsRemoveRecord(), icon: "xmark"))
+    out.push(components.MenuItem(id: "deleteFile", title: tr.downloadsDeleteFile(), icon: "trash", destructive: true))
+    return out
+  }
+  let items = menuItems()
   Row {
     minHeight: 64; margin: [0, sideInset - 8.0]; padding: [6, 0, 6, 8]; gap: 12; align: .center; radius: 12; clip: true
     background: if active { theme.hexColor(t.secondaryContainer, .secondaryBackground).opacity(0.45) } else { #00000000 }
@@ -67,6 +76,7 @@ component OfflineTrackRow(item: mygo_core.DownloadItem, active: bool, sideInset:
         match id {
           "playNext" => { emit playNext }
           "addToQueue" => { emit addToQueue }
+          "playNow" => { emit playNow }
           "deleteFile" => { emit deleteFile }
           "removeRecord" => { emit removeRecord }
           _ => {}
@@ -86,8 +96,17 @@ pub component OfflineLibraryCard {
   let cardRef = Ref()
   let items = app.completedDownloads()
   let count = items.count()
+  let readOnlyMsg = tr.listenReadOnlyToast()
+  let addedQueueMsg = tr.trackAddedToQueue()
   async fn playAll() {
     if items.isEmpty() { return }
+    if player.listenReadOnly() { snackbar(readOnlyMsg); return }
+    if player.listenActive() {
+      let qTracks = items.map(i => stores.toOfflineQueueTrack(i))
+      let r = await player.appendRoomBatch(qTracks, false, 0)
+      snackbar(stores.formatListenBatchToast(r, addedQueueMsg))
+      return
+    }
     if player.playback.shuffle { player.setShuffle(false) }
     report(await player.playOfflineDownloads(items, 0, app.preferredQuality))
   }
@@ -111,9 +130,14 @@ pub component OfflineLibraryCard {
       }
     }
     if count > 0 {
-      components.CircleAction("play.fill", tr.sourcePlayAll()) {
+      components.CircleAction(
+        if player.listenActive() { "plus" } else { "play.fill" },
+        if player.listenActive() { tr.sourceEnqueueAll() } else { tr.sourcePlayAll() },
+      ) {
         emphasized: true
-        on activate { app.haptic("tick"); await playAll() }
+        on activate {
+          app.haptic("tick"); await playAll()
+        }
       }
     }
     Symbol("chevron.right") { width: 16; height: 16; color: theme.hexColor(t.onSurfaceVariant, .secondaryLabel) }
@@ -145,6 +169,12 @@ pub screen OfflineLibrary {
 
   async fn playAll(shuffle: bool) {
     if items.isEmpty() { return }
+    if player.listenActive() {
+      let qTracks = items.map(i => stores.toOfflineQueueTrack(i))
+      let r = await player.appendRoomBatch(qTracks, shuffle, clock.now().unixMilli())
+      snackbar(stores.formatListenBatchToast(r, addedQueueMsg))
+      return
+    }
     let start = if shuffle { clock.now().unixMilli() % items.count() } else { 0 }
     if shuffle { player.setPlayMode("shuffle") } else if player.playback.shuffle { player.setShuffle(false) }
     report(await player.playOfflineDownloads(items, start, app.preferredQuality))
@@ -198,6 +228,7 @@ pub screen OfflineLibrary {
         Row {
           padding: [12, side, 12, side]
           PlayShuffleButtons {
+            inRoom: player.listenActive(); disabled: player.listenReadOnly()
             on playAll { await playAll(false) }
             on shuffle { await playAll(true) }
           }
@@ -212,6 +243,10 @@ pub screen OfflineLibrary {
             on addToQueue {
               let r = await player.appendOfflineDownloads([item])
               snackbar(if r.ok { addedQueueMsg } else { stores.formatError(r.code, r.message) })
+            }
+            on playNow {
+              let r = await player.pickOfflineNow(item)
+              if !r.ok { snackbar(stores.formatError(r.code, r.message)) }
             }
             on deleteFile { confirmDeleteFile(item) }
             on removeRecord { await removeRecord(item) }

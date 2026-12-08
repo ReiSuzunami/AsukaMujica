@@ -31,22 +31,42 @@ mkdir -p "$OUT_HEADER_DIR"
 
 cd "$BRIDGE_DIR"
 
-# Build using a temporary Go workspace (GOWORK) with a 1-line 32-bit int overflow
-# patch for moejs v0.1.0-alpha.11 (webapi/internal/whatwgurl/url.go:194) so
-# armeabi-v7a builds cleanly without vendoring 17 MiB or mutating GOMODCACHE.
+# Build using a temporary Go workspace (GOWORK) with:
+# 1) 1-line 32-bit int overflow patch for moejs v0.1.0-alpha.11 (armeabi-v7a)
+# 2) stripping both Go 1.23+ disallowed //go:linkname directives (net.zoneCache &
+#    x/net/internal/socket.zoneCache) in wlynxg/anet v0.0.5 (safe for UDP4 & global IPv6)
+# so all 3 ABIs build cleanly on Go 1.27.2 without -checklinkname=0 or mutating GOMODCACHE.
 MOEJS_DIR="$(go list -m -f '{{.Dir}}' github.com/MoeForge/moejs)"
+ANET_DIR="$(go list -m -f '{{.Dir}}' github.com/wlynxg/anet)"
 WORK_TMP="$(mktemp -d)"
 trap 'rm -rf "$WORK_TMP"' EXIT
 cp -R "$MOEJS_DIR" "$WORK_TMP/moejs"
 chmod -R u+w "$WORK_TMP/moejs"
-sed -i.bak 's/if w\.n > 1<<32-1 {/if w.n < 0 || uint64(w.n) > 1<<32-1 {/' "$WORK_TMP/moejs/webapi/internal/whatwgurl/url.go"
-rm -f "$WORK_TMP/moejs/webapi/internal/whatwgurl/url.go.bak"
+MOEJS_URL="$WORK_TMP/moejs/webapi/internal/whatwgurl/url.go"
+if [[ "$(grep -c 'if w\.n > 1<<32-1 {' "$MOEJS_URL")" -ne 1 ]]; then
+  echo "error: expected moejs 32-bit overflow pattern not found in $MOEJS_URL" >&2
+  exit 1
+fi
+sed -i.bak 's/if w\.n > 1<<32-1 {/if w.n < 0 || uint64(w.n) > 1<<32-1 {/' "$MOEJS_URL"
+rm -f "$MOEJS_URL.bak"
+
+cp -R "$ANET_DIR" "$WORK_TMP/anet"
+chmod -R u+w "$WORK_TMP/anet"
+ANET_ANDROID="$WORK_TMP/anet/interface_android.go"
+if [[ "$(grep -c '^//go:linkname zoneCache' "$ANET_ANDROID")" -ne 2 ]]; then
+  echo "error: expected 2 zoneCache //go:linkname lines in $ANET_ANDROID" >&2
+  exit 1
+fi
+sed -i.bak '/^\/\/go:linkname zoneCache/d' "$ANET_ANDROID"
+rm -f "$ANET_ANDROID.bak"
+
 cat > "$WORK_TMP/go.work" <<EOF
 go 1.27.2
 
 use (
 	$BRIDGE_DIR
 	$WORK_TMP/moejs
+	$WORK_TMP/anet
 )
 EOF
 

@@ -11,6 +11,12 @@ pub fn failResult(code: string, message: string) -> mygo_core.CallResult = mygo_
 /// Maps a stable wire error code + sanitized detail message to a localized string.
 pub fn formatError(code: string, message: string) -> string {
   if code == "signIn" { return tr.errSignIn() }
+  if code == "read_only" { return tr.listenReadOnlyToast() }
+  if code == "queue_full" { return tr.listenQueueFull() }
+  if code == "host_left" { return tr.listenRoomEnded() }
+  if code == "disconnected" { return tr.listenDisconnected() }
+  if code == "timeout" { return tr.listenTimeout() }
+  if code == "invalid_peer_id" { return tr.listenInvalidPeerId() }
   let base = match code {
     "setup" => tr.errSetup()
     "unavailable" => tr.errUnavailable()

@@ -36,10 +36,14 @@ pub component TrackRow(pluginId: string, track: models.Track) {
     snackbar(if r.ok { dlStartedMsg } else { stores.formatError(r.code, r.message) })
   }
   fn menuItems() -> [MenuItem] {
-    var items: [MenuItem] = [
-      MenuItem(id: "playNext", title: tr.trackPlayNext(), icon: "play.fill"),
-      MenuItem(id: "addToQueue", title: tr.trackAddToQueue(), icon: "plus"),
-    ]
+    var items: [MenuItem] = []
+    if !player.listenReadOnly() {
+      items.push(MenuItem(id: "playNext", title: tr.trackPlayNext(), icon: "play.fill"))
+      items.push(MenuItem(id: "addToQueue", title: tr.trackAddToQueue(), icon: "plus"))
+      if player.listenActive() && !remoteMode {
+        items.push(MenuItem(id: "playNow", title: tr.listenPlayNow(), icon: "play.circle"))
+      }
+    }
     if snap?.can("stream") ?? false { items.push(MenuItem(id: "download", title: tr.trackDownload(), icon: "square.and.arrow.down")) }
     if snap?.can("addToPlaylist") ?? false { items.push(MenuItem(id: "addToPlaylist", title: tr.trackAddToPlaylist(), icon: "list.bullet")) }
     if let a = track.album, !a.id.isEmpty() && (snap?.can("album") ?? false) { items.push(MenuItem(id: "viewAlbum", title: tr.trackViewAlbum(), icon: "play.rectangle")) }
@@ -57,6 +61,10 @@ pub component TrackRow(pluginId: string, track: models.Track) {
       "addToQueue" => {
         let r = await player.appendTracks(pluginId, [track], remoteMode)
         snackbar(if r.ok { addedQueueMsg } else { stores.formatError(r.code, r.message) })
+      }
+      "playNow" => {
+        let r = await player.pickTrackNow(pluginId, track, remoteMode)
+        if !r.ok { snackbar(stores.formatError(r.code, r.message)) }
       }
       "download" => { await startDownload() }
       "addToPlaylist" => { emit addToPlaylist(track) }

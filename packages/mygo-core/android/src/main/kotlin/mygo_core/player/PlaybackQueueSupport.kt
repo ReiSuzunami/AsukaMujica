@@ -37,6 +37,25 @@ class QueueStore(val file: File) {
         }
     }
 
+    /** Strict atomic replacement only (pre-room preservation barrier): never overwrites in place on rename failure. */
+    fun writeAtomicStrict(json: String) {
+        val dir = file.absoluteFile.parentFile ?: throw IOException("no directory for ${file.name}")
+        dir.mkdirs()
+        val tmp = File(dir, "${file.name}.tmp")
+        try {
+            java.io.FileOutputStream(tmp).use { out ->
+                out.write(json.toByteArray(Charsets.UTF_8))
+                out.fd.sync()
+            }
+            if (!tmp.renameTo(file)) {
+                throw IOException("atomic rename failed for ${file.name}")
+            }
+        } catch (e: IOException) {
+            tmp.delete()
+            throw e
+        }
+    }
+
     fun delete() {
         file.delete()
     }

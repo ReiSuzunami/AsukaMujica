@@ -29,6 +29,12 @@ android {
         }
     }
 
+    testOptions {
+        // Match production compileSdk/targetSdk so androidTest runs in the real
+        // Android 16 untrusted_app SELinux domain (not legacy untrusted_app_25).
+        targetSdk = 36
+    }
+
     externalNativeBuild {
         cmake {
             path = file("src/main/jni/CMakeLists.txt")
