@@ -1,0 +1,8 @@
+test "update channel follows the installed build until the user picks one" {
+  expect(resolveUpdateChannel("", "0.2.0") == "stable")
+  expect(resolveUpdateChannel("", "0.3.0-rc.1") == "prerelease")
+  expect(resolveUpdateChannel("", "v0.3.0-beta.2 ") == "prerelease")
+  expect(resolveUpdateChannel("stable", "0.3.0-rc.1") == "stable")
+  expect(resolveUpdateChannel("prerelease", "0.2.0") == "prerelease")
+  expect(resolveUpdateChannel("nightly", "0.2.0") == "stable")
+}

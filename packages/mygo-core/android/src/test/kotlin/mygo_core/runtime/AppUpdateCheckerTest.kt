@@ -1,5 +1,12 @@
 package mygo_core.runtime
 
+import kotlinx.coroutines.runBlocking
+import mygo_core.DownloadTestSupport
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -117,5 +124,88 @@ class AppUpdateCheckerTest {
         assertTrue(parsed.getString("releaseNotes").contains("Crossfade"))
         assertTrue(AppUpdateChecker.isAllowedApkDownloadUrl(parsed.getString("downloadUrl")))
         assertFalse(AppUpdateChecker.isAllowedApkDownloadUrl(parsed.getString("releaseUrl")))
+    }
+
+    // ---- update channels -------------------------------------------------------------------
+
+    private val api = "https://api.example.test/latest"
+    private val list = "https://api.example.test/list"
+    private val web = "https://github.com/ReiSuzunami/AsukaMujica/releases/latest"
+    private val ctx = object : android.content.ContextWrapper(null) {}
+
+    private fun release(tag: String, draft: Boolean = false): JSONObject = JSONObject()
+        .put("tag_name", tag).put("draft", draft).put("prerelease", '-' in tag)
+        .put("html_url", "https://github.com/ReiSuzunami/AsukaMujica/releases/tag/$tag")
+
+    /** Routes url -> (status, body, Location); records every requested url. */
+    private class Routes(val routes: Map<String, Triple<Int, String, String>>) {
+        val requested = ArrayList<String>()
+        val client: OkHttpClient = OkHttpClient.Builder().addInterceptor { chain ->
+            val url = chain.request().url.toString(); requested += url
+            val (code, body, location) = routes[url] ?: Triple(404, "", "")
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(code).message("x")
+                .apply { if (location.isNotEmpty()) header("Location", location) }
+                .body(body.toResponseBody("application/json".toMediaType())).build()
+        }.build()
+    }
+
+    private fun check(r: Routes, pre: Boolean, force: Boolean, prefs: DownloadTestSupport.FakePrefs, now: Long = 1_000L): JSONObject {
+        val res = runBlocking {
+            AppUpdateChecker.checkForUpdate(
+                ctx, force, includePrerelease = pre, currentVersion = "0.1.9", supportedAbis = arrayOf("arm64-v8a"),
+                client = r.client, probeClient = r.client, apiUrl = api, webLatestUrl = web, apiListUrl = list,
+                prefsOverride = prefs, nowMs = { now },
+            )
+        }
+        assertTrue(res.message, res.ok)
+        return JSONObject(res.data)
+    }
+
+    @Test
+    fun prereleaseListPicksHighestSemverSkippingDraftsAndUntagged() {
+        val rcs = JSONArray().put(release("v0.3.0", draft = true)).put(release("v0.2.0-rc.1"))
+            .put(release("v0.2.0-rc.2")).put(release("v0.1.9")).put(JSONObject().put("tag_name", "")).put(release("nightly"))
+        val picked = AppUpdateChecker.parseReleaseListPayload(rcs.toString(), "0.1.9", arrayOf("arm64-v8a"))!!
+        assertEquals("v0.2.0-rc.2", picked.getString("latestVersion"))
+        assertTrue(picked.getBoolean("hasUpdate"))
+        // Once the stable release is out it wins over its own release candidates.
+        val withStable = JSONArray(rcs.toString()).put(release("v0.2.0"))
+        assertEquals("v0.2.0", AppUpdateChecker.parseReleaseListPayload(withStable.toString(), "0.1.9", arrayOf())!!.getString("latestVersion"))
+        assertEquals(null, AppUpdateChecker.parseReleaseListPayload("[]", "0.1.9", arrayOf()))
+    }
+
+    @Test
+    fun stableChannelReadsLatestOnlyAndChannelsNeverShareCache() {
+        val listBody = JSONArray().put(release("v0.2.0-rc.2")).put(release("v0.1.9")).toString()
+        val r = Routes(mapOf(
+            api to Triple(200, release("v0.1.9").toString(), ""),
+            list to Triple(200, listBody, ""),
+        ))
+        val prefs = DownloadTestSupport.FakePrefs()
+        val stable = check(r, pre = false, force = true, prefs = prefs)
+        assertEquals("v0.1.9", stable.getString("latestVersion"))
+        assertFalse(stable.getBoolean("hasUpdate"))
+        assertEquals(listOf(api), r.requested)
+
+        // A fresh stable cache must not answer a pre-release check (and vice versa).
+        val pre = check(r, pre = true, force = false, prefs = prefs)
+        assertEquals("v0.2.0-rc.2", pre.getString("latestVersion"))
+        assertTrue(pre.getBoolean("hasUpdate"))
+        assertEquals(listOf(api, list), r.requested)
+        assertEquals("v0.1.9", check(r, pre = false, force = false, prefs = prefs).getString("latestVersion"))
+        assertEquals("v0.2.0-rc.2", check(r, pre = true, force = false, prefs = prefs).getString("latestVersion"))
+        assertEquals(listOf(api, list), r.requested) // both answered from their own fresh caches
+    }
+
+    @Test
+    fun prereleaseChannelFallsBackToWebLatestWhenApiFails() {
+        val r = Routes(mapOf(
+            list to Triple(403, "{\"message\":\"rate limited\"}", ""),
+            web to Triple(302, "", "https://github.com/ReiSuzunami/AsukaMujica/releases/tag/v0.2.0"),
+        ))
+        val info = check(r, pre = true, force = true, prefs = DownloadTestSupport.FakePrefs())
+        assertEquals("v0.2.0", info.getString("latestVersion"))
+        assertTrue(info.getBoolean("hasUpdate"))
+        assertEquals(listOf(list, web), r.requested)
     }
 }

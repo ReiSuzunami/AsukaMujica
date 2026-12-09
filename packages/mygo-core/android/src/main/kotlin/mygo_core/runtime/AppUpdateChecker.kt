@@ -21,6 +21,9 @@ import org.json.JSONObject
  * Checks GitHub Releases for newer versions of Asuka Mujica using an ETag-cached
  * API request with a zero-quota 302 `/releases/latest` fallback, picks the best
  * ABI-matched APK asset, and strictly allowlists external links before opening.
+ *
+ * Two channels, each with its own cache: stable reads `/releases/latest`; pre-release reads the
+ * newest releases list and takes the highest SemVer tag (stable or pre-release, drafts skipped).
  */
 object AppUpdateChecker {
     private const val TAG = "MyGoAppUpdate"
@@ -36,6 +39,10 @@ object AppUpdateChecker {
     const val RELEASES_URL = "https://github.com/$REPO/releases"
     const val API_LATEST_URL = "https://api.github.com/repos/$REPO/releases/latest"
     const val WEB_LATEST_URL = "https://github.com/$REPO/releases/latest"
+    const val API_LIST_URL = "https://api.github.com/repos/$REPO/releases?per_page=10"
+
+    /** Pre-release cache keys get a suffix, so switching channels never reads the other's 24h cache. */
+    private fun channelKey(base: String, includePrerelease: Boolean): String = if (includePrerelease) "${base}_pre" else base
 
     private val noRedirectClient: OkHttpClient by lazy {
         HeadersStay.marketplaceArtworkClient.newBuilder()
@@ -83,12 +90,14 @@ object AppUpdateChecker {
     suspend fun checkForUpdate(
         context: Context,
         force: Boolean,
+        includePrerelease: Boolean = false,
         currentVersion: String = installedVersion(context),
         supportedAbis: Array<String> = Build.SUPPORTED_ABIS ?: emptyArray(),
         client: OkHttpClient = HeadersStay.marketplaceArtworkClient,
         probeClient: OkHttpClient = noRedirectClient,
         apiUrl: String = API_LATEST_URL,
         webLatestUrl: String = WEB_LATEST_URL,
+        apiListUrl: String = API_LIST_URL,
         prefsOverride: SharedPreferences? = null,
         nowMs: () -> Long = System::currentTimeMillis,
     ): CallResult = BridgeErrors.callResult {
@@ -96,26 +105,34 @@ object AppUpdateChecker {
             val prefs = prefsOverride ?: runCatching {
                 context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             }.getOrNull()
-            val cachedJson = prefs?.getString(KEY_JSON, null).orEmpty()
-            val cachedEtag = prefs?.getString(KEY_ETAG, null).orEmpty()
-            val checkedAt = prefs?.getLong(KEY_CHECKED_AT, 0L) ?: 0L
+            val keyEtag = channelKey(KEY_ETAG, includePrerelease)
+            val keyJson = channelKey(KEY_JSON, includePrerelease)
+            val keyCheckedAt = channelKey(KEY_CHECKED_AT, includePrerelease)
+            val parse: (String) -> JSONObject? = { raw ->
+                if (includePrerelease) parseReleaseListPayload(raw, currentVersion, supportedAbis)
+                else parseReleasePayload(raw, currentVersion, supportedAbis)
+            }
+            val cachedJson = prefs?.getString(keyJson, null).orEmpty()
+            val cachedEtag = prefs?.getString(keyEtag, null).orEmpty()
+            val checkedAt = prefs?.getLong(keyCheckedAt, 0L) ?: 0L
 
             if (!force && cachedJson.isNotEmpty() && nowMs() - checkedAt in 0..FRESH_CACHE_MS) {
-                parseReleasePayload(cachedJson, currentVersion, supportedAbis)?.let { return@withContext it.toString() }
+                parse(cachedJson)?.let { return@withContext it.toString() }
             }
 
             // Primary: GitHub Releases API with ETag conditional GET (304 consumes 0 quota).
-            val apiResult = fetchFromApi(client, apiUrl, currentVersion, cachedEtag, cachedJson, supportedAbis)
+            val apiResult = fetchFromApi(client, if (includePrerelease) apiListUrl else apiUrl, currentVersion, cachedEtag, cachedJson, parse)
             if (apiResult != null) {
                 prefs?.edit {
-                    if (apiResult.etag.isNotEmpty()) putString(KEY_ETAG, apiResult.etag) else remove(KEY_ETAG)
-                    if (apiResult.rawJson.isNotEmpty()) putString(KEY_JSON, apiResult.rawJson)
-                    putLong(KEY_CHECKED_AT, nowMs())
+                    if (apiResult.etag.isNotEmpty()) putString(keyEtag, apiResult.etag) else remove(keyEtag)
+                    if (apiResult.rawJson.isNotEmpty()) putString(keyJson, apiResult.rawJson)
+                    putLong(keyCheckedAt, nowMs())
                 }
                 return@withContext apiResult.infoJson.toString()
             }
 
-            // Fallback: zero-quota HEAD /releases/latest -> 302 Location .../releases/tag/<tag>.
+            // Fallback (both channels): zero-quota HEAD /releases/latest -> 302 Location .../releases/tag/<tag>,
+            // so a rate-limited pre-release check still never misses a stable release.
             val fallback = probeWebLatest(probeClient, webLatestUrl, currentVersion)
             if (fallback != null) {
                 return@withContext fallback.toString()
@@ -123,7 +140,7 @@ object AppUpdateChecker {
 
             // Offline fallback: return cached release info only for automatic (non-forced) checks.
             if (!force && cachedJson.isNotEmpty()) {
-                parseReleasePayload(cachedJson, currentVersion, supportedAbis)?.let { return@withContext it.toString() }
+                parse(cachedJson)?.let { return@withContext it.toString() }
             }
             throw BridgeErrors.bridgeError(mygo_core.MyGoError.UNAVAILABLE, "unable to check for app updates")
         }
@@ -137,7 +154,7 @@ object AppUpdateChecker {
         currentVersion: String,
         cachedEtag: String,
         cachedJson: String,
-        supportedAbis: Array<String>,
+        parse: (String) -> JSONObject?,
     ): ApiFetch? {
         val req = Request.Builder()
             .url(apiUrl)
@@ -151,7 +168,7 @@ object AppUpdateChecker {
                 when (res.code) {
                     304 -> {
                         if (cachedJson.isEmpty()) return null
-                        val info = parseReleasePayload(cachedJson, currentVersion, supportedAbis) ?: return null
+                        val info = parse(cachedJson) ?: return null
                         val etag = res.header("ETag")?.trim().orEmpty().ifEmpty { cachedEtag }
                         ApiFetch(info, etag, cachedJson)
                     }
@@ -159,7 +176,7 @@ object AppUpdateChecker {
                         val source = res.body.source()
                         if (source.request(MAX_RESPONSE_BYTES + 1L)) return null
                         val body = source.buffer.readUtf8()
-                        val info = parseReleasePayload(body, currentVersion, supportedAbis) ?: return null
+                        val info = parse(body) ?: return null
                         val etag = res.header("ETag")?.trim().orEmpty()
                         ApiFetch(info, etag, body)
                     }
@@ -224,6 +241,23 @@ object AppUpdateChecker {
             apkSizeBytes = apkAsset?.sizeBytes ?: 0L,
             checksumUrl = checksumUrl,
         )
+    }.getOrNull()
+
+    /** Pre-release channel: the highest-SemVer published release in a `/releases` list (drafts and untagged skipped). */
+    internal fun parseReleaseListPayload(
+        rawJson: String,
+        currentVersion: String,
+        supportedAbis: Array<String>,
+    ): JSONObject? = runCatching {
+        val list = JSONArray(rawJson)
+        var best: JSONObject? = null
+        for (i in 0 until list.length()) {
+            val r = list.optJSONObject(i) ?: continue
+            val tag = r.optString("tag_name").trim()
+            if (r.optBoolean("draft", false) || tag.isEmpty() || parseSemVer(tag) == null) continue
+            if (best == null || isNewerVersion(tag, best.optString("tag_name"))) best = r
+        }
+        best?.let { parseReleasePayload(it.toString(), currentVersion, supportedAbis) }
     }.getOrNull()
 
     private fun buildInfoJson(

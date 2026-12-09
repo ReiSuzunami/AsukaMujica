@@ -257,7 +257,8 @@ pub platform interface MyGoHost {
   fn animatorDurationScale() -> float
   fn appVersion() -> string
   /// Checks GitHub Releases for a newer Asuka Mujica release (data = JSON AppUpdateInfo).
-  async fn checkAppUpdate(force: bool) -> CallResult
+  /// includePrerelease: the pre-release channel (highest SemVer among recent releases, drafts skipped).
+  async fn checkAppUpdate(force: bool, includePrerelease: bool) -> CallResult
   /// Starts (or reuses a verified cached copy of) an in-app APK update download.
   async fn startAppUpdateDownload(version: string, downloadUrl: string, checksumUrl: string, assetName: string) -> CallResult
   /// Cancels an active in-app APK download and removes any partial file.

@@ -97,7 +97,8 @@ private class KotlinMyGoHost : MyGoHost {
 
     override fun appVersion(): String = BridgeCoordinator.appVersion()
 
-    override suspend fun checkAppUpdate(force: Boolean): CallResult = BridgeCoordinator.checkAppUpdate(force)
+    override suspend fun checkAppUpdate(force: Boolean, includePrerelease: Boolean): CallResult =
+        BridgeCoordinator.checkAppUpdate(force, includePrerelease)
 
     override suspend fun startAppUpdateDownload(
         version: String,

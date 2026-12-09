@@ -174,10 +174,10 @@ fn bridgeAppVersion() -> string {
   } catch _ { return "0.2.0" }
 }
 
-async fn bridgeCheckAppUpdate(force: bool) -> mygo_core.CallResult {
+async fn bridgeCheckAppUpdate(force: bool, includePrerelease: bool) -> mygo_core.CallResult {
   do {
     let host = try mygo_core.MyGoHost()
-    return try await host.checkAppUpdate(force)
+    return try await host.checkAppUpdate(force, includePrerelease)
   } catch e { return failResult("internalError", e.message) }
 }
 

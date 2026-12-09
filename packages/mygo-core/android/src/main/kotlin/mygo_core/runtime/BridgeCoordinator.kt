@@ -311,7 +311,7 @@ object BridgeCoordinator {
 
     fun appVersion(): String = AppUpdateChecker.installedVersion(context)
 
-    suspend fun checkAppUpdate(force: Boolean): CallResult = AppUpdateChecker.checkForUpdate(context, force)
+    suspend fun checkAppUpdate(force: Boolean, includePrerelease: Boolean): CallResult = AppUpdateChecker.checkForUpdate(context, force, includePrerelease)
 
     fun startAppUpdateDownload(version: String, downloadUrl: String, checksumUrl: String, assetName: String): CallResult =
         AppUpdateDownloader.startDownload(context, version, downloadUrl, checksumUrl, assetName)

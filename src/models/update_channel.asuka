@@ -1,0 +1,7 @@
+/// The update channel actually used: an explicit choice ("stable" / "prerelease") wins; with none
+/// made, it follows the installed build, so a pre-release build (versionName with "-", such as
+/// 0.3.0-rc.1) keeps hearing about the next pre-release and a stable build stays on stable.
+pub fn resolveUpdateChannel(chosen: string, installedVersion: string) -> string {
+  if chosen == "stable" || chosen == "prerelease" { return chosen }
+  return if installedVersion.trim().contains("-") { "prerelease" } else { "stable" }
+}

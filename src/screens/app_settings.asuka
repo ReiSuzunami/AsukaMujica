@@ -431,6 +431,16 @@ pub component AppSettingsBody {
       SettingDivider()
       CompactToggle(tr.settingsAutoUpdateToggle(), "", app.autoCheckUpdates) { on change(v) { app.setAutoCheckUpdates(v) } }
       SettingDivider()
+      Column { padding: [10, 14]; gap: 6
+        ChoiceLabel(tr.settingsUpdateChannel())
+        components.SegmentedControl([
+          components.SegmentOption(id: "stable", title: tr.settingsUpdateChannelStable()),
+          components.SegmentOption(id: "prerelease", title: tr.settingsUpdateChannelPrerelease()),
+        ], app.effectiveUpdateChannel()) {
+          on choose(id) { app.setUpdateChannel(id) }
+        }
+      }
+      SettingDivider()
       Row {
         ref: updateRowRef
         minHeight: 46; padding: [6, 14]; gap: 10; align: .center

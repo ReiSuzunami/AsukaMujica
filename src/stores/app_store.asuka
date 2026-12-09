@@ -84,6 +84,7 @@ pub store AppStore {
   let savedSeekbarStyle = storage.Value("seekbarStyle", "wavy")
   let savedAutoUpdate = storage.Value("autoCheckUpdates", true)
   let savedSkippedUpdate = storage.Value("skippedUpdateVersion", "")
+  let savedUpdateChannel = storage.Value("updateChannel", "")
   let savedShareServiceUrl = storage.Value("shareServiceUrl", "")
   let savedShareMode = storage.Value("shareMode", "ask")
   let savedExperimentalListen = storage.Value("experimentalListen", false)
@@ -110,6 +111,7 @@ pub store AppStore {
   pub state seekbarStyle = normalizeSeekbarStyle(savedSeekbarStyle.value)
   pub state autoCheckUpdates = savedAutoUpdate.value
   pub state skippedUpdateVersion = savedSkippedUpdate.value
+  pub state updateChannel = savedUpdateChannel.value
   pub state appVersion = "0.2.0"
   pub state updateChecking = false
   pub state updateInfo: mygo_core.AppUpdateInfo? = none
@@ -192,14 +194,12 @@ pub store AppStore {
       }
     })
   }
-
   pub async fn watchReloadsLoop() { await bridgeWatchReloads(snapJson => { if let snap = try? json.decode<models.PluginSnapshot>(snapJson) { upsertPlugin(snap); contentGeneration += 1 } }) }
   fn effectiveBridgeLanguage() -> string = if !appLanguage.isEmpty() { appLanguage } else if i18n.locale().hasPrefix("zh", ignoreCase: true) { "zh-CN" } else { "en" }
   fn upsertPlugin(snap: models.PluginSnapshot) {
     if let idx = plugins.index(p => p.id == snap.id) { plugins[idx] = snap } else { plugins.push(snap) }
     if selectedPluginId.isEmpty() { setSelectedPluginId(snap.id) }
   }
-
   /// Discovers all installed plugins from disk without starting their JS VMs.
   pub async fn refreshPlugins() {
     let res = await bridgeDiscoverPlugins()
@@ -208,7 +208,6 @@ pub store AppStore {
       plugins = decoded; setSelectedPluginId(resolveSelectedPluginId(selectedPluginId, plugins)); contentGeneration += 1
     }
   }
-
   /// Switches the active music source, persists it across launches, and refreshes its account state.
   pub async fn selectPlugin(pluginId: string) {
     if selectedPluginId == pluginId { return }
@@ -303,6 +302,10 @@ pub store AppStore {
   pub fn setNormalizeEnabled(enabled: bool) { normalizeEnabled = enabled; savedNormalizeEnabled.value = enabled }
   pub fn setSeekbarStyle(style: string) { let next = normalizeSeekbarStyle(style); seekbarStyle = next; savedSeekbarStyle.value = next }
   pub fn setAutoCheckUpdates(enabled: bool) { autoCheckUpdates = enabled; savedAutoUpdate.value = enabled }
+  /// "stable" or "prerelease": the user's pick, else the installed build's own channel.
+  pub fn effectiveUpdateChannel() -> string = models.resolveUpdateChannel(updateChannel, appVersion)
+  /// Takes effect on the next check (each channel has its own cache); drops the other channel's result, never prompts.
+  pub fn setUpdateChannel(channel: string) { if channel != effectiveUpdateChannel() { updateInfo = none }; updateChannel = channel; savedUpdateChannel.value = channel; storage.flush() }
   pub fn effectiveShareServiceUrl() -> string = models.resolveShareServiceBase(shareServiceUrl)
   pub fn setShareMode(mode: string) { let next = normalizeShareMode(mode); shareMode = next; savedShareMode.value = next; storage.flush() }
   pub fn setExperimentalListen(enabled: bool) { experimentalListenEnabled = enabled; savedExperimentalListen.value = enabled; storage.flush() }
@@ -348,7 +351,7 @@ pub store AppStore {
   pub async fn checkAppUpdate(force: bool) -> mygo_core.CallResult {
     if updateChecking { return failResult("busy", "") }
     updateChecking = true
-    let res = await bridgeCheckAppUpdate(force)
+    let res = await bridgeCheckAppUpdate(force, effectiveUpdateChannel() == "prerelease")
     updateChecking = false
     if !res.ok { return res }
     if let info = try? json.decode<mygo_core.AppUpdateInfo>(res.data) {
