@@ -34,7 +34,8 @@
   <a href="CONTRIBUTING.md">参与开发</a> ·
   <a href="docs/ARCHITECTURE.md">架构设计</a> ·
   <a href="docs/SHARE_GUIDE.md">分享指南</a> ·
-  <a href="docs/SHARE_SERVICE_API.md">分享服务规范</a>
+  <a href="docs/SHARE_SERVICE_API.md">分享服务规范</a> ·
+  <a href="docs/LISTEN_TOGETHER.md">一起听规范</a>
 </p>
 
 </div>
@@ -69,6 +70,8 @@
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — 架构与安全设计说明
 - [docs/SHARE_GUIDE.md](docs/SHARE_GUIDE.md) — 跨音源音乐分享使用指南（打开、粘贴匹配、开启直达与自定义节点）
 - [docs/SHARE_SERVICE_API.md](docs/SHARE_SERVICE_API.md) — 无状态分享服务接口规范与多环境自建指南（附 [`share-worker/`](share-worker/README.md) 参考实现）
+- [docs/LISTEN_TOGETHER.md](docs/LISTEN_TOGETHER.md) — 「一起听（实验性）」点对点协议与架构规范（附 [`jam-worker/`](jam-worker/README.md) 信令自建指南）
+- [go/mygo-bridge/cmd/lt-mcp/README.md](go/mygo-bridge/cmd/lt-mcp/README.md) — 一起听无头 MCP 接入指南（实验性功能，支持外部程序与 LLM 接入）
 
 ---
 

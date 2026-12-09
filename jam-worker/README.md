@@ -17,25 +17,24 @@
 
 ## 部署步骤
 
-1. 登录 Cloudflare（如已登录可跳过）：
+项目使用 `cloudflare.config.ts` 作为部署配置（`wrangler.toml` 仅作本地参考）：
 
-   ```bash
-   npx wrangler login
-   ```
-
-2. 在 `jam-worker/` 目录执行部署：
+1. 安装依赖并部署到 Cloudflare：
 
    ```bash
    cd jam-worker
-   npx wrangler deploy
+   npm install
+   cf deploy
    ```
 
-3. （可选，改善移动蜂窝网络对称 NAT 穿透）配置 Cloudflare Realtime TURN（每月免费 1 TB）：
+2. （可选，改善移动蜂窝网络对称 NAT 穿透）绑定 Cloudflare Realtime TURN 凭据（每月免费 1 TB）：
 
    ```bash
-   npx wrangler secret put CF_TURN_TOKEN_ID
-   npx wrangler secret put CF_TURN_API_TOKEN
+   cf workers secrets put CF_TURN_TOKEN_ID --script-name asuka-mujica-jam
+   cf workers secrets put CF_TURN_API_TOKEN --script-name asuka-mujica-jam
    ```
+
+3. 在 Android 应用内打开 **应用设置 → 实验性功能 → 一起听服务器**，填入部署好的 Worker 地址即可。
 
 ## 本地测试
 
