@@ -99,6 +99,7 @@ component QueueRow(item: mygo_core.QueueTrack, index: int, active: bool) {
 
   View {
     margin: [0, 16]; radius: 12; clip: true
+    // uiux-allow M1-TRANSITION: swipeX-driven pull-out transform handles reveal and exit
     if canRemove && swipeX < -0.5 {
       Row {
         ref: delRef
@@ -242,12 +243,14 @@ component QueuePage {
       appearance: .bare
       ref: listRef; grow: 1
       for entry in entries key entry.key {
+        // uiux-allow M1-TRANSITION: keyed List row discriminator
         if entry.kind == "now" {
           Row {
             padding: if canAdd { [18, 16, 12, 24] } else { [24, 24, 8, 24] }; gap: 12; align: .center
             Text(tr.queueNowPlaying()) { grow: 1; minWidth: 0; lines: 1; style: theme.pageSection; color: fg }
             if canAdd { ListenAddSongsPill(fg, primary) { height: 36; on activate { await openGlobalAddSongs() } } }
           }
+        // uiux-allow M1-TRANSITION: keyed List row discriminator
         } else if entry.kind == "next" {
           Row {
             padding: [24, 24, 8, 24]; gap: 12; align: .center
