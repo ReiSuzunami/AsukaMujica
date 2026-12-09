@@ -19,10 +19,10 @@ class UiComponentsLogicTest {
 
     @Test
     fun iconNamesResolveWithAliases() {
-        for (n in listOf("lyrics", "shuffle", "sequence", "repeat", "repeat_one", "queue_add", "album", "music_note", "headphones", "bluetooth")) {
+        for (n in listOf("lyrics", "shuffle", "sequence", "repeat", "repeat_one", "queue_add", "album", "music_note", "headphones", "bluetooth", "comment", "queue_music")) {
             assertEquals(n, MyGoIconSpec.resolveMyGoIconName(n))
         }
-        assertEquals(10, MyGoIconSpec.NAMES.size)
+        assertEquals(12, MyGoIconSpec.NAMES.size)
         assertEquals("repeat_one", MyGoIconSpec.resolveMyGoIconName("repeat.1"))
         assertEquals("queue_add", MyGoIconSpec.resolveMyGoIconName("playlist_add"))
         assertEquals("music_note", MyGoIconSpec.resolveMyGoIconName("music.note"))

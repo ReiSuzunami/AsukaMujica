@@ -250,6 +250,10 @@ object TrackDownloader {
     /** A downloaded track ready for the player: a `content://` (MediaStore, SAF) or `file://` URI. */
     data class OfflineMedia(val uri: Uri, val mimeType: String?, val artworkPath: String, val treeUri: String?)
 
+    /** A finished download's validated cover path, or "" (one file check, no SAF); never cold-loads the ledger on main. */
+    fun offlineArtworkFor(downloadId: String): String =
+        if (!ledger.isHydrated) "" else runCatching { ledger.items.value.firstOrNull { it.id == downloadId }?.artworkPath?.let(offline::validOfflineArtworkPath) }.getOrNull().orEmpty()
+
     fun resolvePlayableOffline(downloadId: String): OfflineMedia = offline.resolvePlayableOffline(downloadId)
 
     internal fun resolveOfflineTarget(downloadId: String): OfflineMediaResolver.OfflineTarget =

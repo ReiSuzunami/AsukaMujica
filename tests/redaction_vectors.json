@@ -83,8 +83,8 @@
     },
     {
       "name": "listen_together_join_url_masked",
-      "input": "join failed mygo-music://lt/join?r=MDEyMzQ1Njc4OWFiY2RlZg&p=K9XHp_0TpWIMPkCBRUtOOylOAEJGWpT_kC9R6aIOPx4&s=https://lt.example.com",
-      "expected": "join failed mygo-music://lt/join?r=[redacted]&p=[redacted]&s=[redacted]"
+      "input": "join failed mygo-music://jam/join?r=MDEyMzQ1Njc4OWFiY2RlZg&p=K9XHp_0TpWIMPkCBRUtOOylOAEJGWpT_kC9R6aIOPx4&s=https://jam.example.com",
+      "expected": "join failed mygo-music://jam/join?r=[redacted]&p=[redacted]&s=[redacted]"
     }
   ]
 }

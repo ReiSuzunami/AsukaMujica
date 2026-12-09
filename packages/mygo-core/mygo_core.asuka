@@ -205,6 +205,8 @@ pub struct ListenState {
   status: string = "idle"
   peerId: string = ""
   remotePeerId: string = ""
+  remoteNickname: string = ""
+  roomCode: string = ""
   joinUrl: string = ""
   guestPolicy: string = "full"
   phase: string = "empty"
@@ -213,6 +215,7 @@ pub struct ListenState {
   lyricsJson: string = ""
   lyricsItemId: string = ""
   lyricsVersion: int = 0
+  transition: string = ""
 }
 
 /// Host bridge managing Go moejs plugin instances, settings, permissions, sign-in, and calls.
@@ -373,17 +376,11 @@ pub platform interface MyGoDownload {
 pub platform interface MyGoListen {
   async fn createRoom(signalUrl: string) -> CallResult
   async fn joinRoom(joinUrl: string, signalUrl: string) -> CallResult
-  async fn joinFriendRoom(roomSlot: string, hostPeerId: string, signalUrl: string) -> CallResult
   async fn leaveRoom() -> CallResult
   async fn setGuestPolicy(policy: string) -> CallResult
   async fn pickNow(track: QueueTrack) -> CallResult
   async fn appendBatch(tracks: [QueueTrack]) -> CallResult
-  async fn localPeerId() -> string
-  fn listFriends() -> string
-  async fn addFriend(peerId: string, nickname: string) -> CallResult
-  async fn removeFriend(peerId: string) -> CallResult
-  async fn inviteFriend(peerId: string, signalUrl: string) -> CallResult
-  async fn pollFriendInvites(signalUrl: string, afterSeq: int) -> CallResult
+  fn setNickname(nickname: string)
   fn currentState() -> ListenState
   async fn watchState(onState: fn(ListenState))
 }

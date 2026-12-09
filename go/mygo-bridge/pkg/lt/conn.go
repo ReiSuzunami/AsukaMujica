@@ -57,8 +57,7 @@ func DefaultQUICConfig() *quic.Config {
 }
 
 type admitFrame struct {
-	Kind string `json:"kind,omitempty"`
-	MAC  string `json:"mac,omitempty"`
+	MAC string `json:"mac"`
 }
 
 type admitResp struct {
@@ -115,20 +114,6 @@ func AcceptQUICOverICE(
 	if len(allowedGuestPeerID) > 0 {
 		pinnedGuest = allowedGuestPeerID[0]
 	}
-	return AcceptQUICOverICEWithInvites(ctx, agent, iceConn, id, roomSecret, pinnedGuest, nil)
-}
-
-// AcceptQUICOverICEWithInvites accepts a PQC mTLS QUIC connection and admits the guest via either
-// channel-bound roomSecret HMAC (QR/link) or mTLS peerId membership in invitedGuests (Phase 2 friend invite).
-func AcceptQUICOverICEWithInvites(
-	ctx context.Context,
-	agent *ice.Agent,
-	iceConn *ice.Conn,
-	id *Identity,
-	roomSecret []byte,
-	pinnedGuest string,
-	invitedGuests map[string]bool,
-) (*PeerSession, error) {
 	tr := &quic.Transport{Conn: newICEPacketConn(iceConn)}
 	ln, err := tr.Listen(ServerTLSConfig(id), DefaultQUICConfig())
 	if err != nil {
@@ -183,14 +168,8 @@ func AcceptQUICOverICEWithInvites(
 		_ = tr.Close()
 		return nil, fmt.Errorf("decode admit frame: %w", err)
 	}
-	admitted := false
-	if frame.Kind == "friend" {
-		// TLS 1.3 ML-DSA-44 CertificateVerify already proved ownership of guestPeerID's private key.
-		admitted = invitedGuests != nil && invitedGuests[guestPeerID]
-	} else if len(roomSecret) > 0 {
-		gotMAC, decErr := base64.RawURLEncoding.DecodeString(frame.MAC)
-		admitted = decErr == nil && VerifyAdmissionMAC(roomSecret, cs, gotMAC)
-	}
+	gotMAC, decErr := base64.RawURLEncoding.DecodeString(frame.MAC)
+	admitted := len(roomSecret) > 0 && decErr == nil && VerifyAdmissionMAC(roomSecret, cs, gotMAC)
 	if !admitted {
 		_ = json.NewEncoder(admitStream).Encode(admitResp{OK: false, Error: "unauthorized"})
 		_ = admitStream.Close()
@@ -238,18 +217,18 @@ func DialQUICOverICE(
 		return nil, fmt.Errorf("quic dial: %w", err)
 	}
 
-	var frame admitFrame
 	if len(roomSecret) == 0 {
-		frame = admitFrame{Kind: "friend"}
-	} else {
-		mac, err := AdmissionMAC(roomSecret, conn.ConnectionState().TLS)
-		if err != nil {
-			_ = conn.CloseWithError(0x201, "ekm error")
-			_ = tr.Close()
-			return nil, err
-		}
-		frame = admitFrame{MAC: base64.RawURLEncoding.EncodeToString(mac)}
+		_ = conn.CloseWithError(0x201, "missing room secret")
+		_ = tr.Close()
+		return nil, errors.New("roomSecret is required")
 	}
+	mac, err := AdmissionMAC(roomSecret, conn.ConnectionState().TLS)
+	if err != nil {
+		_ = conn.CloseWithError(0x201, "ekm error")
+		_ = tr.Close()
+		return nil, err
+	}
+	frame := admitFrame{MAC: base64.RawURLEncoding.EncodeToString(mac)}
 
 	admitStream, err := conn.OpenStreamSync(ctx)
 	if err != nil {

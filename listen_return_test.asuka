@@ -1,0 +1,224 @@
+import mygo_core
+import ./src/models
+import ./src/stores
+import ./src/screens
+import ./src/components
+
+fn pickPlugin() -> models.PluginSnapshot = models.PluginSnapshot(
+  id: "a",
+  info: models.PluginInfo(id: "a", name: "Alpha", version: "1.0.0", playback: "stream"),
+  exports: ["search", "stream", "album"],
+)
+
+fn playingStores() -> (stores.AppStore, stores.PlayerStore) {
+  let app = stores.AppStore()
+  let player = stores.PlayerStore()
+  var p = stores.idlePlaybackState()
+  p.trackId = "song"; p.title = "Sample"; p.pluginId = "local"
+  player.playback = p
+  return (app, player)
+}
+
+fn enterRoom(player: stores.PlayerStore) {
+  var ls = stores.idleListenState()
+  ls.active = true; ls.role = "host"; ls.status = "connected"
+  player.listen = ls
+}
+
+screen PickSearchProbe {
+  Column {
+    grow: 1
+    Button("Open Album Detail") { on press { push(screens.Detail(.album(pluginId: "a", id: "alb1", title: "Test Album"))) } }
+    screens.SearchBody((_pid, _params) => mygo_core.CallResult(ok: true, code: "", message: "", data: r#"{"tracks":[{"id":"t1","name":"Haruhikage","artists":[{"id":"m","name":"MyGO"}]}]}"#))
+  }
+}
+
+test "Listen sheet gear stacks Settings over a live Now Playing and reopens the sheet once it pops" {
+  let (app, player) = playingStores()
+  app.experimentalListenEnabled = true
+  let ui = mount(RootShell(), provide: [app, player])
+  await ui.idle()
+  player.nowPlayingOpen = true; player.listenSheetOpen = true
+  await ui.idle()
+  ui.tap("App Settings")
+  await ui.idle()
+  expect(app.utilityPages == ["settings"] && app.utilityReturn == "listen")
+  expect(player.nowPlayingOpen && !player.listenSheetOpen)
+  // A deeper sub-page pops first without restoring anything.
+  ui.tap("Music Sources")
+  await ui.idle()
+  ui.back()
+  await ui.idle()
+  expect(app.utilityPages == ["settings"] && player.nowPlayingOpen && !player.listenSheetOpen)
+  ui.back()
+  await ui.idle()
+  expect(app.utilityPages.isEmpty() && app.utilityReturn.isEmpty())
+  expect(player.nowPlayingOpen && player.listenSheetOpen && app.activeTabIndex == 0)
+}
+
+test "turning Listen Together off in Settings returns without reopening the sheet" {
+  let (app, player) = playingStores()
+  app.experimentalListenEnabled = true
+  let ui = mount(RootShell(), provide: [app, player])
+  await ui.idle()
+  enterRoom(player)
+  player.nowPlayingOpen = true; player.listenSheetOpen = true
+  await ui.idle()
+  ui.tap("App Settings")
+  await ui.idle()
+  ui.toggle("Listen Together")
+  await ui.idle()
+  expect(!app.experimentalListenEnabled && !player.listenActive())
+  ui.back()
+  await ui.idle()
+  expect(app.utilityPages.isEmpty() && !player.listenSheetOpen && player.nowPlayingOpen)
+  // A deep link drops the pending return along with the whole stack.
+  app.utilityReturn = "listen"; player.nowPlayingOpen = false; app.openSettings()
+  await ui.idle()
+  app.openSharedTrack(models.ShareTrackRef(title: "春日影", artist: "MyGO!!!!!"))
+  await ui.idle()
+  expect(app.utilityPages.isEmpty() && app.utilityReturn.isEmpty() && !player.nowPlayingOpen && !player.listenSheetOpen)
+}
+
+test "Back over Settings stacked on Now Playing pops Settings and leaves Now Playing mounted" {
+  let (app, player) = playingStores()
+  let ui = mount(RootShell(), provide: [app, player])
+  await ui.idle()
+  player.nowPlayingOpen = true; player.nowPlayingSubpage = "queue"
+  await ui.idle()
+  app.requestPluginSettings("local")
+  await ui.idle()
+  ui.expect("Settings — local")
+  expect(player.nowPlayingOpen)
+  ui.back()
+  await ui.idle()
+  expect(app.utilityPages.isEmpty() && player.nowPlayingOpen && player.nowPlayingSubpage == "queue")
+  ui.expectNo("Settings — local")
+  // The next Back belongs to Now Playing again: its sub-page first, then the sheet.
+  ui.back()
+  await ui.idle()
+  expect(player.nowPlayingOpen && player.nowPlayingSubpage == "cover")
+  ui.back()
+  await ui.idle()
+  expect(!player.nowPlayingOpen)
+}
+
+test "queue Add songs opens a fresh focused Search pick and system Back returns to the room queue" {
+  let (app, player) = playingStores()
+  app.plugins = [pickPlugin()]; app.selectedPluginId = "a"
+  let ui = mount(RootShell(), provide: [app, player])
+  await ui.idle()
+  enterRoom(player)
+  player.playback = stores.idlePlaybackState()
+  app.activeTabIndex = 2
+  player.nowPlayingOpen = true; player.nowPlayingSubpage = "queue"
+  await ui.idle()
+  ui.tap("Add songs")
+  await ui.idle()
+  expect(app.listenPick.active && app.listenPick.prevTab == 2 && app.activeTabIndex == 1 && !player.nowPlayingOpen)
+  ui.expect("Cancel")
+  // No banner: the pick adds nothing to the Search page itself.
+  ui.expectNo("Add to Listen Together")
+  // Back first belongs to the focused field, then returns the pick to the queue.
+  ui.back()
+  await ui.idle()
+  expect(app.listenPick.active && app.activeTabIndex == 1)
+  if ui.texts().contains("Cancel") { ui.tap("Cancel"); await ui.idle() }
+  ui.back()
+  await ui.idle()
+  expect(!app.listenPick.active && app.activeTabIndex == 2)
+  expect(player.nowPlayingOpen && player.nowPlayingSubpage == "queue")
+  // Leaving Search by hand, opening Now Playing by hand, or the room ending all end it quietly.
+  ui.tap("Add songs")
+  await ui.idle()
+  app.activeTabIndex = 0
+  await ui.idle()
+  expect(!app.listenPick.active && !player.nowPlayingOpen)
+  app.beginListenPick(); app.activeTabIndex = 1
+  await ui.idle()
+  player.nowPlayingOpen = true
+  await ui.idle()
+  expect(!app.listenPick.active)
+  player.nowPlayingOpen = false; app.beginListenPick()
+  await ui.idle()
+  player.listen = stores.idleListenState()
+  await ui.idle()
+  expect(!app.listenPick.active)
+}
+
+test "picking pops Search Detail, Back unwinds Detail first, then returns to the queue" {
+  let (app, player) = playingStores()
+  app.plugins = [pickPlugin()]; app.selectedPluginId = "a"
+  enterRoom(player)
+  app.activeTabIndex = 1
+  let ui = mount(Stack { PickSearchProbe() }, provide: [app, player])
+  await ui.idle()
+  ui.type("old words", into: "Search music…")
+  ui.submit("Search music…")
+  await ui.idle()
+  ui.expect("Clear search")
+  expect(ui.texts().contains("Haruhikage"))
+  ui.tap("Open Album Detail")
+  await ui.idle()
+  expect(!app.isAtTabRoot(1))
+  // Starting a pick pops the Detail page and clears the last query.
+  app.activeTabIndex = 0; app.beginListenPick(); app.activeTabIndex = 1
+  await ui.idle()
+  expect(app.isAtTabRoot(1))
+  ui.expectNo("Clear search")
+  expect(!ui.texts().contains("Haruhikage"))
+  ui.expect("Cancel")
+  // Back while the field is focused belongs to the field, never to the pick.
+  ui.back()
+  await ui.idle()
+  expect(app.listenPick.active && app.activeTabIndex == 1 && !player.nowPlayingOpen)
+  if ui.texts().contains("Cancel") { ui.tap("Cancel"); await ui.idle() }
+  ui.type("kasuga", into: "Search music…")
+  ui.submit("Search music…")
+  await ui.idle()
+  expect(ui.texts().contains("Haruhikage"))
+  ui.tap("Open Album Detail")
+  await ui.idle()
+  ui.back()
+  await ui.idle()
+  expect(app.isAtTabRoot(1) && app.listenPick.active)
+  ui.back()
+  await ui.idle()
+  expect(!app.listenPick.active && app.activeTabIndex == 0)
+  expect(player.nowPlayingOpen && player.nowPlayingSubpage == "queue")
+  // Outside a pick, Back on the Search root is left alone.
+  player.nowPlayingOpen = false; app.activeTabIndex = 1
+  await ui.idle()
+  ui.back()
+  await ui.idle()
+  expect(!player.nowPlayingOpen && app.activeTabIndex == 1)
+}
+
+screen FadeProbe {
+  use app: stores.AppStore
+  components.FadeSwapText(if app.listenPick.active { "Listen Together" } else { "Playing from Alpha" })
+}
+
+test "Listen sheet plays its exit to the end before unmounting, and relabels fade-swap" {
+  let (app, player) = playingStores()
+  app.experimentalListenEnabled = true
+  let ui = mount(RootShell(), provide: [app, player])
+  await ui.idle()
+  player.listenSheetOpen = true
+  await ui.idle()
+  ui.expect("Create room")
+  player.listenSheetOpen = false
+  await ui.idle()
+  ui.expectNo("Create room")
+  player.listenSheetOpen = true
+  await ui.idle()
+  ui.expect("Create room")
+
+  let label = mount(FadeProbe(), provide: app)
+  await label.idle()
+  label.expect("Playing from Alpha")
+  app.beginListenPick()
+  await label.idle()
+  label.expect("Listen Together")
+  label.expectNo("Playing from Alpha")
+}

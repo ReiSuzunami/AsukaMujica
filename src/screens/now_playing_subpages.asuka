@@ -73,7 +73,7 @@ component QueueRow(item: mygo_core.QueueTrack, index: int, active: bool) {
       on press { emit play }
       View {
         width: 48; height: 48
-        components.Artwork(item.pluginId, item.artworkUrl) { seedKey: item.trackId; monogram: item.title.slice(0, 1); size: 48; cornerRadius: 8 }
+        components.Artwork(item.pluginId, item.artworkUrl) { resolvedPath: if active { player.effectiveArtworkPath() } else { "" }; seedKey: item.trackId; monogram: item.title.slice(0, 1); size: 48; cornerRadius: 8 }
         if active {
           Row {
             absolute: true; right: 0; bottom: 0; width: 20; height: 20; radius: 10; align: .center; justify: .center
@@ -98,6 +98,26 @@ component QueueRow(item: mygo_core.QueueTrack, index: int, active: bool) {
   }
 }
 
+/// Translucent "add songs" pill for Listen Together, matching the Now Playing glass controls.
+component ListenAddSongsPill(fg: Color, primary: Color) {
+  prop height: float = 40
+  event activate
+  use app: stores.AppStore
+  let env = environment()
+  let pillRef = Ref()
+  Row {
+    ref: pillRef
+    minHeight: height; padding: [0, 16, 0, 12]; gap: 6; radius: 999; clip: true; shrink: 0; align: .center; justify: .center
+    role: .button; label: tr.listenAddSongs()
+    background: if pillRef.pressed { primary.opacity(if env.dark { 0.24 } else { 0.18 }) } else { primary.opacity(if env.dark { 0.16 } else { 0.11 }) }
+    opacity: if pillRef.pressed { 0.85 } else { 1.0 }
+    transform: Transform(scale: if pillRef.pressed && !env.reduceMotion { 0.96 } else { 1.0 })
+    on press { app.haptic("tick"); emit activate }
+    Symbol("plus") { width: 14; height: 14; color: primary; a11yHidden: true }
+    Text(tr.listenAddSongs()) { lines: 1; font: Font(style: .subheadline, weight: .semibold); color: fg }
+  }
+}
+
 component QueuePage {
   event removeItem(item: mygo_core.QueueTrack, index: int)
   use app: stores.AppStore
@@ -107,10 +127,18 @@ component QueuePage {
   let listRef = Ref()
   let removeLabel = tr.actionRemove()
   let readOnlyMsg = tr.listenReadOnlyToast()
-  fn openGlobalAddSongs() {
-    player.nowPlayingSubpage = "cover"
-    player.nowPlayingOpen = false
+  // While Now Playing still covers the screen: start the pick and switch to Search without
+  // animation, then let the sheet sink to reveal it; the queue page resets once it is gone.
+  state addingSongs = false
+  async fn openGlobalAddSongs() {
+    if addingSongs || app.listenPick.active { return }
+    addingSongs = true
+    defer { addingSongs = false }
+    let reduce = environment().reduceMotion
+    animate(theme.motion(theme.effectsDefault, reduce)) { app.beginListenPick() }
     app.activeTabIndex = 1
+    await animate(theme.motion(theme.sheetClose, reduce)) { player.nowPlayingOpen = false }
+    if !player.nowPlayingOpen { player.nowPlayingSubpage = "cover" }
   }
   async fn playQueueItem(itemId: string) {
     if player.listenReadOnly() { snackbar(readOnlyMsg); return }
@@ -119,18 +147,24 @@ component QueuePage {
   task(player.nowPlayingSubpage) {
     if player.nowPlayingSubpage == "queue" && p.queueIndex >= 0 { listRef.scrollToItem(p.queueIndex, animated: false) }
   }
+  let fg = theme.hexColor(pal.onSurface, .label)
+  let primary = theme.hexColor(pal.primary, .accent)
+  let canAdd = player.listenActive() && !player.listenReadOnly()
   Column {
     grow: 1
-    if player.listenActive() && !player.listenReadOnly() {
+    if canAdd && !player.queue.isEmpty() && p.queueIndex < 0 {
       Row {
-        padding: [8, 24, 4, 24]; justify: .end
-        Button(tr.listenAddSongs()) {
-          variant: .tinted; icon: "plus"; minHeight: 40
-          on press { openGlobalAddSongs() }
-        }
+        padding: [8, 16, 4, 24]; justify: .end
+        ListenAddSongsPill(fg, primary) { on activate { await openGlobalAddSongs() } }
       }
     }
-    if player.queue.isEmpty() { Column { grow: 1; padding: 24; align: .center; justify: .center; Text(tr.emptyQueue()) { color: theme.hexColor(pal.onSurface, .label) } } }
+    if player.queue.isEmpty() {
+      Column {
+        grow: 1; padding: 24; gap: 16; align: .center; justify: .center
+        Text(tr.emptyQueue()) { color: fg }
+        if canAdd { ListenAddSongsPill(fg, primary) { on activate { await openGlobalAddSongs() } } }
+      }
+    }
     else { List {
       appearance: .bare
       ref: listRef; grow: 1
@@ -138,7 +172,11 @@ component QueuePage {
         Column {
           swipeActions: if player.listenReadOnly() { [] } else { [.button(title: removeLabel, role: .destructive, run: () => { emit removeItem(item, i) })] }
           if p.queueIndex >= 0 && (i == p.queueIndex || (!p.shuffle && i == p.queueIndex + 1)) {
-            Row { padding: [24, 24, 8, 24]; Text(if i == p.queueIndex { tr.queueNowPlaying() } else { tr.queueUpNext() }) { style: theme.pageSection; color: theme.hexColor(pal.onSurface, .label) } }
+            Row {
+              padding: if canAdd && i == p.queueIndex { [18, 16, 12, 24] } else { [24, 24, 8, 24] }; gap: 12; align: .center
+              Text(if i == p.queueIndex { tr.queueNowPlaying() } else { tr.queueUpNext() }) { grow: 1; minWidth: 0; lines: 1; style: theme.pageSection; color: theme.hexColor(pal.onSurface, .label) }
+              if canAdd && i == p.queueIndex { ListenAddSongsPill(fg, primary) { height: 36; on activate { await openGlobalAddSongs() } } }
+            }
           }
           QueueRow(item, i, item.itemId == p.currentItemId) {
             on play { await playQueueItem(item.itemId) }

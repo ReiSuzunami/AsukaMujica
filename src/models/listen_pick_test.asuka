@@ -1,0 +1,17 @@
+test "listen pick starts fresh from the current tab and ends without losing its tick" {
+  let started = startListenPick(ListenPick(prevTab: 1, sessionTick: 2), 2)
+  expect(started == ListenPick(active: true, prevTab: 2, sessionTick: 3))
+  expect(endListenPick(started) == ListenPick(sessionTick: 3))
+}
+
+test "utility return restores only surfaces that still make sense" {
+  expect(planUtilityReturn("", true, true, true, true) == UtilityReturnPlan())
+  expect(planUtilityReturn("np", true, false, false, true) == UtilityReturnPlan(nowPlaying: true))
+  expect(planUtilityReturn("np", false, false, true, true) == UtilityReturnPlan())
+  expect(planUtilityReturn("listen", false, false, true, true) == UtilityReturnPlan(listenSheet: true))
+  expect(planUtilityReturn("listen+np", false, true, true, true) == UtilityReturnPlan(nowPlaying: true, listenSheet: true))
+  // Experiment switched off in Settings: never reopen the sheet, even while the room is still leaving.
+  expect(planUtilityReturn("listen+np", true, true, false, true) == UtilityReturnPlan(nowPlaying: true))
+  // A room entry/exit handoff in flight keeps the sheet closed.
+  expect(planUtilityReturn("listen", true, true, true, false) == UtilityReturnPlan())
+}

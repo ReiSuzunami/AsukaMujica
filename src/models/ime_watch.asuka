@@ -1,0 +1,37 @@
+/// What a new soft-keyboard height (`env.keyboard`) means for a focused field.
+pub enum ImeClose {
+  /// Still up, rising, or never seen: nothing to do.
+  none
+  /// It slid down to 0 frame by frame: the user closed it (back, swipe, IME button).
+  closed
+  /// It jumped from its full height straight to 0. Android's IME show animation does
+  /// this first (end-state insets, then progress from 0), and so does a close without
+  /// animation: only a 0 that stays for `imeCloseSettleMs` is a close.
+  settle
+}
+
+/// How long a jump to 0 must hold before it counts as a close. The show animation's next
+/// frame (one vsync later) rises again and cancels the wait.
+pub let imeCloseSettleMs = 180
+
+/// Keyboard heights seen so far: whether it was up, its last and its peak height.
+pub struct ImeWatch {
+  up: bool = false
+  last: float = 0.0
+  peak: float = 0.0
+}
+
+pub struct ImeStep {
+  watch: ImeWatch = ImeWatch()
+  close: ImeClose = ImeClose.none
+}
+
+/// Folds the next keyboard height into the watch and says whether it closed.
+pub fn stepImeWatch(w: ImeWatch, keyboard: float) -> ImeStep {
+  if keyboard > 0.0 {
+    return ImeStep(watch: ImeWatch(up: true, last: keyboard, peak: max(w.peak, keyboard)))
+  }
+  if !w.up { return ImeStep() }
+  let sliding = w.last > 0.0 && w.last < w.peak
+  return ImeStep(close: if sliding { ImeClose.closed } else { ImeClose.settle })
+}

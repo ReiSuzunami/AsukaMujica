@@ -235,6 +235,8 @@ data class ListenUiState(
     val status: String = "idle",
     val peerId: String = "",
     val remotePeerId: String = "",
+    val remoteNickname: String = "",
+    val roomCode: String = "",
     val joinUrl: String = "",
     val guestPolicy: String = LtGuestPolicy.FULL,
     val phase: String = LtPhase.EMPTY,
@@ -243,6 +245,8 @@ data class ListenUiState(
     val lyricsJson: String = "",
     val lyricsItemId: String = "",
     val lyricsVersion: Long = 0L,
+    /** "entering" | "leaving" | "" while a room entry/exit handoff runs. */
+    val transition: String = "",
 )
 
 /** Host-side JSON intent dispatcher against [LtSequencer]. */

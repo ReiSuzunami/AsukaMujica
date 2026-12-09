@@ -17,7 +17,7 @@ import (
 	"github.com/quic-go/quic-go"
 )
 
-// RoomConfig configures a Phase 1 ephemeral 1v1 room session.
+// RoomConfig configures an ephemeral anonymous 1v1 room session.
 type RoomConfig struct {
 	CacheDir           string
 	SignalURL          string
@@ -25,8 +25,6 @@ type RoomConfig struct {
 	TurnUser           string
 	TurnPass           string
 	RoomSecret         []byte
-	RoomSlotOverride   string
-	IdentitySeed       []byte
 	ExpectedHostPeerID string
 	IsHost             bool
 	RelayOnly          bool
@@ -46,6 +44,7 @@ type RoomSession struct {
 	Identity   *Identity
 	RoomSecret []byte
 	RoomSlot   string
+	RoomCode   string
 	JoinURL    string
 	CacheDir   string
 
@@ -61,7 +60,6 @@ type RoomSession struct {
 	sess          *PeerSession
 	ctrl          *ControlChannel
 	admittedGuest string
-	invitedGuests map[string]bool
 	connected     bool
 	pulls         map[string]*pullEntry
 	nextPullTok   uint64
@@ -78,24 +76,21 @@ func startRoomSession(cfg RoomConfig, clock *MonotonicClock, emit EventCallback)
 	if !cfg.IsHost && cfg.ExpectedHostPeerID == "" {
 		return nil, errors.New("expectedHostPeerId is required for guest join")
 	}
-	id, err := GenerateIdentityFromSeed(AlgMLDSA44, cfg.IdentitySeed)
+	id, err := GenerateIdentity(AlgMLDSA44)
 	if err != nil {
 		return nil, err
 	}
 	secret := cfg.RoomSecret
-	slot := strings.TrimSpace(cfg.RoomSlotOverride)
 	if cfg.IsHost && len(secret) == 0 {
 		secret = make([]byte, 16)
 		if _, err := rand.Read(secret); err != nil {
 			return nil, err
 		}
 	}
-	if slot == "" {
-		if len(secret) == 0 {
-			return nil, errors.New("roomSecret or roomSlot is required")
-		}
-		slot = RoomSlot(secret)
+	if len(secret) == 0 {
+		return nil, errors.New("roomSecret is required")
 	}
+	slot := RoomSlot(secret)
 	roomIDBytes := make([]byte, 8)
 	_, _ = rand.Read(roomIDBytes)
 	roomID := "rm_" + base64.RawURLEncoding.EncodeToString(roomIDBytes)
@@ -109,31 +104,36 @@ func startRoomSession(cfg RoomConfig, clock *MonotonicClock, emit EventCallback)
 	go sweepStaleRoomDirs(ltRoot, roomID)
 
 	ctx, cancel := context.WithCancel(context.Background())
-	joinURL := ""
+	joinURL, roomCode := "", ""
 	if cfg.IsHost {
 		joinURL = FormatJoinURL(secret, id.PeerID, cfg.SignalURL)
+		// A short code needs a signal server to live on; without one only the full link is offered.
+		if rawCode, cerr := GenerateRoomCode(); cerr == nil && strings.TrimSpace(cfg.SignalURL) != "" {
+			roomCode = FormatRoomCode(rawCode)
+		}
 	}
 
 	rs := &RoomSession{
-		RoomID:        roomID,
-		IsHost:        cfg.IsHost,
-		Identity:      id,
-		RoomSecret:    secret,
-		RoomSlot:      slot,
-		JoinURL:       joinURL,
-		CacheDir:      roomDir,
-		cfg:           cfg,
-		clock:         NewClockSync(clock, cfg.IsHost),
-		blobs:         NewBlobRegistry(),
-		emit:          emit,
-		ctx:           ctx,
-		cancel:        cancel,
-		httpCli:       &http.Client{Timeout: 20 * time.Second},
-		invitedGuests: make(map[string]bool),
-		pulls:         make(map[string]*pullEntry),
+		RoomID:     roomID,
+		IsHost:     cfg.IsHost,
+		Identity:   id,
+		RoomSecret: secret,
+		RoomSlot:   slot,
+		RoomCode:   roomCode,
+		JoinURL:    joinURL,
+		CacheDir:   roomDir,
+		cfg:        cfg,
+		clock:      NewClockSync(clock, cfg.IsHost),
+		blobs:      NewBlobRegistry(),
+		emit:       emit,
+		ctx:        ctx,
+		cancel:     cancel,
+		httpCli:    &http.Client{Timeout: 20 * time.Second},
+		pulls:      make(map[string]*pullEntry),
 	}
 
 	go rs.runLoop()
+	rs.publishCodeAsync()
 	return rs, nil
 }
 
@@ -148,18 +148,6 @@ func (r *RoomSession) emitEvent(typ string, fields map[string]any) {
 	ev["roomId"] = r.RoomID
 	ev["type"] = typ
 	r.emit(ev)
-}
-
-func sweepStaleRoomDirs(ltRoot, keepRoomID string) {
-	entries, err := os.ReadDir(ltRoot)
-	if err != nil {
-		return
-	}
-	for _, e := range entries {
-		if e.IsDir() && strings.HasPrefix(e.Name(), "rm_") && e.Name() != keepRoomID {
-			_ = os.RemoveAll(filepath.Join(ltRoot, e.Name()))
-		}
-	}
 }
 
 func (r *RoomSession) Close() {
@@ -186,6 +174,8 @@ func (r *RoomSession) Close() {
 	// Never block the caller (Android main-thread JNI) on network leave/ICE teardown/disk removal.
 	// Flush "leave" BEFORE cancelling r.ctx/sess so the peer receives it and releases the guest seat.
 	go func() {
+		// Code deletion is its own best-effort request: it never delays the leave/teardown below.
+		go r.deleteCodeBestEffort()
 		if ctrl != nil {
 			ctrl.SendAndCloseBestEffort(WireMsg{Type: "leave"}, 250*time.Millisecond)
 		}
@@ -208,25 +198,6 @@ func (r *RoomSession) SendControl(msg WireMsg) error {
 		return errors.New("peer not connected")
 	}
 	return ctrl.Send(msg)
-}
-
-func (r *RoomSession) InviteGuest(peerID string) {
-	r.mu.Lock()
-	r.invitedGuests[peerID] = true
-	r.mu.Unlock()
-}
-
-func (r *RoomSession) invitedGuestsSnapshot() map[string]bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if len(r.invitedGuests) == 0 {
-		return nil
-	}
-	cp := make(map[string]bool, len(r.invitedGuests))
-	for k, v := range r.invitedGuests {
-		cp[k] = v
-	}
-	return cp
 }
 
 func (r *RoomSession) RegisterBlob(blobID, path, mime string) *BlobEntry {
@@ -303,7 +274,9 @@ func (r *RoomSession) StartPull(blobID string, expectedLength, maxBytes int64) (
 			return cur != nil && cur.token == tok
 		}
 
-		var lastEmit int64
+		// First packet and terminal states go out at once; filling progress is coalesced to one
+		// event per 80ms so a fast link never floods the JNI main-thread callback.
+		emitted := false
 		var lastEmitTime time.Time
 		n, err := PullBlob(pullCtx, sess.Conn, blobID, destPath, expectedLength, maxBytes, func(pr PullProgress) {
 			// Suppress raw BlobAborted here so the single authoritative error block below emits once with errorCode.
@@ -311,8 +284,8 @@ func (r *RoomSession) StartPull(blobID string, expectedLength, maxBytes int64) (
 				return
 			}
 			now := time.Now()
-			if pr.State != BlobFilling || lastEmit == 0 || pr.WrittenBytes-lastEmit >= 32*1024 || now.Sub(lastEmitTime) >= 80*time.Millisecond {
-				lastEmit = pr.WrittenBytes
+			if pr.State != BlobFilling || !emitted || now.Sub(lastEmitTime) >= 80*time.Millisecond {
+				emitted = true
 				lastEmitTime = now
 				r.emitEvent("blob.progress", map[string]any{
 					"blobId": blobID, "path": destPath, "writtenBytes": pr.WrittenBytes, "state": string(pr.State),

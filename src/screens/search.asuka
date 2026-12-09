@@ -26,7 +26,7 @@ pub component SearchBody(request: async fn(string, string) -> mygo_core.CallResu
   let cancelLabel = tr.actionCancel()
   state searchFocused = false
   state focusVisual = false
-  state hadKeyboard = false
+  state ime = models.ImeWatch()
   state history: [string] = components.loadSearchHistory()
   state query = ""
   state submitted = ""
@@ -76,28 +76,15 @@ pub component SearchBody(request: async fn(string, string) -> mygo_core.CallResu
     report(await player.playTracks(pid, [track], 0, isRemote, app.preferredQuality))
   }
 
-  fn exitSearchFocus() {
-    searchRef.blur()
-    if searchFocused || focusVisual {
-      animate(theme.motion(theme.menuClose, env.reduceMotion)) { searchFocused = false; focusVisual = false }
-    }
+  // Focus visuals have one animation source (the task below), whatever ended the focus.
+  fn exitSearchFocus() { searchRef.blur(); if searchFocused { searchFocused = false } }
+  fn setHistory(next: [string], anim: Animation) {
+    if next != history { animate(theme.motion(anim, env.reduceMotion)) { history = next }; components.persistSearchHistory(next) }
   }
-  fn saveHistoryQuery(q: string) {
-    let next = models.recordSearchHistory(history, q, app.shareServiceUrl)
-    if next != history {
-      animate(theme.motion(theme.effectsFast, env.reduceMotion)) { history = next }
-      components.persistSearchHistory(next)
-    }
-  }
-  fn deleteHistoryQuery(q: string) {
-    let next = models.removeSearchHistoryItem(history, q)
-    animate(theme.motion(theme.effectsFast, env.reduceMotion)) { history = next }
-    components.persistSearchHistory(next)
-  }
-  fn clearAllHistory() {
-    animate(theme.motion(theme.menuClose, env.reduceMotion)) { history = models.clearSearchHistory() }
-    components.persistSearchHistory([])
-  }
+  state settlingIme = false
+  async fn returnToQueue() { settlingIme = true; defer { settlingIme = false }; await components.returnListenPickToQueue(app, player, env.reduceMotion, () => exitSearchFocus(), () => ime.up) }
+  state backNonce = 0; task(backNonce) { if backNonce > 0 { await returnToQueue() } }
+  fn saveHistoryQuery(q: string) { setHistory(models.recordSearchHistory(history, q, app.shareServiceUrl), theme.effectsFast) }
 
   fn submit(q: string) {
     let trimmed = q.trim()
@@ -151,17 +138,15 @@ pub component SearchBody(request: async fn(string, string) -> mygo_core.CallResu
     }
   }
 
+  fn settleIdle(pid: string, finished: bool, mySeq: int) {
+    if !finished && mySeq == runSeq && (perSource[pid]?.status ?? "") == "loading" { var cur = perSource[pid] ?? SourceSearchCache(); cur.status = "idle"; perSource[pid] = cur }
+  }
+
   async fn fetchSingleSource(pid: string, q: string, k: string, n: int, mySeq: int) {
     let prev = perSource[pid] ?? SourceSearchCache()
     var finished = false
     perSource[pid] = SourceSearchCache(status: "loading", section: prev.section, offset: prev.offset, requestedOffset: n, more: prev.more)
-    defer {
-      if !finished && mySeq == runSeq && (perSource[pid]?.status ?? "") == "loading" {
-        var cur = perSource[pid] ?? SourceSearchCache()
-        cur.status = "idle"
-        perSource[pid] = cur
-      }
-    }
+    defer { settleIdle(pid, finished, mySeq) }
     let r = await callWithTimeout(pid, q, k, n)
     if mySeq != runSeq { return }
     finished = true
@@ -186,13 +171,7 @@ pub component SearchBody(request: async fn(string, string) -> mygo_core.CallResu
     var finished = false
     let prev = perSource[pid] ?? SourceSearchCache()
     perSource[pid] = SourceSearchCache(status: "loading", section: prev.section, offset: prev.offset, requestedOffset: 0, more: prev.more)
-    defer {
-      if !finished && mySeq == runSeq && (perSource[pid]?.status ?? "") == "loading" {
-        var cur = perSource[pid] ?? SourceSearchCache()
-        cur.status = "idle"
-        perSource[pid] = cur
-      }
-    }
+    defer { settleIdle(pid, finished, mySeq) }
     let r = await callWithTimeout(pid, q, k, 0)
     if mySeq != runSeq { return }
     finished = true
@@ -276,6 +255,18 @@ pub component SearchBody(request: async fn(string, string) -> mygo_core.CallResu
       handledShareTick = app.sharedSearchTick
       if let ref = app.sharedSearchTarget { applySharedTarget(ref) }
     }
+  }
+
+  // "+ Add songs" from the room queue starts a fresh, focused search (Detail pages pop themselves).
+  state handledPickTick = peek(app.listenPick.sessionTick - (if app.listenPick.active { 1 } else { 0 }))
+  task(app.listenPick.sessionTick) {
+    if app.listenPick.sessionTick == handledPickTick || !app.listenPick.active { return }
+    handledPickTick = app.listenPick.sessionTick
+    app.clearSharedSearchTarget(); dismissedShareTick = app.sharedSearchTick
+    query = ""; submitted = ""; suggestions = []; kind = "tracks"
+    // Focus once Now Playing is about half way down (the keyboard then rises as it clears).
+    await sleep(models.scaledMotionWaitMs(150, app.animatorDurationScale(), env.reduceMotion) * 1ms)
+    if app.listenPick.active && app.activeTabIndex == 1 && app.isAtTabRoot(1) { searchRef.focus() }
   }
 
   // Suggestions stay single-source.
@@ -381,13 +372,16 @@ pub component SearchBody(request: async fn(string, string) -> mygo_core.CallResu
   state seenTrackKey = peek(player.trackKey())
   state seenTabIndex = peek(app.activeTabIndex)
   task((searchFocused, app.themeTokens, env.reduceMotion)) {
-    let anim = if searchFocused { theme.menuOpen } else { theme.menuClose }
-    animate(theme.motion(theme.effectsFast, env.reduceMotion)) { pillBg = targetPillBg; pillBorder = targetPillBorder; pillIcon = targetPillIcon }
-    animate(theme.motion(anim, env.reduceMotion)) { focusVisual = searchFocused }
+    animate(theme.motion(if searchFocused { theme.menuOpen } else { theme.menuClose }, env.reduceMotion)) {
+      pillBg = targetPillBg; pillBorder = targetPillBorder; pillIcon = targetPillIcon; focusVisual = searchFocused
+    }
   }
-  task(env.keyboard) {
-    if env.keyboard > 0.0 { hadKeyboard = true }
-    else if hadKeyboard { hadKeyboard = false; if searchFocused { exitSearchFocus() } }
+  // The IME is only tracked while the field is focused (or a pick return waits for it to settle).
+  task(if searchFocused || settlingIme { env.keyboard } else { -1.0 }) {
+    if !searchFocused && !settlingIme { if ime.up { ime = models.ImeWatch() }; return }
+    let step = models.stepImeWatch(ime, env.keyboard); ime = step.watch
+    if step.close == .settle { await sleep(models.imeCloseSettleMs * 1ms) } // IME show starts full→0→rising
+    if step.close != .none && searchFocused { exitSearchFocus() }
   }
   task(app.activeTabIndex) {
     if app.activeTabIndex != seenTabIndex {
@@ -401,6 +395,12 @@ pub component SearchBody(request: async fn(string, string) -> mygo_core.CallResu
   task(player.trackKey()) {
     let cur = player.trackKey()
     if cur != seenTrackKey { seenTrackKey = cur; if searchFocused { exitSearchFocus() } }
+  }
+  // System Back on the Search root returns a room pick to the queue; Detail, focus and dialogs keep theirs.
+  onBack {
+    if !(app.listenPick.active && app.activeTabIndex == 1 && app.isAtTabRoot(1) && !searchFocused && !shareDialogOpen && app.utilityPages.isEmpty() && !player.nowPlayingOpen && !player.listenSheetOpen) { return false }
+    backNonce += 1
+    return true
   }
 
   if let owner = listOwner {
@@ -479,8 +479,8 @@ pub component SearchBody(request: async fn(string, string) -> mygo_core.CallResu
         components.SearchHistoryLayer(searchFocused, history, side) {
           on dismiss { exitSearchFocus() }
           on selectQuery(term) { query = term; suggestions = []; exitSearchFocus(); submit(term) }
-          on deleteQuery(term) { deleteHistoryQuery(term) }
-          on clearAll { clearAllHistory() }
+          on deleteQuery(term) { setHistory(models.removeSearchHistoryItem(history, term), theme.effectsFast) }
+          on clearAll { setHistory(models.clearSearchHistory(), theme.menuClose) }
         }
       }
       if let sharedRef = app.sharedSearchTarget {

@@ -6,6 +6,7 @@ import mygo_core
 
 fn qualityTitle(q: string) -> string = match q { "high" => tr.playerQualityHigh(), "lossless" => tr.playerQualityLossless(), _ => tr.playerQualityStandard() }
 
+struct NpActionSet { add: bool = false; stream: bool = false; comment: bool = false }
 fn playModeTitle(mode: string) -> string = match mode {
   "repeatAll" => tr.playerRepeatAll()
   "repeatOne" => tr.playerRepeatOne()
@@ -33,24 +34,16 @@ fn audioOutputLabel(dev: mygo_core.AudioOutputDevice) -> string {
 }
 
 component AudioOutputBadge(fg: Color, secondary: Color, primary: Color, primaryHex: string, secondaryHex: string) {
-  use app: stores.AppStore
-  use player: stores.PlayerStore
-  let badgeRef = Ref()
-  let dev = player.audioOutput
-  let label = audioOutputLabel(dev)
-  let external = dev.kind != "speaker"
-  let tint = if external { primary } else { secondary }
-  let tintHex = if external { primaryHex } else { secondaryHex }
+  use app: stores.AppStore; use player: stores.PlayerStore
+  let env = environment(); let badgeRef = Ref(); let dev = player.audioOutput; let label = audioOutputLabel(dev)
+  let external = dev.kind != "speaker"; let tint = if external { primary } else { secondary }; let tintHex = if external { primaryHex } else { secondaryHex }
+  let idleBg = if external { primary.opacity(if env.dark { 0.18 } else { 0.13 }) } else { fg.opacity(if env.dark { 0.09 } else { 0.06 }) }
   Row {
-    ref: badgeRef
-    height: 28; padding: [0, 10]; gap: 5; radius: 999; clip: true; shrink: 1; align: .center; justify: .center
-    background: if badgeRef.pressed { fg.opacity(0.08) } else { #00000000 }
-    opacity: if badgeRef.pressed { 0.72 } else { 1.0 }
+    ref: badgeRef; height: 28; padding: [0, 10]; gap: 5; radius: 999; clip: true; shrink: 1; align: .center; justify: .center
+    background: if badgeRef.pressed { fg.opacity(if env.dark { 0.16 } else { 0.11 }) } else { idleBg }
+    opacity: if badgeRef.pressed { 0.80 } else { 1.0 }
     role: .button; label: tr.playerOutputDevice(device: label)
-    on press {
-      app.haptic("tick")
-      let _ = player.openAudioOutputSwitcher()
-    }
+    on press { app.haptic("tick"); let _ = player.openAudioOutputSwitcher() }
     if dev.kind == "bluetooth" {
       mygo_core.MyGoIcon { name: "bluetooth"; sizeDp: 13; width: 13; height: 13; color: tintHex; label: "" }
     } else if dev.kind == "wired" || dev.kind == "usb" {
@@ -179,8 +172,11 @@ component SeekProgressSection(
     }
     Row { padding: [0, 0]; margin: [-8, 0, -2, 0]; align: .center; transform: Transform(y: timeShiftY)
       Text(models.formatDuration(shownMs)) { minWidth: 40; font: theme.tabularTimeFont; color: secondary }
-      Row { grow: 1; minWidth: 0; padding: [0, 6]; justify: .center; align: .center
+      Row { grow: 1; minWidth: 0; padding: [0, 6]; gap: 4; justify: .center; align: .center
         AudioOutputBadge(fg, secondary, primary, pal.primary, pal.onSurfaceVariant)
+        if app.experimentalListenEnabled || player.listenActive() {
+          components.ListenTogetherBadge(fg, secondary, primary)
+        }
       }
       Text(models.formatDuration(p.durationMs)) { minWidth: 40; textAlign: .end; font: theme.tabularTimeFont; color: secondary }
     }
@@ -223,6 +219,14 @@ pub component CoverControls(
   let canStream = snap?.can("stream") ?? false
   let canComment = snap?.can("comments") ?? false
   let canAdd = snap?.can("addToPlaylist") ?? false
+  // Room entry/exit changes which actions exist: fade the row out, reflow it unseen, fade back in.
+  let actionSet = NpActionSet(add: canAdd, stream: canStream, comment: canComment)
+  state shownActions = peek(actionSet)
+  state actionsAlpha = 1.0
+  task(actionSet) {
+    if actionSet != shownActions { await animate(theme.motion(theme.effectsFast, env.reduceMotion)) { actionsAlpha = 0.0 }; shownActions = actionSet }
+    animate(theme.motion(theme.effectsDefault, env.reduceMotion)) { actionsAlpha = 1.0 }
+  }
   let dlItem = app.downloadForTrack(p.pluginId, p.trackId)
   let dlActive = (dlItem?.status == "queued") || (dlItem?.status == "downloading")
   let dlDone = dlItem?.status == "completed"
@@ -302,7 +306,7 @@ pub component CoverControls(
   let artMotionMs = if !env.reduceMotion && (morphBusy || animating()) { 340.0 } else { 0.0 }
   let seekShiftY = if portraitLyrics { 64.0 - shiftDelta } else { 0.0 }
   let timeShiftY = if portraitLyrics { -4.0 } else { 0.0 }
-  let transportShiftY = if portraitLyrics { 43.0 - shiftDelta } else { 0.0 }
+  let transportShiftY = if portraitLyrics { 43.0 - models.portraitTransportTopInset - shiftDelta } else { 0.0 }
   let actionsShiftY = if portraitLyrics { 10.0 - shiftDelta } else { 0.0 }
   let playBtnScale = if portraitLyrics { 58.0 / 76.0 } else { 1.0 }
   let skipBtnScale = if portraitLyrics { 48.0 / 56.0 } else { 1.0 }
@@ -318,7 +322,7 @@ pub component CoverControls(
       Row {
         minHeight: 16; align: .center
         padding: [0, sidePad]; opacity: if lyricsMode { 0.0 } else { 1.0 }; a11yHidden: lyricsMode
-        Text(if p.pluginId == stores.offlinePluginId() { tr.offlineSourceBadge() } else if p.remoteMode { tr.playerRemoteBadge() } else { tr.playerPlayingFrom(source: snap?.displayName() ?? p.pluginId) }) { font: .footnote; lines: 1; color: secondary }
+        components.FadeSwapText(if player.listenActive() || p.pluginId == "lt" { tr.listenTitle() } else if p.pluginId == stores.offlinePluginId() { tr.offlineSourceBadge() } else if p.remoteMode { tr.playerRemoteBadge() } else { tr.playerPlayingFrom(source: snap?.displayName() ?? p.pluginId) }) { font: .footnote; color: secondary }
       }
     }
     View {
@@ -410,16 +414,20 @@ pub component CoverControls(
           top: metaRowH / 2.0 - safeCoverSize / 2.0
           width: safeCoverSize; height: safeCoverSize; a11yHidden: true
           transform: Transform(x: coverTx, y: coverTy, scale: coverScale)
-          components.Artwork(p.pluginId, player.currentArtworkUrl()) {
-            resolvedPath: player.effectiveArtworkPath()
-            seedKey: player.trackKey()
-            monogram: p.title.slice(0, 1)
-            size: safeCoverSize
-            cornerRadius: coverVisualCorner
-            visualScale: coverScale
-            cornerMotionMs: artMotionMs
-            showGlow: !lyricsMode
-            glowColor: pal.primary
+          if player.listenActive() && !player.hasTrack() {
+            components.ListenWaitingCover(safeCoverSize, primary)
+          } else {
+            components.Artwork(p.pluginId, player.currentArtworkUrl()) {
+              resolvedPath: player.effectiveArtworkPath()
+              seedKey: player.trackKey()
+              monogram: p.title.slice(0, 1)
+              size: safeCoverSize
+              cornerRadius: coverVisualCorner
+              visualScale: coverScale
+              cornerMotionMs: artMotionMs
+              showGlow: !lyricsMode
+              glowColor: pal.primary
+            }
           }
         }
       }
@@ -427,6 +435,7 @@ pub component CoverControls(
     SeekProgressSection(sidePad, seekShiftY, timeShiftY, fg, secondary, primary)
     Row {
       height: basePlaySize; justify: .center; align: .center; gap: if compact { 18 } else { 24 }
+      margin: if compact { [0.0, 0.0, 0.0, 0.0] } else { [models.portraitTransportTopInset, 0, models.portraitTransportBottomInset, 0] }
       transform: Transform(y: transportShiftY)
       View {
         transform: Transform(x: skipBtnShiftX, scale: skipBtnScale)
@@ -445,36 +454,36 @@ pub component CoverControls(
         components.IconControl("forward.fill", tr.playerNext()) { size: baseSkipSize; glyphSize: baseSkipGlyph; fg: fg; dim: !player.canSkipNext(); on activate { await skip(true) } }
       }
     }
-    if !compact { View { height: 8 } }
     Row {
-      padding: [0, 16]; justify: if canComment || canAdd || canStream { .spaceBetween } else { .spaceAround }; align: .center
-      transform: Transform(y: actionsShiftY)
+      padding: [0, max(0.0, sidePad - 12.0)]; justify: if shownActions.comment || shownActions.add || shownActions.stream { .spaceBetween } else { .spaceAround }; align: .center
+      transform: Transform(y: actionsShiftY); opacity: actionsAlpha
       components.IconControl(playModeIcon(mode), playModeTitle(mode)) {
         fgHex: if modeActive { pal.onPrimaryContainer } else { pal.onSurfaceVariant }
         bg: if modeActive { activeBg } else { #00000000 }
         fg: if modeActive { activeFg } else { secondary }
         on activate { app.haptic("tick"); let _ = player.cyclePlayMode() }
       }
-      if canComment {
-        components.IconControl("bubble.left", tr.playerComments()) {
-          fg: secondary; on activate { emit openComments }
+      if shownActions.add {
+        components.IconControl("queue_add", tr.trackAddToPlaylist()) {
+          fgHex: pal.onSurfaceVariant; fg: secondary; on activate { emit addToPlaylist }
         }
       }
-      if canStream {
+      if shownActions.stream {
         components.IconControl(if dlDone { "checkmark.circle.fill" } else { "square.and.arrow.down" }, tr.trackDownload()) {
+          glyphScale: if dlDone { 0.9 } else { 1.0 }
           bg: if dlActive { activeBg } else { #00000000 }
           fg: if dlActive { activeFg } else if dlDone { primary } else { secondary }
           dim: !player.hasTrack()
           on activate { await triggerDownload() }
         }
       }
-      if canAdd {
-        components.IconControl("queue_add", tr.trackAddToPlaylist()) {
-          fgHex: pal.onSurfaceVariant; fg: secondary; on activate { emit addToPlaylist }
+      if shownActions.comment {
+        components.IconControl("comment", tr.playerComments()) {
+          fgHex: pal.onSurfaceVariant; fg: secondary; on activate { emit openComments }
         }
       }
-      components.IconControl("music.note.list", tr.playerQueue()) {
-        fg: secondary; on activate { emit openQueue }
+      components.IconControl("queue_music", tr.playerQueue()) {
+        fgHex: pal.onSurfaceVariant; fg: secondary; on activate { emit openQueue }
       }
     }
   }

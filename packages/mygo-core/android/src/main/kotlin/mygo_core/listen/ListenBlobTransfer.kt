@@ -198,6 +198,15 @@ internal class ListenBlobTransfer(
         )
     }
 
+    /** Guest reconnect: re-send a source.ready / source.replaceBlob the host may have missed. */
+    fun resendActiveSource(snap: LtWireSnapshot) {
+        val meta = activeSourceMeta ?: return
+        if (activeSourceItemId != snap.currentItemId || activeSourcePlayRev != snap.playRev) return
+        val repOld = activeSourceReplacingOld
+        if (snap.phase == LtPhase.PREPARING) onSourceReady(snap.currentItemId, snap.playRev, meta, null)
+        else if (snap.phase == LtPhase.PLAYING && repOld != null && snap.blob?.blobId == repOld) onSourceReady(snap.currentItemId, snap.playRev, meta, repOld)
+    }
+
     fun startPlayback(
         track: QueueTrack,
         handle: LtBlobHandle,
@@ -214,6 +223,8 @@ internal class ListenBlobTransfer(
             .build()
         val source = ProgressiveMediaSource.Factory(LtBlobDataSource.Factory(handle)).createMediaSource(item)
         svc.loader.applyLtPrepared(track, source, startPositionMs, playWhenReady, isSourcePeer)
+        // Seeded room item: reuse the private cover at once so it never flashes to a placeholder.
+        svc.listen.handoffArtworkFor(track.itemId).takeIf { it.isNotEmpty() }?.let { svc.loader.updateLtArtwork(track.itemId, it) }
     }
 
     fun startReceiverPullAndPlay(

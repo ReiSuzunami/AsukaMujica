@@ -312,12 +312,10 @@ func clientIPFromRequest(r *http.Request, trustProxyHeader string) string {
 	return ip
 }
 
-func newHTTPHandler(hub *signalHub, turnSecret []byte, turnPublicURL string, pollWait time.Duration, trustProxyHeader string, mailboxes ...*mailboxHub) http.Handler {
+func newHTTPHandler(hub *signalHub, turnSecret []byte, turnPublicURL string, pollWait time.Duration, trustProxyHeader string) http.Handler {
 	limiter := newIPRateLimiter(turnCredRatePerMin)
 	mux := http.NewServeMux()
-	if len(mailboxes) > 0 && mailboxes[0] != nil {
-		mountMailboxHandler(mux, mailboxes[0], pollWait, trustProxyHeader)
-	}
+	mountCodeHandler(mux, trustProxyHeader)
 	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
@@ -459,15 +457,13 @@ func main() {
 	defer turnSrv.Close()
 
 	hub := newSignalHub(defaultSlotTTL, defaultMaxSlots)
-	mbHub := newMailboxHub(mailboxTTL, maxMailboxes)
 	stopSweep := make(chan struct{})
 	defer close(stopSweep)
 	go hub.startSweeper(stopSweep)
-	go mbHub.startSweeper(stopSweep)
 
 	httpSrv := &http.Server{
 		Addr:              *httpAddr,
-		Handler:           newHTTPHandler(hub, turnSecret, *turnPublicURL, longPollMaxWait, *trustProxyHeader, mbHub),
+		Handler:           newHTTPHandler(hub, turnSecret, *turnPublicURL, longPollMaxWait, *trustProxyHeader),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      longPollMaxWait + 10*time.Second,

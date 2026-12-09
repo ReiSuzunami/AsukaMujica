@@ -120,6 +120,19 @@ class LtSequencer(
         return LtCommitResult(ok = true, acceptedIds = acceptedIds, snapshot = snapshot())
     }
 
+    /**
+     * Seeds a fresh host room with the track that was playing privately, keeping its
+     * position and paused state so room entry continues the song instead of restarting it.
+     */
+    fun seedInitial(item: LtWireItem, positionMs: Long, paused: Boolean, nowMonoMs: Long): LtWireSnapshot {
+        itemsById.clear(); itemsById[item.itemId] = item
+        pq.set(listOf(item.toDisplayQueueTrack()), 0)
+        pq.moveTo(item.itemId)
+        rev = 1L; playRev = 1L; phase = LtPhase.PREPARING; blob = null
+        this.positionMs = positionMs.coerceAtLeast(0L); this.paused = paused; positionAtMonoMs = nowMonoMs
+        return snapshot()
+    }
+
     private fun enterPreparing(targetId: String, roomNowMs: Long) {
         pq.moveTo(targetId)
         pq.resetErrors()

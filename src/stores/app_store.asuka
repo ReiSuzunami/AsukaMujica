@@ -29,23 +29,28 @@ pub store AppStore {
   pub state addSourceOpen = false
   pub state utilityPages: [string] = []
   pub state utilityPushing = false
+  /// Surfaces a Settings trip covered ("listen", "listen+np", "np"); RootShell reopens them once the stack empties.
+  pub state utilityReturn = ""
   fn openUtility(page: string) {
     animate(theme.pagePush) {
       if let i = utilityPages.index(p => p == page) { utilityPushing = false; utilityPages = utilityPages.prefix(i + 1) }
       else { utilityPushing = !utilityPages.isEmpty(); utilityPages.push(page) }
     }
   }
-  pub fn openSettings() { openUtility("settings") }
+  pub state settingsFocusSection = ""; pub state settingsFocusTick = 0
+  pub fn openSettings() { settingsFocusSection = ""; openUtility("settings") }
+  pub fn openSettingsAt(section: string) { settingsFocusSection = section; settingsFocusTick += 1; openUtility("settings") }
   pub fn openSources() { openUtility("sources") }
   pub fn openDownloads() { openUtility("downloads") }
   pub fn openPluginSettings(id: string) { if !id.isEmpty() { openUtility("plugin:{id}") } }
   pub fn requestPluginSettings(pluginId: string) { openPluginSettings(pluginId) }
   pub fn popUtility() { if !utilityPages.isEmpty() { animate(theme.pagePop) { utilityPushing = false; let _ = utilityPages.pop() } } }
-  pub fn closeUtility() { if !utilityPages.isEmpty() { animate(theme.pagePop) { utilityPushing = false; utilityPages = [] } } }
+  pub fn closeUtility() { utilityReturn = ""; if !utilityPages.isEmpty() { animate(theme.pagePop) { utilityPushing = false; utilityPages = [] } } }
+  pub state listenPick = models.ListenPick()
+  pub fn beginListenPick() { listenPick = models.startListenPick(listenPick, activeTabIndex) }
+  pub fn cancelListenPick() { if listenPick.active { listenPick = models.endListenPick(listenPick) } }
   pub fn refreshThemeTokens(dark: bool) { themeDark = dark; themeTokens = theme.systemTokens(dark) }
   pub fn haptic(kind: string) { bridgeHaptic(kind) }
-
-  /// Returns Android's active animator duration scale (0.0 when system animations are disabled).
   pub fn animatorDurationScale() -> float = bridgeAnimatorDurationScale()
   pub state initialized = false
   pub state initStatus = ""
@@ -80,13 +85,15 @@ pub store AppStore {
   let savedAutoUpdate = storage.Value("autoCheckUpdates", true)
   let savedSkippedUpdate = storage.Value("skippedUpdateVersion", "")
   let savedShareServiceUrl = storage.Value("shareServiceUrl", "")
-  let savedShareMode = storage.Value("shareMode", "cross")
+  let savedShareMode = storage.Value("shareMode", "ask")
+  let savedExperimentalListen = storage.Value("experimentalListen", false)
   let savedShareGuidePrompted = storage.Value("shareGuidePrompted", false)
   pub state lastDeepLink = ""
   pub state sharedSearchTarget: models.ShareTrackRef? = none
   pub state sharedSearchTick = 0
   pub state shareServiceUrl = normalizePersistedShareServiceUrl(savedShareServiceUrl.value)
   pub state shareMode = normalizeShareMode(savedShareMode.value)
+  pub state experimentalListenEnabled = savedExperimentalListen.value
   pub state shareGuidePrompted = savedShareGuidePrompted.value
   pub state shareGuideOpen = false
   pub state shareDialogActive = false
@@ -120,7 +127,6 @@ pub store AppStore {
   pub state downloads: [mygo_core.DownloadItem] = []
   pub state contentGeneration = 0
   state enqueuedDownloadIds: [string] = []
-
   pub fn activePlugin() -> models.PluginSnapshot? {
     if let found = plugins.find(p => p.id == selectedPluginId) { return found }
     return plugins.first()
@@ -128,7 +134,6 @@ pub store AppStore {
   pub fn pluginById(pluginId: string) -> models.PluginSnapshot? = plugins.find(p => p.id == pluginId)
   pub fn signInState(pluginId: string) -> mygo_core.SignInSessionState = signInSessions[pluginId] ?? idleSignInState(pluginId)
   pub fn accountFor(pluginId: string) -> models.Account? = accounts[pluginId]
-
   /// Initializes the Go bridge, probes MULTI_PROFILE support, and discovers plugins.
   pub async fn bootstrap() {
     do {
@@ -142,21 +147,17 @@ pub store AppStore {
       if let active = activePlugin() { await refreshAccount(active.id) }
     } catch e { initError = e.message; initStatus = e.message }
   }
-
   pub fn refreshDownloadDir() {
     let (label, custom, list) = bridgeReadDownloadSnapshot()
     if !label.isEmpty() { downloadDirLabel = label }
     downloadDirCustom = custom; downloads = list
   }
-
   pub async fn pickDownloadDir() -> mygo_core.CallResult {
     let r = await bridgePickDownloadDir()
     if r.ok { if !r.data.isEmpty() { downloadDirLabel = r.data }; downloadDirCustom = true }
     return r
   }
-
   pub fn resetDownloadDir() -> string { downloadDirLabel = bridgeResetDownloadDir(); downloadDirCustom = false; return downloadDirLabel }
-
   /// Enqueues a track download via the plugin's stream() method in preferred quality.
   pub async fn downloadTrack(track: mygo_core.QueueTrack, quality: string = "") -> mygo_core.CallResult {
     let q = if !quality.isEmpty() { quality } else { preferredQuality }
@@ -170,7 +171,6 @@ pub store AppStore {
     }
     return res
   }
-
   pub fn cancelDownload(downloadId: string) { bridgeCancelDownload(downloadId) }
   pub async fn deleteDownload(downloadId: string, deleteFile: bool) -> mygo_core.CallResult = await bridgeDeleteDownload(downloadId, deleteFile)
   pub fn clearFinishedDownloads() { bridgeClearFinishedDownloads() }
@@ -179,7 +179,6 @@ pub store AppStore {
   pub async fn offlineLyrics(downloadId: string) -> string = await bridgeOfflineLyrics(downloadId)
   pub fn activeDownloadCount() -> int = downloads.filter(d => d.status == "queued" || d.status == "downloading").count()
   pub async fn watchDownloadsLoop() { await bridgeWatchDownloads(items => { downloads = items }) }
-
   /// Subscribes to native-owned sign-in state transitions for the lifetime of the app.
   pub async fn watchSignInLoop() {
     await bridgeWatchSignIn(st => {
@@ -306,6 +305,7 @@ pub store AppStore {
   pub fn setAutoCheckUpdates(enabled: bool) { autoCheckUpdates = enabled; savedAutoUpdate.value = enabled }
   pub fn effectiveShareServiceUrl() -> string = models.resolveShareServiceBase(shareServiceUrl)
   pub fn setShareMode(mode: string) { let next = normalizeShareMode(mode); shareMode = next; savedShareMode.value = next; storage.flush() }
+  pub fn setExperimentalListen(enabled: bool) { experimentalListenEnabled = enabled; savedExperimentalListen.value = enabled; storage.flush() }
   /// Validates and persists an optional third-party HTTPS share service base URL (blank resets to default).
   pub fn setShareServiceUrl(raw: string) -> bool {
     let norm = models.normalizeShareServiceBase(raw) else { return false }

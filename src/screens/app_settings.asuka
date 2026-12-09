@@ -77,14 +77,28 @@ pub component AppSettingsBody {
   state shareServiceOpen = false
   let dirSavedToast = tr.settingsDownloadDirSaved()
   let dirResetToast = tr.settingsDownloadDirReset()
+  let scrollRef = Ref()
   let sourcesRef = Ref()
   let downloadsRef = Ref()
   let resetDirRef = Ref()
   let shareLinkRowRef = Ref()
   let shareServiceRowRef = Ref()
+  let listenServerRowRef = Ref()
   let repoRowRef = Ref()
   let updateRowRef = Ref()
   let batteryRowRef = Ref()
+  state listenServerOpen = false
+  state expSectionY = -1.0
+  state expHighlight = false
+  task((app.settingsFocusTick, expSectionY)) {
+    if app.settingsFocusSection == "experimental" && expSectionY >= 0.0 {
+      app.settingsFocusSection = ""
+      scrollRef.scrollTo(0.0, max(0.0, expSectionY - 12.0), animated: !env.reduceMotion)
+      expHighlight = true
+      await sleep(900ms)
+      expHighlight = false
+    }
+  }
   let activeDl = app.activeDownloadCount()
   let cardBg = theme.hexColor(app.themeTokens.surfaceContainer, .secondaryBackground)
   let trackBg = theme.hexColor(app.themeTokens.surfaceContainerHigh, .secondaryBackground)
@@ -121,7 +135,7 @@ pub component AppSettingsBody {
     }
     if !app.updateChecking { await checkAppUpdates() }
   }
-  Scroll { grow: 1; Column {
+  Scroll { ref: scrollRef; grow: 1; Column {
     padding: [12, side, 20, side]; gap: 6
     Column { gap: 2
       Row { ref: sourcesRef; minHeight: 46; padding: [6, 14]; align: .center; gap: 12; radius: theme.segmentedCorners(0, 2); clip: true; background: cardBg
@@ -263,6 +277,7 @@ pub component AppSettingsBody {
       Column { padding: [10, 14]; gap: 6
         ChoiceLabel(tr.settingsShareMode())
         components.SegmentedControl([
+          components.SegmentOption(id: "ask", title: tr.settingsShareModeAsk()),
           components.SegmentOption(id: "cross", title: tr.settingsShareModeCross()),
           components.SegmentOption(id: "direct", title: tr.settingsShareModeDirect()),
         ], app.shareMode) {
@@ -345,6 +360,43 @@ pub component AppSettingsBody {
       components.AppIconPicker(true)
     }
 
+    Column {
+      gap: 6
+      on layout(f) { if f.y > 0.0 { expSectionY = f.y } }
+      SectionHeader(tr.settingsExperimentalSection())
+      Column {
+        radius: 16; background: cardBg
+        border: if expHighlight { 1.5 } else { 0.0 }; borderColor: primaryColor
+        CompactToggle(tr.settingsExperimentalListen(), "", app.experimentalListenEnabled) {
+          on change(v) {
+            app.setExperimentalListen(v)
+            if !v && player.listenActive() { let _ = await player.leaveListenRoom() }
+          }
+        }
+        if app.experimentalListenEnabled {
+          SettingDivider()
+          Row {
+            ref: listenServerRowRef
+            minHeight: 50; padding: [8, 14]; gap: 10; align: .center
+            opacity: if listenServerRowRef.pressed { 0.74 } else { 1.0 }
+            role: .button; label: tr.settingsListenServer()
+            on press { app.haptic("tick"); listenServerOpen = true }
+            Column { grow: 1; minWidth: 0; gap: 2
+              Text(tr.settingsListenServer()) { font: Font(size: 14, weight: .medium); lines: 1 }
+              Text(stores.listenServerDisplayHost(player.listenServerUrl)) { font: Font(size: 12); lines: 1; color: variantColor }
+            }
+            if !player.listenServerUrl.isEmpty() {
+              Row {
+                radius: 999; padding: [3, 9]; shrink: 0; background: trackBg
+                Text(tr.settingsShareServiceCustomBadge()) { lines: 1; font: Font(size: 12); color: variantColor }
+              }
+            }
+            Symbol("chevron.right") { width: 14; height: 14; color: variantColor }
+          }
+        }
+      }
+    }
+
     SectionHeader(tr.settingsAbout())
     Column { radius: 16; background: cardBg
       Row { padding: [12, 14]; gap: 8; align: .center
@@ -423,4 +475,5 @@ pub component AppSettingsBody {
     }
   } }
   components.ShareServiceDialog(shareServiceOpen) { on dismiss { shareServiceOpen = false } }
+  components.ListenServerDialog(listenServerOpen) { on dismiss { listenServerOpen = false } }
 }

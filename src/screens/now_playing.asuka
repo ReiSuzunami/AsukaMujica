@@ -66,6 +66,7 @@ pub component NowPlayingOverlay {
   let p = player.playback
   let pal = player.albumPalette
   let fg = theme.hexColor(pal.onSurface, .label)
+  let roomWaiting = player.listenActive() && !player.hasTrack()
   let secondary = theme.hexColor(pal.onSurfaceVariant, .secondaryLabel)
   let topBtnBg = fg.opacity(if env.dark { 0.11 } else { 0.07 })
   let snap = app.pluginById(p.pluginId)
@@ -100,6 +101,15 @@ pub component NowPlayingOverlay {
   state commentTotal = 0
   state playlistPickerOpen = false
   task(player.trackKey()) { commentTotal = 0; playlistPickerOpen = false }
+  // Without the static morph (compact or cramped stage) the cover <-> lyrics swap dips the stage
+  // and fades it back, the same for taps, swipes and Back.
+  state stageDip = 1.0
+  state seenLyricsMode = peek(lyricsMode)
+  task(lyricsMode) {
+    if lyricsMode == seenLyricsMode { return }
+    seenLyricsMode = lyricsMode
+    if !stageStatic { stageDip = 0.0; animate(theme.motion(theme.effectsDefault, env.reduceMotion)) { stageDip = 1.0 } }
+  }
   task((lyricsMode, env.reduceMotion, stageStatic)) {
     let waitMs = models.scaledMotionWaitMs(340, app.animatorDurationScale(), env.reduceMotion || !stageStatic)
     if lyricsMode {
@@ -152,6 +162,7 @@ pub component NowPlayingOverlay {
   fn close(fling: bool = false) {
     animate(theme.motion(if fling { theme.sheetFling } else { theme.sheetClose }, env.reduceMotion)) { player.nowPlayingOpen = false }
   }
+  let subTransition = if env.reduceMotion { Transition(fade: true) } else { Transition(fade: true, y: 12) }
   fn switchPage(page: string, spatial: bool = false) {
     if spatial && !env.reduceMotion && stageStatic {
       // One native ViewPropertyAnimator batch over pure GPU transform + opacity (zero
@@ -164,10 +175,12 @@ pub component NowPlayingOverlay {
       lyricsLayerVisible = page == "lyrics"
       player.nowPlayingSubpage = page
     } else {
-      animate(theme.motion(theme.effectsFast, env.reduceMotion)) { player.nowPlayingSubpage = page }
+      // Queue/comments enter at effects-default weight and leave faster (effectsFast).
+      let entering = page == "queue" || page == "comments"
+      animate(theme.motion(if entering { theme.effectsDefault } else { theme.effectsFast }, env.reduceMotion)) { player.nowPlayingSubpage = page }
     }
   }
-  fn openSettings() { close(false); app.requestPluginSettings(p.pluginId) }
+  fn openSettings() { app.requestPluginSettings(p.pluginId) }
   fn shareCrossSource() {
     let text = player.currentShareText(app.shareServiceUrl, "cross")
     if !text.isEmpty() { device.share(text); app.queueShareGuideAfterShare() }
@@ -177,7 +190,7 @@ pub component NowPlayingOverlay {
     if !u.isEmpty() { device.copy(u); snackbar(directCopiedMsg) }
   }
   fn shareTrack() {
-    if !player.currentTrackUrl().isEmpty() && !p.title.isEmpty() {
+    if app.shareMode == "ask" && !player.currentTrackUrl().isEmpty() && !p.title.isEmpty() {
       shareMenuOpen = true
       return
     }
@@ -218,8 +231,18 @@ pub component NowPlayingOverlay {
   let effectiveMorphStageH = if morphStageH >= 0.0 { morphStageH } else { estStageH }
   let coverFitScale = models.portraitCoverFitScale(effectiveStageH, coverSize)
   let coverHitSize = coverSize * coverFitScale
+  // Settings stacked on top: once its push settles, hide (not unmount) this sheet so the native
+  // seekbar, lyrics and backdrop stop drawing; it shows again the moment Settings starts to pop.
+  state coveredBySettings = false
+  task(app.utilityPages.isEmpty()) {
+    if app.utilityPages.isEmpty() { coveredBySettings = false; return }
+    let waitMs = models.scaledMotionWaitMs(380, app.animatorDurationScale(), env.reduceMotion)
+    if waitMs > 0 { await sleep(waitMs * 1ms) }
+    if !app.utilityPages.isEmpty() { coveredBySettings = true }
+  }
   Column {
     // Overlay supplies maximum bounds, not a definite flex size.
+    hidden: coveredBySettings
     width: env.width - env.safeLeft - env.safeRight; height: env.height - env.safeTop - bottomSafe
     grow: 1; transform: Transform(y: effectiveY)
     transition: if env.reduceMotion { Transition(fade: true) } else { Transition(y: max(0.0, env.height - effectiveY)) }
@@ -261,19 +284,12 @@ pub component NowPlayingOverlay {
           }
           Column {
             grow: 1; minWidth: 0; align: .center; gap: 2
-            Text(if sub == "queue" { tr.playerQueueCount(count: "{player.queue.count()}") } else if sub == "comments" { if commentTotal > 0 { tr.playerCommentsCount(count: "{commentTotal}") } else { tr.playerComments() } } else if !player.hasTrack() { tr.playerNotPlaying() } else if p.pluginId == stores.offlinePluginId() { tr.offlineSourceBadge() } else if p.remoteMode { tr.playerRemoteBadge() } else { tr.playerPlayingFrom(source: snap?.displayName() ?? p.pluginId) }) {
-              textAlign: .center; lines: 1; font: Font(style: .footnote, weight: .medium); color: secondary
+            components.FadeSwapText(if sub == "queue" { tr.playerQueueCount(count: "{player.queue.count()}") } else if sub == "comments" { if commentTotal > 0 { tr.playerCommentsCount(count: "{commentTotal}") } else { tr.playerComments() } } else if !player.hasTrack() { if player.listenActive() { tr.listenWaitingHeader() } else { tr.playerNotPlaying() } } else if player.listenActive() || p.pluginId == "lt" { tr.listenTitle() } else if p.pluginId == stores.offlinePluginId() { tr.offlineSourceBadge() } else if p.remoteMode { tr.playerRemoteBadge() } else { tr.playerPlayingFrom(source: snap?.displayName() ?? p.pluginId) }) {
+              centered: true; font: Font(style: .footnote, weight: .medium); color: secondary
             }
             if onStage {
               PageDots(lyricsMode, fg)
             }
-          }
-          components.IconControl("person.2", tr.listenTitle()) {
-            innerBgSize: 40
-            bg: if player.listenActive() { theme.hexColor(pal.primary, .accent).opacity(0.28) } else { topBtnBg }
-            fg: if player.listenActive() { theme.hexColor(pal.primary, .accent) } else { fg }
-            glyphSize: 20
-            on activate { app.haptic("tick"); player.listenSheetOpen = true }
           }
           View {
             ref: shareBtnRef
@@ -287,19 +303,19 @@ pub component NowPlayingOverlay {
     }
     if sub == "queue" {
       Column {
-        grow: 1; padding: [0, subPad]; transition: Transition(fade: true)
+        grow: 1; padding: [0, subPad]; transition: subTransition
         QueuePage { on removeItem(item, i) { emit removeItem(item, i) } }
         CompactTransport()
       }
     } else if sub == "comments" {
       Column {
-        grow: 1; padding: [0, subPad]; transition: Transition(fade: true)
+        grow: 1; padding: [0, subPad]; transition: subTransition
         CommentsPage { on totalChanged(n) { commentTotal = n } }
         CompactTransport()
       }
     } else if compact {
       Row {
-        grow: 1; align: .center; justify: .center; gap: 16; padding: [0, compactRowPad]
+        grow: 1; align: .center; justify: .center; gap: 16; padding: [0, compactRowPad]; opacity: stageDip
         View {
           grow: 1; basis: 0; minWidth: 180; height: max(realAvailH - 24.0, 160.0)
           // Layer 0: Persistent Lyrics layer (active for touches immediately when lyricsMode
@@ -318,7 +334,9 @@ pub component NowPlayingOverlay {
             hidden: lyricsMode && !morphBusy; a11yHidden: true
             opacity: if lyricsMode { 0.0 } else { 1.0 }
             transform: Transform(scale: if lyricsMode { 0.94 } else { 1.0 })
-            components.Artwork(p.pluginId, player.currentArtworkUrl()) { resolvedPath: player.effectiveArtworkPath(); seedKey: player.trackKey(); monogram: p.title.slice(0, 1); size: coverSize; cornerRadius: 28; cornerMotionMs: if !env.reduceMotion && (morphBusy || animating()) { 340.0 } else { 0.0 }; showGlow: !lyricsMode; glowColor: pal.primary }
+            if roomWaiting { components.ListenWaitingCover(coverSize, theme.hexColor(pal.primary, .accent)) } else {
+              components.Artwork(p.pluginId, player.currentArtworkUrl()) { resolvedPath: player.effectiveArtworkPath(); seedKey: player.trackKey(); monogram: p.title.slice(0, 1); size: coverSize; cornerRadius: 28; cornerMotionMs: if !env.reduceMotion && (morphBusy || animating()) { 340.0 } else { 0.0 }; showGlow: !lyricsMode; glowColor: pal.primary }
+            }
           }
           // Layer 2: Interactive Cover touch/pan surface (mounted strictly when !lyricsMode).
           if !lyricsMode {
@@ -413,7 +431,7 @@ pub component NowPlayingOverlay {
       // shared Scroll subtree with immediate ellipsis settlement (no morph delay).
       Scroll {
         grow: 1
-        Column { minHeight: availH - 68; align: .center
+        Column { minHeight: availH - 68; align: .center; opacity: stageDip
           if lyricsMode {
             Column {
               width: availW; height: max(180.0, availH - 180.0); padding: [0, subPad]
@@ -426,7 +444,9 @@ pub component NowPlayingOverlay {
               role: .button; label: tr.playerLyrics()
               on press { switchPage("lyrics", true) }
               panAxis: .vertical; on pan(g) { pan(g) }
-              components.Artwork(p.pluginId, player.currentArtworkUrl()) { resolvedPath: player.effectiveArtworkPath(); seedKey: player.trackKey(); monogram: p.title.slice(0, 1); size: coverSize; cornerRadius: 28; showGlow: true; glowColor: pal.primary }
+              if roomWaiting { components.ListenWaitingCover(coverSize, theme.hexColor(pal.primary, .accent)) } else {
+                components.Artwork(p.pluginId, player.currentArtworkUrl()) { resolvedPath: player.effectiveArtworkPath(); seedKey: player.trackKey(); monogram: p.title.slice(0, 1); size: coverSize; cornerRadius: 28; showGlow: true; glowColor: pal.primary }
+              }
             }
             View { grow: 1; minHeight: 16; maxHeight: 32 }
           }
@@ -447,25 +467,15 @@ pub component NowPlayingOverlay {
       Row {
         absolute: true; left: 0; right: 0; top: 0; padding: [4, 16]; justify: .spaceBetween; align: .center
         components.IconControl("chevron.down", tr.actionClose()) { innerBgSize: 40; bg: topBtnBg; fg: fg; glyphSize: 26; glyphOffsetY: 1.0; on activate { close() } }
-        Row {
-          gap: 4; align: .center
-          components.IconControl("person.2", tr.listenTitle()) {
-            innerBgSize: 40
-            bg: if player.listenActive() { theme.hexColor(pal.primary, .accent).opacity(0.28) } else { topBtnBg }
-            fg: if player.listenActive() { theme.hexColor(pal.primary, .accent) } else { fg }
-            glyphSize: 20
-            on activate { app.haptic("tick"); player.listenSheetOpen = true }
-          }
-          View {
-            ref: shareBtnRef
-            components.IconControl("square.and.arrow.up", tr.trackShare()) { innerBgSize: 40; bg: topBtnBg; fg: fg; glyphSize: 20; glyphOffsetX: -1.0; dim: !player.hasTrack(); on activate { if player.hasTrack() { shareTrack() } } }
-          }
+        View {
+          ref: shareBtnRef
+          components.IconControl("square.and.arrow.up", tr.trackShare()) { innerBgSize: 40; bg: topBtnBg; fg: fg; glyphSize: 20; glyphOffsetX: -1.0; dim: !player.hasTrack(); on activate { if player.hasTrack() { shareTrack() } } }
         }
       }
     }
     components.ActionMenuOverlay(shareMenuOpen, shareBtnRef, [
-      components.MenuItem(id: "cross", title: tr.trackShareCrossLink(), icon: "square.and.arrow.up", checked: app.shareMode == "cross"),
-      components.MenuItem(id: "copyDirect", title: tr.trackCopyDirectLink(), icon: "doc.on.doc", checked: app.shareMode == "direct"),
+      components.MenuItem(id: "cross", title: tr.trackShareCrossLink(), icon: "square.and.arrow.up"),
+      components.MenuItem(id: "copyDirect", title: tr.trackCopyDirectLink(), icon: "doc.on.doc"),
     ]) {
       palette: pal
       on dismiss { shareMenuOpen = false }

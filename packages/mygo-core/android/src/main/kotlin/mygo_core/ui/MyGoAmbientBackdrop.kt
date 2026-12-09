@@ -83,6 +83,8 @@ class AmbientBackdropView(context: Context) : FrameLayout(context) {
     private var scrimAnimator: ValueAnimator? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var job: Job? = null
+    /** A momentary blank path (a Listen Together handoff) keeps the backdrop for [ArtworkSwap.GRACE_CLEAR_MS]. */
+    private val blankClear = Runnable { if (artworkPath.isBlank()) show(null) }
 
     init {
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
@@ -309,6 +311,11 @@ class AmbientBackdropView(context: Context) : FrameLayout(context) {
         job?.cancel()
         job = null
         val path = artworkPath
+        removeCallbacks(blankClear)
+        if (path.isBlank() && !clearNow && ArtworkSwap.holdDuringGrace(isAttachedToWindow, layerEntries[front] != null)) {
+            postDelayed(blankClear, ArtworkSwap.GRACE_CLEAR_MS)
+            return
+        }
         if (path.isBlank() || clearNow) show(null)
         if (path.isBlank() || !isAttachedToWindow) return
         val sdk = Build.VERSION.SDK_INT
@@ -435,6 +442,8 @@ class AmbientBackdropView(context: Context) : FrameLayout(context) {
         job = null
         removeCallbacks(flushColors)
         colorsFlushPosted = false
+        // A blank held through its grace window never survives a re-attach.
+        if (removeCallbacks(blankClear) || artworkPath.isBlank()) show(null)
         finishAnimations()
         super.onDetachedFromWindow()
     }

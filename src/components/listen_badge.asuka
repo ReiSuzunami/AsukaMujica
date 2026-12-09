@@ -1,0 +1,105 @@
+import ../theme
+import ../stores
+
+/// Listen Together pill on Now Playing with a 6dp status lamp:
+/// idle (no lamp) · waiting (breathing primary) · connected (solid primary, one pulse) ·
+/// reconnecting (breathing amber). Lamps hold still under reduceMotion.
+pub component ListenTogetherBadge(fg: Color, secondary: Color, primary: Color) {
+  use app: stores.AppStore; use player: stores.PlayerStore
+  let env = environment()
+  let st = player.listen
+  let badgeRef = Ref()
+  let active = player.listenActive()
+  let lamp = if !active { "idle" } else if st.status == "connected" { "connected" } else if st.status == "reconnecting" { "reconnecting" } else { "waiting" }
+  let amber = if env.dark { #f59e0b } else { #d97706 }
+  let lampColor = if lamp == "reconnecting" { amber } else { primary }
+  let tint = if active { primary } else { secondary }
+  let pillBg = match lamp {
+    "idle" => fg.opacity(if env.dark { 0.09 } else { 0.06 })
+    "connected" => primary.opacity(if env.dark { 0.18 } else { 0.13 })
+    _ => primary.opacity(if env.dark { 0.14 } else { 0.10 })
+  }
+  let label = match lamp {
+    "connected" => if !st.remoteNickname.isEmpty() { st.remoteNickname } else { tr.listenTitle() }
+    "reconnecting" => tr.listenBadgeReconnecting()
+    "waiting" => tr.listenBadgeWaiting()
+    _ => tr.listenTitle()
+  }
+  let peerName = if st.remoteNickname.isEmpty() { tr.listenAnonymousPeer() } else { st.remoteNickname }
+  let a11y = match lamp {
+    "idle" => tr.listenTitle()
+    "connected" => "{tr.listenTitle()} · {tr.listenConnectedPeer(name: peerName)}"
+    _ => "{tr.listenTitle()} · {label}"
+  }
+
+  state lampHigh = true
+  state lampPop = false
+  state lastLamp = peek(lamp)
+
+  state lampShown = peek(lamp != "idle")
+  state markAlpha = 1.0
+  // One lamp task, in order: the icon <-> lamp swap fades (effectsFast); a fresh connection gets
+  // one confirm haptic and a 1 → 1.3 → 1 pop played to its end; then waiting (1.6s) or
+  // reconnecting (1.0s) breathes. Under reduceMotion nothing moves or scales.
+  task((lamp, env.reduceMotion)) {
+    let was = lastLamp
+    lastLamp = lamp
+    if lampPop { lampPop = false } // a state change cut the connect pulse short
+    if (lamp != "idle") != lampShown {
+      await animate(theme.motion(theme.effectsFast, env.reduceMotion)) { markAlpha = 0.0 }
+      lampShown = lamp != "idle"
+    }
+    // Let the mark finish fading in before anything else drives its opacity.
+    await animate(theme.motion(theme.effectsFast, env.reduceMotion)) { markAlpha = 1.0 }
+    if lamp == "connected" && was != "connected" {
+      app.haptic("confirm")
+      if !env.reduceMotion {
+        await animate(theme.effectsFast) { lampPop = true }
+        await animate(theme.effectsDefault) { lampPop = false }
+      }
+    }
+    // Breathing is one native repeating animation (it stops drawing with the window, no wake-ups);
+    // any other state, or reduceMotion, sets lampHigh plainly, which ends it.
+    lampHigh = true
+    if !((lamp == "waiting" || lamp == "reconnecting") && !env.reduceMotion) { return }
+    let half = if lamp == "reconnecting" { 500 } else { 800 }
+    animate(Animation(duration: half * 1ms, curve: .easeInOut, repeat: Animation.forever, autoreverses: true)) { lampHigh = false }
+  }
+
+  let lampOpacity = if lamp == "connected" { 1.0 } else if env.reduceMotion { 0.7 } else if lampHigh { 1.0 } else { 0.35 }
+  Row {
+    ref: badgeRef; height: 28; padding: [0, 10]; gap: 6; radius: 999; clip: true; shrink: 1; align: .center; justify: .center
+    background: if badgeRef.pressed { fg.opacity(if env.dark { 0.16 } else { 0.11 }) } else { pillBg }; opacity: if badgeRef.pressed { 0.80 } else { 1.0 }
+    role: .button; label: a11y; on press { app.haptic("tick"); player.listenSheetOpen = true }
+    if !lampShown {
+      Symbol("person.2") { width: 13; height: 13; color: tint; a11yHidden: true; opacity: markAlpha }
+    } else {
+      View {
+        width: 6; height: 6; radius: 3; shrink: 0; a11yHidden: true
+        background: lampColor; opacity: lampOpacity * markAlpha
+        transform: Transform(scale: if lampPop { 1.3 } else { 1.0 })
+      }
+    }
+    Text(label) { lines: 1; shrink: 1; font: Font(size: 12, weight: if lamp == "connected" { .semibold } else { .medium }); color: tint }
+  }
+}
+
+/// Calm stand-in cover while a Listen Together room has no track yet: concentric
+/// primary-tinted rings around a `person.2` glyph, same footprint/corners as the artwork.
+pub component ListenWaitingCover(size: float, primary: Color) {
+  let env = environment()
+  Column {
+    width: size; height: size; shrink: 0; radius: 28; clip: true; align: .center; justify: .center
+    background: primary.opacity(if env.dark { 0.12 } else { 0.08 })
+    label: tr.listenWaitingHeader()
+    Column {
+      width: size * 0.62; height: size * 0.62; radius: size * 0.31; align: .center; justify: .center
+      background: primary.opacity(if env.dark { 0.10 } else { 0.08 })
+      Column {
+        width: size * 0.40; height: size * 0.40; radius: size * 0.20; align: .center; justify: .center
+        background: primary.opacity(if env.dark { 0.16 } else { 0.12 })
+        Symbol("person.2") { width: size * 0.16; height: size * 0.16; color: primary; a11yHidden: true }
+      }
+    }
+  }
+}

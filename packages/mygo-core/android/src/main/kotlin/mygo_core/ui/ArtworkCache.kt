@@ -110,8 +110,9 @@ class ArtworkTieredCache<V : Any>(
  * How an artwork frame moves from one cover to the next, as plain JVM code:
  * on a track skip the current cover stays for up to [GRACE_CLEAR_MS] so a
  * quick decode crossfades straight into the new one (no flash of the
- * fallback); a failed load, a blank path or an expired grace clears to the
- * fallback at once.
+ * fallback); a blank path (a Listen Together handoff) holds it the same way,
+ * so a path that follows within the window never flashes the fallback; a
+ * failed load or an expired grace clears to the fallback at once.
  */
 internal object ArtworkSwap {
     const val GRACE_CLEAR_MS = 150L
@@ -119,7 +120,7 @@ internal object ArtworkSwap {
     /** What a finished load does to the frame. */
     enum class Arrival { CLEAR, KEEP, CROSSFADE, FADE_IN, APPEAR }
 
-    /** A new, non-blank path: keep the shown cover through the grace window (only attached and with one shown). */
+    /** A new or momentarily blank path: keep the shown cover through the grace window (only attached and with one shown). */
     fun holdDuringGrace(attached: Boolean, hasCover: Boolean): Boolean = attached && hasCover
 
     /** Detaching keeps the shown cover (re-validated on attach) unless it was only held through the grace window. */

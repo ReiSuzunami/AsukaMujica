@@ -26,9 +26,15 @@ import java.util.UUID
 internal class ListenController(private val svc: MyGoMediaSessionService) {
     companion object {
         private const val TAG = "MyGoListen"
-        const val DEFAULT_SIGNAL_URL = "https://lt.asukamujica.dev"
+        const val DEFAULT_SIGNAL_URL = "https://jam.asuka-mujica.rei.ci"
         private const val DRIFT_POLL_INTERVAL_MS = 2_000L
+        private const val MAX_NICKNAME_LEN = 24
+        @Volatile private var pendingNickname: String = ""
 
+        fun sanitizeNickname(raw: String): String =
+            raw.replace(Regex("[\\r\\n\\t\\u0000-\\u001F\\u007F]"), " ").trim().take(MAX_NICKNAME_LEN)
+
+        fun setStoredNickname(raw: String) { pendingNickname = sanitizeNickname(raw) }
         fun currentUiState(): ListenUiState = ListenUiHub.current()
         fun addUiListener(listener: (ListenUiState) -> Unit): () -> Unit = ListenUiHub.addListener(listener)
     }
@@ -36,9 +42,10 @@ internal class ListenController(private val svc: MyGoMediaSessionService) {
     /** Single source of truth gating PlaybackStatePublisher persistence & CrossfadeController. */
     @Volatile var active: Boolean = false; private set
 
-    private var roomId = ""; private var isHost = false; private var localPeerId = ""; private var remotePeerId = ""
+    private var roomId = ""; private var isHost = false; private var localPeerId = ""; private var remotePeerId = ""; private var remoteNickname = ""; private var roomCode = ""
     private var joinUrl = ""; private var roomCacheDir: File? = null; private var connStatus = "idle"
     private var lastRttMs = 0L; private var lastError = ""; private var clockCalibrated = false; private var localMutedPause = false
+    private var roomTransition = ""; private val handoff = LtSeamlessHandoff(svc)
     private var currentLyricsJson = ""; private var currentLyricsItemId = ""; private var lyricsVersion = 0L
     private var sequencer: LtSequencer? = null
     private var appliedSnapshot = LtWireSnapshot(); private var appliedPlayRev = -1L; private var appliedSeekSeq = -1L; private var appliedBlobId = ""
@@ -47,11 +54,8 @@ internal class ListenController(private val svc: MyGoMediaSessionService) {
     private val unackedGuestTracks = LinkedHashMap<String, QueueTrack>()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val pendingGuest = GuestPendingQueue(mainHandler)
-    private var driftScheduled = false
-    private val driftCheckRunnable = Runnable {
-        driftScheduled = false; checkPlaybackDrift()
-        if (active && connStatus == "connected") scheduleDriftCheck()
-    }
+    private var driftScheduled = false; private var deferredFillRev = -1L
+    private val driftCheckRunnable = Runnable { driftScheduled = false; checkPlaybackDrift(); scheduleDriftCheck() }
 
     private val transfer = ListenBlobTransfer(
         svc = svc, mainHandler = mainHandler, isRoomActive = { id -> active && roomId == id },
@@ -74,35 +78,45 @@ internal class ListenController(private val svc: MyGoMediaSessionService) {
 
     private fun newRoomItemId(): String = "r_" + UUID.randomUUID().toString().replace("-", "").take(12)
     internal fun isGuestReadOnly(): Boolean = active && !isHost && appliedSnapshot.guestPolicy == LtGuestPolicy.READ_ONLY
-    fun activeHostRoomId(): String = if (active && isHost) roomId else ""
 
     // ---- Room Lifecycle (§5.3 Pre-Room Queue Preservation Barrier) -------------------------
 
-    fun createRoom(signalUrl: String): CallResult = startRoomCall(true, "create_room failed") {
-        LtBridgeClient.createRoom(svc.cacheDir.absolutePath, signalUrl.trim().ifEmpty { DEFAULT_SIGNAL_URL })
-    }.let { if (it.ok) it.copy(data = joinUrl) else it }
-
-    fun joinRoom(inviteUrl: String, signalUrlOverride: String = ""): CallResult = startRoomCall(false, "join_room failed", inviteUrl.trim()) {
-        LtBridgeClient.joinRoom(svc.cacheDir.absolutePath, inviteUrl.trim(), signalUrlOverride.trim())
+    fun setLocalNickname(raw: String) {
+        val clean = sanitizeNickname(raw); pendingNickname = clean
+        if (active && connStatus == "connected") sendWire("peer.hello", JSONObject().put("nickname", clean))
     }
 
-    fun joinFriendRoom(roomSlot: String, hostPeerId: String, signalUrl: String, identitySeedB64: String): CallResult = startRoomCall(false, "join_friend_room failed") {
-        LtBridgeClient.joinFriendRoom(svc.cacheDir.absolutePath, roomSlot.trim(), hostPeerId.trim(), signalUrl.trim(), identitySeedB64)
+    fun createRoom(signalUrl: String): CallResult {
+        val url = signalUrl.trim().ifEmpty { DEFAULT_SIGNAL_URL }
+        if (!url.startsWith("https://") && !url.startsWith("http://")) return CallResult(false, "invalidUrl", "Invalid signaling server URL", "")
+        val origin = if (active) null else handoff.capture()
+        val res = startRoomCall(true, "create_room failed", deferPublish = origin != null) { LtBridgeClient.createRoom(svc.cacheDir.absolutePath, url) }
+        if (res.ok && active && isHost && origin != null) seedFromOrigin(origin)
+        roomTransition = ""; emitUiState(); svc.publisher.publish()
+        return if (res.ok) res.copy(data = joinUrl) else res
     }
 
-    private fun startRoomCall(host: Boolean, fallbackErr: String, defaultInvite: String = "", call: () -> JSONObject): CallResult {
-        if (!enterRoomBarrier()) return CallResult(false, "internalError", "Failed to preserve queue before room entry", "")
+    /** Host-only: the private track continues as the room's first item (position + paused kept). */
+    private fun seedFromOrigin(origin: LtSeamlessHandoff.Origin) {
+        val seq = sequencer ?: return; val id = newRoomItemId(); privateTracks[id] = origin.track.copy(itemId = id)
+        broadcastAndApply(handoff.seed(seq, origin, id, localPeerId, roomNowMs().first), includeQueue = true)
+    }
+
+    fun joinRoom(inviteUrl: String, signalUrlOverride: String = ""): CallResult =
+        startRoomCall(false, "join_room failed", inviteUrl.trim()) { LtBridgeClient.joinRoom(svc.cacheDir.absolutePath, inviteUrl.trim(), signalUrlOverride.trim()) }
+            .also { roomTransition = ""; emitUiState() }
+
+    private fun startRoomCall(host: Boolean, fallbackErr: String, defaultInvite: String = "", deferPublish: Boolean = false, call: () -> JSONObject): CallResult {
+        roomTransition = "entering"; emitUiState()
+        if (!enterRoomBarrier()) { roomTransition = ""; emitUiState(); return CallResult(false, "internalError", "Failed to preserve queue before room entry", "") }
         val env = call()
-        if (!env.optBoolean("ok")) {
-            exitRoomRestore()
-            return CallResult(false, env.optString("code", "internalError"), BridgeCoordinator.sanitizeMessage(env.optString("error", fallbackErr)), "")
-        }
+        if (!env.optBoolean("ok")) { exitRoomRestore(); return CallResult(false, env.optString("code", "internalError"), BridgeCoordinator.sanitizeMessage(env.optString("error", fallbackErr)), "") }
         val d = env.getJSONObject("data")
-        startRoomRuntime(d.getString("roomId"), host, d.getString("peerId"), d.optString("joinUrl").ifEmpty { defaultInvite }, d.optString("cacheDir"))
+        startRoomRuntime(d.getString("roomId"), host, d.getString("peerId"), d.optString("roomCode"), d.optString("joinUrl").ifEmpty { defaultInvite }, d.optString("cacheDir"), deferPublish)
         return CallResult(true, "", "", roomId)
     }
 
-    fun leaveRoom() { if (active) exitRoomRestore() }
+    fun leaveRoom() { if (active) exitRoomRestore(userInitiated = true) }
 
     private fun enterRoomBarrier(): Boolean {
         if (active) exitRoomRestore()
@@ -112,8 +126,8 @@ internal class ListenController(private val svc: MyGoMediaSessionService) {
         return true
     }
 
-    private fun startRoomRuntime(newRoomId: String, host: Boolean, peerId: String, inviteUrl: String, cacheDirPath: String) {
-        roomId = newRoomId; isHost = host; localPeerId = peerId; remotePeerId = ""; joinUrl = inviteUrl
+    private fun startRoomRuntime(newRoomId: String, host: Boolean, peerId: String, code: String, inviteUrl: String, cacheDirPath: String, deferPublish: Boolean = false) {
+        roomId = newRoomId; isHost = host; localPeerId = peerId; remotePeerId = ""; remoteNickname = ""; roomCode = code; joinUrl = inviteUrl
         val dir = if (cacheDirPath.isNotEmpty()) File(cacheDirPath) else File(svc.cacheDir, "lt/$newRoomId")
         roomCacheDir = dir; extras.setActiveRoomDir(dir)
         connStatus = "connecting"; lastRttMs = 0L; lastError = ""; clockCalibrated = host; localMutedPause = false
@@ -123,39 +137,39 @@ internal class ListenController(private val svc: MyGoMediaSessionService) {
         sequencer = if (host) LtSequencer(svc.pq) else null
         NativeBridge.setHostCallbackEnabled(true)
         NativeBridge.ltEventHandler = { payload -> mainHandler.post { onGoEvent(payload) } }
-        svc.updateWakeModeForTrack(null); svc.queuePlayer.refreshCommands(force = true); emitUiState(); svc.publisher.publish()
+        svc.updateWakeModeForTrack(null); svc.queuePlayer.refreshCommands(force = true)
+        if (!deferPublish) { emitUiState(); svc.publisher.publish() }
     }
 
-    private fun exitRoomRestore(endedError: String = "") {
+    private fun exitRoomRestore(endedError: String = "", userInitiated: Boolean = false) {
+        val keepEntering = roomTransition == "entering"; roomTransition = "leaving"; emitUiState()
+        val exitPlan = handoff.planExit(userInitiated, endedError, appliedSnapshot, localMutedPause); handoff.beginExit()
         cancelDriftCheck()
         val leavingRoomId = roomId; NativeBridge.ltEventHandler = null
         LtBridgeClient.leaveRoom(leavingRoomId)
         transfer.cancelSource(leavingRoomId); transfer.cancelReceiver(leavingRoomId); extras.cancelAll(leavingRoomId); extras.setActiveRoomDir(null)
         pendingGuest.failAll("disconnected", "left room")
-        roomId = ""; isHost = false; localPeerId = ""; remotePeerId = ""; joinUrl = ""; roomCacheDir = null
+        roomId = ""; isHost = false; localPeerId = ""; remotePeerId = ""; remoteNickname = ""; roomCode = ""; joinUrl = ""; roomCacheDir = null
         connStatus = "idle"; lastRttMs = 0L; lastError = endedError; clockCalibrated = false; localMutedPause = false
         clearLyricsState()
         sequencer = null; appliedSnapshot = LtWireSnapshot(); appliedPlayRev = -1L; appliedSeekSeq = -1L; appliedBlobId = ""
         privateTracks.clear(); unackedGuestTracks.clear()
         // Gate stays CLOSED through stopAll + room clear + re-hydration (§5.3).
         svc.stopAll(); svc.pq.set(emptyList(), 0); svc.status.resumeAt(0L); svc.publisher.resetHydrated(); svc.publisher.ensureHydrated()
-        active = false; svc.updateWakeModeForTrack(svc.pq.current()); svc.queuePlayer.refreshCommands(force = true); emitUiState(); svc.publisher.publish()
+        active = false; roomTransition = if (keepEntering) "entering" else ""; handoff.finishExit(exitPlan)
+        // Publish the restored track before the UI sees listenActive=false (never hasTrack=false + inactive).
+        svc.updateWakeModeForTrack(svc.pq.current()); svc.queuePlayer.refreshCommands(force = true); svc.publisher.publish(); emitUiState()
     }
 
-    private fun clearLyricsState() {
-        if (currentLyricsJson.isNotEmpty() || currentLyricsItemId.isNotEmpty()) {
-            currentLyricsJson = ""; currentLyricsItemId = ""; lyricsVersion++
-        }
-    }
+    internal fun handoffArtworkFor(itemId: String): String = handoff.artworkFor(itemId, active) // §3.3: local UI only, never on the wire
+    private fun clearLyricsState() { if (currentLyricsJson.isNotEmpty() || currentLyricsItemId.isNotEmpty()) { currentLyricsJson = ""; currentLyricsItemId = ""; lyricsVersion++ } }
 
-    private fun emitUiState() = ListenUiHub.publish(
-        ListenUiState(
-            active = active, roomId = roomId, role = if (!active) "" else if (isHost) "host" else "guest",
-            status = connStatus, peerId = localPeerId, remotePeerId = remotePeerId, joinUrl = joinUrl,
-            guestPolicy = appliedSnapshot.guestPolicy, phase = appliedSnapshot.phase, rttMs = lastRttMs, error = lastError,
-            lyricsJson = currentLyricsJson, lyricsItemId = currentLyricsItemId, lyricsVersion = lyricsVersion,
-        ),
-    )
+    private fun emitUiState() = ListenUiHub.publish(ListenUiState(
+        active = active, roomId = roomId, role = if (!active) "" else if (isHost) "host" else "guest",
+        status = connStatus, peerId = localPeerId, remotePeerId = remotePeerId, remoteNickname = remoteNickname, roomCode = roomCode, joinUrl = joinUrl,
+        guestPolicy = appliedSnapshot.guestPolicy, phase = appliedSnapshot.phase, rttMs = lastRttMs, error = lastError,
+        lyricsJson = currentLyricsJson, lyricsItemId = currentLyricsItemId, lyricsVersion = lyricsVersion, transition = roomTransition,
+    ))
 
     // ---- Public Room Intents (Service / UI / MediaSession / Bluetooth) ---------------------
 
@@ -169,7 +183,7 @@ internal class ListenController(private val svc: MyGoMediaSessionService) {
 
     fun onLocalAudioNoisyPause() {
         if (!active) return
-        localMutedPause = true
+        localMutedPause = true; cancelDriftCheck()
         if (svc.isPlayerInitialized() && svc.exo.playWhenReady) svc.exo.pause()
         svc.status.wantPlaying(false); svc.publisher.publish()
     }
@@ -180,7 +194,7 @@ internal class ListenController(private val svc: MyGoMediaSessionService) {
         if (isGuestReadOnly() || (wasLocalPaused && appliedSnapshot.phase == LtPhase.PLAYING && !appliedSnapshot.paused)) {
             if (appliedSnapshot.phase == LtPhase.PLAYING && !appliedSnapshot.paused && svc.isPlayerInitialized()) {
                 svc.exo.seekTo(expectedPositionSafe(appliedSnapshot)); svc.exo.playWhenReady = true; svc.exo.play()
-                svc.status.wantPlaying(true); svc.publisher.publish()
+                svc.status.wantPlaying(true); svc.publisher.publish(); scheduleDriftCheck()
             }
             return
         }
@@ -190,7 +204,7 @@ internal class ListenController(private val svc: MyGoMediaSessionService) {
     fun onUserPause() {
         if (!active) return
         if (isGuestReadOnly()) {
-            localMutedPause = true; if (svc.isPlayerInitialized()) svc.exo.pause(); svc.status.wantPlaying(false); svc.publisher.publish(); return
+            localMutedPause = true; cancelDriftCheck(); if (svc.isPlayerInitialized()) svc.exo.pause(); svc.status.wantPlaying(false); svc.publisher.publish(); return
         }
         dispatchTransport("pause", JSONObject().put("expectedPlayRev", appliedSnapshot.playRev)) { it.commitPause(appliedSnapshot.playRev, false, roomNowMs().first) }
     }
@@ -302,23 +316,17 @@ internal class ListenController(private val svc: MyGoMediaSessionService) {
         if (!active || ev.optString("roomId") != roomId) return
         when (ev.optString("type")) {
             "room.connecting" -> { connStatus = "connecting"; emitUiState() }
+            // The short code failed to publish or was used up: offer only the full invite link.
+            "room.code" -> { roomCode = ev.optString("roomCode"); emitUiState() }
             "room.reconnecting" -> { connStatus = "reconnecting"; lastError = BridgeCoordinator.sanitizeMessage(ev.optString("error")); cancelDriftCheck(); emitUiState() }
             "room.connected" -> {
                 connStatus = "connected"; remotePeerId = ev.optString("remotePeer"); lastError = ""
+                sendWire("peer.hello", JSONObject().put("nickname", pendingNickname))
                 emitUiState(); scheduleDriftCheck()
                 if (isHost) {
                     // Re-broadcast AND re-apply locally so host re-pulls interrupted guest-sourced audio/extras on reconnect.
                     sequencer?.snapshot()?.let { broadcastAndApply(it, includeQueue = true) }
-                } else {
-                    val meta = transfer.activeSourceMeta
-                    val repOld = transfer.activeSourceReplacingOld
-                    if (meta != null && transfer.activeSourceItemId == appliedSnapshot.currentItemId && transfer.activeSourcePlayRev == appliedSnapshot.playRev) {
-                        if (appliedSnapshot.phase == LtPhase.PREPARING) reportSourceReady(appliedSnapshot.currentItemId, appliedSnapshot.playRev, meta)
-                        else if (appliedSnapshot.phase == LtPhase.PLAYING && repOld != null && appliedSnapshot.blob?.blobId == repOld) {
-                            reportSourceReplaceBlob(appliedSnapshot.currentItemId, appliedSnapshot.playRev, repOld, meta)
-                        }
-                    }
-                }
+                } else transfer.resendActiveSource(appliedSnapshot)
             }
             "room.disconnected" -> {
                 connStatus = "reconnecting"; appliedBlobId = ""
@@ -327,7 +335,7 @@ internal class ListenController(private val svc: MyGoMediaSessionService) {
             }
             "peer.left" -> {
                 if (!isHost) { exitRoomRestore(endedError = "host_left"); return }
-                connStatus = "connecting"; remotePeerId = ""; appliedBlobId = ""
+                connStatus = "connecting"; remotePeerId = ""; remoteNickname = ""; appliedBlobId = ""
                 cancelDriftCheck(); emitUiState()
             }
             "clock.sync" -> {
@@ -345,6 +353,10 @@ internal class ListenController(private val svc: MyGoMediaSessionService) {
 
     private fun onWireMessage(msgType: String, reqId: String, payload: JSONObject) {
         when (msgType) {
+            "peer.hello" -> {
+                remoteNickname = sanitizeNickname(payload.optString("nickname"))
+                emitUiState()
+            }
             "snapshot" -> if (!isHost) {
                 val snap = LtWireSnapshot.fromJson(payload, appliedSnapshot)
                 if (snap.rev >= appliedSnapshot.rev) applySnapshotLocally(snap)
@@ -415,11 +427,17 @@ internal class ListenController(private val svc: MyGoMediaSessionService) {
             LtPhase.PREPARING -> {
                 val changed = snap.playRev != prevPlayRev
                 appliedPlayRev = snap.playRev; appliedSeekSeq = snap.seekSeq; appliedBlobId = ""
+                val cur = snap.currentItem()
+                // A paused track seeded into a room nobody joined yet fills (up to 100 MiB) only once it plays or a guest connects.
+                val deferFill = isHost && snap.paused && connStatus != "connected" && cur?.itemId == handoff.seededRoomItemId
+                if (!changed && deferredFillRev == snap.playRev && !deferFill && cur != null) {
+                    deferredFillRev = -1L; transfer.startSourcePreparation(roomId, cacheDir, cur, privateTracks[cur.itemId], snap.playRev, false, null)
+                }
                 if (changed) {
-                    clearLyricsState(); extras.cancelAll(roomId)
-                    val cur = snap.currentItem()
+                    clearLyricsState(); extras.cancelAll(roomId); deferredFillRev = -1L
                     if (cur != null && cur.sourcePeer == localPeerId) {
-                        transfer.startSourcePreparation(roomId, cacheDir, cur, privateTracks[cur.itemId], snap.playRev, false, null)
+                        if (deferFill) deferredFillRev = snap.playRev
+                        else transfer.startSourcePreparation(roomId, cacheDir, cur, privateTracks[cur.itemId], snap.playRev, false, null)
                     } else {
                         transfer.cancelSource(roomId); transfer.cancelReceiver(roomId)
                         svc.loader.applyLtPrepared(cur?.toDisplayQueueTrack(), null, 0L, !snap.paused && !localMutedPause, false)
@@ -460,32 +478,17 @@ internal class ListenController(private val svc: MyGoMediaSessionService) {
                 if (meta != null && curItem != null && curItem.sourcePeer != localPeerId) extras.syncReceiverExtras(roomId, cacheDir, curItem.itemId, meta)
             }
         }
-        emitUiState(); svc.publisher.publish()
+        scheduleDriftCheck(); emitUiState(); svc.publisher.publish()
     }
 
-    private fun expectedPositionSafe(snap: LtWireSnapshot): Long {
-        val (now, cal) = roomNowMs()
-        return if (cal) LtClockDrift.expectedPositionMs(snap, now) else snap.positionMs.coerceAtLeast(0L)
-    }
-
-    private fun reportSourceReady(itemId: String, forPlayRev: Long, blob: LtBlobMeta) {
-        if (isHost) sequencer?.onSourceReady(localPeerId, itemId, forPlayRev, blob, roomNowMs().first)?.let { broadcastAndApply(it, false) }
-        else sendWire("source.ready", JSONObject().put("itemId", itemId).put("playRev", forPlayRev).put("blob", blob.toJson()))
-    }
-    private fun reportSourceFailed(itemId: String, forPlayRev: Long, reason: String) {
-        if (isHost) sequencer?.onSourceFailed(localPeerId, itemId, forPlayRev, roomNowMs().first)?.let { broadcastAndApply(it, false) }
-        else sendWire("source.failed", JSONObject().put("itemId", itemId).put("playRev", forPlayRev).put("reason", reason))
-    }
-    private fun reportSourceExtras(itemId: String, forPlayRev: Long, artBlobId: String, lyricsBlobId: String) {
-        if (isHost) sequencer?.onSourceExtras(localPeerId, itemId, forPlayRev, artBlobId, lyricsBlobId)?.let { broadcastAndApply(it, false) }
-        else sendWire("source.extras", JSONObject().put("itemId", itemId).put("playRev", forPlayRev).put("artBlobId", artBlobId).put("lyricsBlobId", lyricsBlobId))
-    }
-    private fun reportSourceReplaceBlob(itemId: String, forPlayRev: Long, oldBlobId: String, newBlob: LtBlobMeta) {
-        if (isHost) sequencer?.onSourceReplaceBlob(localPeerId, itemId, forPlayRev, oldBlobId, newBlob, roomNowMs().first)?.let { broadcastAndApply(it, false) }
-        else sendWire("source.replaceBlob", JSONObject().put("itemId", itemId).put("playRev", forPlayRev).put("oldBlobId", oldBlobId).put("newBlob", newBlob.toJson()))
-    }
+    private fun expectedPositionSafe(snap: LtWireSnapshot): Long = roomNowMs().let { (now, cal) -> if (cal) LtClockDrift.expectedPositionMs(snap, now) else snap.positionMs.coerceAtLeast(0L) }
+    private fun reportSourceReady(itemId: String, forPlayRev: Long, blob: LtBlobMeta) { if (isHost) sequencer?.onSourceReady(localPeerId, itemId, forPlayRev, blob, roomNowMs().first)?.let { broadcastAndApply(it, false) } else sendWire("source.ready", JSONObject().put("itemId", itemId).put("playRev", forPlayRev).put("blob", blob.toJson())) }
+    private fun reportSourceFailed(itemId: String, forPlayRev: Long, reason: String) { if (isHost) sequencer?.onSourceFailed(localPeerId, itemId, forPlayRev, roomNowMs().first)?.let { broadcastAndApply(it, false) } else sendWire("source.failed", JSONObject().put("itemId", itemId).put("playRev", forPlayRev).put("reason", reason)) }
+    private fun reportSourceExtras(itemId: String, forPlayRev: Long, artBlobId: String, lyricsBlobId: String) { if (isHost) sequencer?.onSourceExtras(localPeerId, itemId, forPlayRev, artBlobId, lyricsBlobId)?.let { broadcastAndApply(it, false) } else sendWire("source.extras", JSONObject().put("itemId", itemId).put("playRev", forPlayRev).put("artBlobId", artBlobId).put("lyricsBlobId", lyricsBlobId)) }
+    private fun reportSourceReplaceBlob(itemId: String, forPlayRev: Long, oldBlobId: String, newBlob: LtBlobMeta) { if (isHost) sequencer?.onSourceReplaceBlob(localPeerId, itemId, forPlayRev, oldBlobId, newBlob, roomNowMs().first)?.let { broadcastAndApply(it, false) } else sendWire("source.replaceBlob", JSONObject().put("itemId", itemId).put("playRev", forPlayRev).put("oldBlobId", oldBlobId).put("newBlob", newBlob.toJson())) }
     private fun roomNowMs(): Pair<Long, Boolean> = if (active) LtBridgeClient.roomNowMs(roomId, isHost) else 0L to isHost
-    private fun scheduleDriftCheck() { if (!driftScheduled && active) { driftScheduled = true; mainHandler.postDelayed(driftCheckRunnable, DRIFT_POLL_INTERVAL_MS) } }
+    /** The 2s drift poll runs only while the room is connected and actually playing; otherwise it stops. */
+    private fun scheduleDriftCheck() { if (!(active && connStatus == "connected" && !appliedSnapshot.paused && !localMutedPause)) cancelDriftCheck() else if (!driftScheduled) { driftScheduled = true; mainHandler.postDelayed(driftCheckRunnable, DRIFT_POLL_INTERVAL_MS) } }
     private fun cancelDriftCheck() { mainHandler.removeCallbacks(driftCheckRunnable); driftScheduled = false }
     private fun checkPlaybackDrift() {
         if (!active || localMutedPause || !svc.isPlayerInitialized() || svc.exo.playbackState != Player.STATE_READY || !svc.exo.isPlaying) return

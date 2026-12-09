@@ -1,0 +1,31 @@
+fn runIme(frames: [float]) -> [ImeClose] {
+  var w = ImeWatch()
+  var out: [ImeClose] = []
+  for kb in frames {
+    let step = stepImeWatch(w, kb)
+    w = step.watch
+    out.push(step.close)
+  }
+  return out
+}
+
+test "Android IME show (end-state insets, then progress from 0) never reads as a close" {
+  // Real PHK110 sequence on tap: apply-insets with the full height, then onProgress from 0 upward.
+  let show = runIme([0.0, 320.0, 0.0, 12.0, 90.0, 210.0, 320.0])
+  expect(!show.contains(ImeClose.closed))
+  // The lone 0 is only a pending close: the next rising frame cancels the settle wait.
+  expect(show[2] == ImeClose.settle)
+  expect(show[3] == ImeClose.none)
+}
+
+test "IME sliding down to 0 is an immediate close; a jump to 0 that holds settles" {
+  // After a show, a frame-by-frame hide (back / swipe) closes at once.
+  let hide = runIme([0.0, 320.0, 0.0, 40.0, 320.0, 0.0, 300.0, 180.0, 40.0, 0.0])
+  expect(hide.last() == ImeClose.closed)
+  expect(hide.filter(c => c == ImeClose.closed).count() == 1)
+  // A keyboard with no animation jumps straight to 0: settle, then the caller closes.
+  expect(runIme([320.0, 0.0]) == [ImeClose.none, ImeClose.settle])
+  // Never up: 0 frames mean nothing; height changes while up (emoji panel) mean nothing.
+  expect(runIme([0.0, 0.0]) == [ImeClose.none, ImeClose.none])
+  expect(!runIme([320.0, 400.0, 320.0]).contains(ImeClose.closed))
+}

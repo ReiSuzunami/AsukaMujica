@@ -29,6 +29,7 @@ import mygo_core.PlaybackState
 import mygo_core.QueueSnapshot
 import mygo_core.QueueTrack
 import mygo_core.listen.ListenController
+import mygo_core.listen.LtBridgeClient
 import mygo_core.listen.ListenUiState
 import mygo_core.runtime.BridgeCoordinator
 import org.json.JSONArray
@@ -372,10 +373,13 @@ object PlayerController {
         status = status,
         peerId = peerId,
         remotePeerId = remotePeerId,
+        remoteNickname = remoteNickname,
+        roomCode = roomCode,
         joinUrl = joinUrl,
         guestPolicy = guestPolicy,
         phase = phase,
         rttMs = rttMs, error = error, lyricsJson = lyricsJson, lyricsItemId = lyricsItemId, lyricsVersion = lyricsVersion,
+        transition = transition,
     )
 
     fun currentListenState(): ListenState = ListenController.currentUiState().toAsuka()
@@ -406,20 +410,31 @@ object PlayerController {
 
     suspend fun joinListenRoom(joinUrl: String, signalUrl: String): CallResult = runListenCall {
         NotificationPermissionPrompt.requestIfNeeded()
-        val s = service(); withContext(Dispatchers.Main.immediate) { s.listen.joinRoom(joinUrl, signalUrl) }
-    }
-
-    suspend fun joinFriendListenRoom(roomSlot: String, hostPeerId: String, signalUrl: String): CallResult = runListenCall {
-        NotificationPermissionPrompt.requestIfNeeded()
-        val seedB64 = withContext(Dispatchers.IO) { mygo_core.listen.LtIdentityStore.getOrCreateSeedBase64(BridgeCoordinator.context) }
-        if (seedB64.isEmpty()) CallResult(false, "internalError", "Persistent identity unavailable", "")
-        else { val s = service(); withContext(Dispatchers.Main.immediate) { s.listen.joinFriendRoom(roomSlot, hostPeerId, signalUrl, seedB64) } }
+        // A short code is looked up on IO first: a wrong or expired code fails here, before the
+        // room barrier, so private playback never stops and the main thread never waits on it.
+        val target = joinUrl.trim()
+        val inviteUrl = if (!LtBridgeClient.isShortCode(target)) target else {
+            val env = withContext(Dispatchers.IO) { LtBridgeClient.resolveCode(target, signalUrl.trim()) }
+            if (!env.optBoolean("ok")) {
+                return@runListenCall CallResult(false, env.optString("code", "notFound").ifEmpty { "notFound" },
+                    BridgeCoordinator.sanitizeMessage(env.optString("error", "room code not found")), "")
+            }
+            env.optJSONObject("data")?.optString("joinUrl").orEmpty()
+                .ifEmpty { return@runListenCall CallResult(false, "notFound", "room code not found", "") }
+        }
+        val s = service(); withContext(Dispatchers.Main.immediate) { s.listen.joinRoom(inviteUrl, signalUrl) }
     }
 
     suspend fun leaveListenRoom(): CallResult = runListenCall {
         val s = MyGoMediaSessionService.instance
         if (s != null && !s.destroyed) withContext(Dispatchers.Main.immediate) { s.listen.leaveRoom() }
         CallResult(true, "", "", "")
+    }
+
+    fun setListenNickname(nickname: String) {
+        ListenController.setStoredNickname(nickname)
+        val s = MyGoMediaSessionService.instance
+        if (s != null && !s.destroyed) s.mainHandler.post { s.listen.setLocalNickname(nickname) }
     }
 
     suspend fun setListenGuestPolicy(policy: String): CallResult = runListenCall {

@@ -16,7 +16,6 @@ pub fn formatError(code: string, message: string) -> string {
   if code == "host_left" { return tr.listenRoomEnded() }
   if code == "disconnected" { return tr.listenDisconnected() }
   if code == "timeout" { return tr.listenTimeout() }
-  if code == "invalid_peer_id" { return tr.listenInvalidPeerId() }
   let base = match code {
     "setup" => tr.errSetup()
     "unavailable" => tr.errUnavailable()

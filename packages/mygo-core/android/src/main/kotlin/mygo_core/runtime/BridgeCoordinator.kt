@@ -452,6 +452,7 @@ object BridgeCoordinator {
 
     suspend fun resolveArtworkFor(pluginId: String, url: String, sizePx: Long, sessionGen: Long?): String =
         artwork.resolveArtworkFor(pluginId, url, sizePx, sessionGen)
+    fun cachedArtworkFor(pluginId: String, url: String, sizePx: Long): String = artwork.cachedArtworkFor(pluginId, url, sizePx)
 
     fun artworkLocalPathFor(
         ref: String,

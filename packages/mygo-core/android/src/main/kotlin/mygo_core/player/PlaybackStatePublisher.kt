@@ -353,7 +353,7 @@ internal class PlaybackStatePublisher(private val svc: MyGoMediaSessionService) 
             title = track?.title.orEmpty(),
             artist = track?.artist.orEmpty(),
             album = track?.album.orEmpty(),
-            artworkPath = cur?.artworkPath.orEmpty(),
+            artworkPath = cur?.artworkPath.orEmpty().ifEmpty { svc.listen.handoffArtworkFor(track?.itemId.orEmpty()) },
             queueIndex = pq.currentIndex.coerceAtLeast(0).toLong(),
             queueLength = pq.size.toLong(),
             queueVersion = pq.version,

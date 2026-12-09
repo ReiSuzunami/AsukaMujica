@@ -208,7 +208,7 @@ test "delta review: search-only match never marks Best match in list and failed 
   expect(!app.shareGuidePrompted)
 }
 
-test "dual share mode supports default format switch and one-tap Copy Direct Link" {
+test "dual share mode supports ask/cross/direct switch, one-tap Copy Direct Link, and experimental Listen gate" {
   let app = stores.AppStore()
   let player = stores.PlayerStore()
   var p = stores.idlePlaybackState()
@@ -216,16 +216,35 @@ test "dual share mode supports default format switch and one-tap Copy Direct Lin
   player.playback = p
   player.rememberTracks("a", [models.Track(id: "t1", source: "a", name: "春日影", url: "https://origin.example/t/1")])
 
-  expect(app.shareMode == "cross")
-  expect(player.currentShareText(app.shareServiceUrl, app.shareMode).contains("https://share.asuka-mujica.rei.ci/s?"))
+  expect(app.shareMode == "ask")
+  expect(!app.experimentalListenEnabled)
 
-  // AppSettingsBody exposes Default Share Format segmented control.
+  // Under "ask" mode, NowPlaying Share opens checkmark-free 2-item picker (Cross-Source Share Link / Copy Direct Link).
+  let npAsk = mount(screens.NowPlayingOverlay(), provide: [app, player])
+  npAsk.expectNo("Listen Together")
+  npAsk.tap("Share")
+  await npAsk.idle()
+  npAsk.expect("Cross-Source Share Link")
+  npAsk.expect("Copy Direct Link")
+
+  // AppSettingsBody exposes 3-way Default Share Format + Experimental Listen Together toggle.
   let settingsUi = mount(screens.AppSettingsBody(), provide: [app, player])
   settingsUi.expect("Default Share Format")
-  settingsUi.tap("Direct Source Link")
+  settingsUi.expect("Ask Every Time")
+  settingsUi.tap("Direct Link")
   await settingsUi.idle()
   expect(app.shareMode == "direct")
   expect(player.currentShareText(app.shareServiceUrl, app.shareMode) == "https://origin.example/t/1")
+  settingsUi.toggle("Listen Together")
+  await settingsUi.idle()
+  expect(app.experimentalListenEnabled)
+
+  // Once a default mode is selected (cross or direct), NowPlaying Share skips the picker; enabling experimental reveals Listen badge.
+  let npDirect = mount(screens.NowPlayingOverlay(), provide: [app, player])
+  npDirect.expect("Listen Together")
+  npDirect.tap("Share")
+  await npDirect.idle()
+  npDirect.expectNo("Cross-Source Share Link")
 
   // TrackRow exposes both Share and Copy Direct Link when track.url is present.
   let trTrack = models.Track(id: "t1", source: "a", name: "春日影", url: "https://origin.example/t/1")
@@ -236,11 +255,4 @@ test "dual share mode supports default format switch and one-tap Copy Direct Lin
   rowUi.expect("Copy Direct Link")
   rowUi.tap("Copy Direct Link")
   await rowUi.idle()
-
-  // NowPlaying Share opens 2-item picker (Cross-Source Share Link / Copy Direct Link) when direct URL exists.
-  let npUi = mount(screens.NowPlayingOverlay(), provide: [app, player])
-  npUi.tap("Share")
-  await npUi.idle()
-  npUi.expect("Cross-Source Share Link")
-  npUi.expect("Copy Direct Link")
 }

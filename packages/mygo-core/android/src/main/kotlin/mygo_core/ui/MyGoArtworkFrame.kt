@@ -294,21 +294,15 @@ class ArtworkFrameView(context: Context) : View(context) {
         job?.cancel()
         job = null
         val path = artworkPath
+        // A new path, or a momentary blank (a Listen Together handoff), holds the shown cover
+        // through the grace window; timed from the first change, never past it.
+        if (path.isBlank() || !keepCurrent) {
+            if (!ArtworkSwap.holdDuringGrace(isAttachedToWindow, entry != null)) setEntry(null, fade = false)
+            else if (!graceActive) { graceActive = true; postDelayed(graceClear, ArtworkSwap.GRACE_CLEAR_MS) }
+        }
         if (path.isBlank()) {
             requestedSide = 0
-            setEntry(null, fade = false)
             return
-        }
-        if (!keepCurrent) {
-            if (ArtworkSwap.holdDuringGrace(isAttachedToWindow, entry != null)) {
-                // Timed from the first skip: rapid skips never hold a stale cover past the window.
-                if (!graceActive) {
-                    graceActive = true
-                    postDelayed(graceClear, ArtworkSwap.GRACE_CLEAR_MS)
-                }
-            } else {
-                setEntry(null, fade = false)
-            }
         }
         if (!isAttachedToWindow) {
             requestedSide = 0

@@ -263,7 +263,7 @@ pub fn updateProgressFraction(bytesRead: int, totalBytes: int) -> float {
 
 /// Normalizes persisted seekbar style into "wavy" or "smoke".
 pub fn normalizeSeekbarStyle(raw: string) -> string = if raw == "smoke" { "smoke" } else { "wavy" }
-pub fn normalizeShareMode(raw: string) -> string = if raw == "direct" { "direct" } else { "cross" }
+pub fn normalizeShareMode(raw: string) -> string = match raw { "cross" => "cross", "direct" => "direct", _ => "ask" }
 
 /// Normalizes persisted crossfade duration into 0..10000 ms.
 pub fn normalizeCrossfadeMs(ms: int) -> int = max(0, min(ms, 10000))

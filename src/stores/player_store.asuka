@@ -37,24 +37,16 @@ pub store PlayerStore {
   state albumPaletteEnv = ""
   pub state audioOutput = mygo_core.AudioOutputDevice()
   pub state listen: mygo_core.ListenState = idleListenState()
-  pub state listenSheetOpen = false; pub state listenServerUrl = ""; pub state listenPendingJoinUrl = ""
-  pub state listenPeerId = ""; pub state listenFriends: [ListenFriend] = []
-  pub state listenIncomingInvite: ListenFriendInvite? = none; state listenMailboxSeq = 0; state handledInviteKeys: [string] = []
+  pub state listenSheetOpen = false; pub state listenServerUrl = loadListenServerUrl(); pub state listenPendingJoinUrl = ""
+  pub state listenNickname = loadListenNickname()
 
   pub fn listenActive() -> bool = listen.active
   pub fn listenReadOnly() -> bool = listen.active && listen.role == "guest" && listen.guestPolicy == "read_only"
-  pub async fn refreshListenFriends() { listenPeerId = await listenLocalPeerId(); listenFriends = listenListFriends(); if let inv = listenIncomingInvite, !listenFriends.any(f => f.peerId == inv.fromPeerId) { listenIncomingInvite = none } }
-  pub async fn addListenFriend(peerId: string, nickname: string) -> mygo_core.CallResult { let r = await listenAddFriend(peerId, nickname); if r.ok { await refreshListenFriends() }; return r }
-  pub async fn removeListenFriend(peerId: string) -> mygo_core.CallResult { let r = await listenRemoveFriend(peerId); if r.ok { await refreshListenFriends() }; return r }
-  pub async fn inviteListenFriend(peerId: string) -> mygo_core.CallResult = await listenInviteFriend(peerId, listenServerUrl.trim())
-  fn markInviteHandled(inv: ListenFriendInvite) { let k = inviteKey(inv); if !handledInviteKeys.contains(k) { handledInviteKeys.push(k); if handledInviteKeys.count() > 64 { handledInviteKeys = handledInviteKeys.slice(handledInviteKeys.count() - 64, handledInviteKeys.count()) } } }
-  pub fn dismissIncomingInvite() { if let inv = listenIncomingInvite { markInviteHandled(inv); listenIncomingInvite = none } }
-  pub async fn pollListenMailboxOnce() { if !listenFriends.isEmpty(), let resp = await listenPollFriendInvites(listenServerUrl.trim(), listenMailboxSeq) { listenMailboxSeq = resp.seq; if let inv = pickNextPendingInvite(resp.invites, listenFriends, handledInviteKeys), listenIncomingInvite?.inviteId != inv.inviteId { listenIncomingInvite = inv } } }
-  pub fn friendName(peerId: string) -> string = listenFriends.find(f => f.peerId == peerId)?.nickname ?? peerId.slice(0, 8)
-  pub async fn watchListenLoop() { listen = listenCurrentState(); await refreshListenFriends(); await listenWatchState(st => { listen = st }) }
-  pub async fn createListenRoom() -> mygo_core.CallResult { let r = await listenCreateRoom(listenServerUrl.trim()); if r.ok { listen = listenCurrentState(); await syncQueue() }; return r }
-  pub async fn joinListenRoom(joinUrl: string) -> mygo_core.CallResult { let r = await listenJoinRoom(joinUrl, listenServerUrl.trim()); if r.ok { listen = listenCurrentState(); await syncQueue() }; return r }
-  pub async fn joinFriendListenRoom(inv: ListenFriendInvite) -> mygo_core.CallResult { markInviteHandled(inv); listenIncomingInvite = none; if !listenFriends.any(f => f.peerId == inv.fromPeerId) { return failResult("unauthorized", "") }; let srv = if !inv.serverUrl.isEmpty() { inv.serverUrl } else { listenServerUrl.trim() }; let r = await listenJoinFriendRoom(inv.roomSlot, inv.hostPeerId, srv); if r.ok { listen = listenCurrentState(); await syncQueue() }; return r }
+  pub fn updateListenNickname(name: string) { let clean = name.slice(0, 24); listenNickname = clean; saveListenNickname(clean); listenSetNickname(clean) }
+  pub fn updateListenServerUrl(url: string) { listenServerUrl = url; saveListenServerUrl(url) }
+  pub async fn watchListenLoop() { listen = listenCurrentState(); listenSetNickname(listenNickname); await listenWatchState(st => { listen = st }) }
+  pub async fn createListenRoom() -> mygo_core.CallResult { listenSetNickname(listenNickname); saveListenServerUrl(listenServerUrl); let r = await listenCreateRoom(listenServerUrl.trim()); if r.ok { listen = listenCurrentState(); await syncQueue() }; return r }
+  pub async fn joinListenRoom(joinUrl: string) -> mygo_core.CallResult { listenSetNickname(listenNickname); saveListenServerUrl(listenServerUrl); let r = await listenJoinRoom(joinUrl, listenServerUrl.trim()); if r.ok { listen = listenCurrentState(); await syncQueue() }; return r }
   pub async fn leaveListenRoom() -> mygo_core.CallResult { let r = await listenLeaveRoom(); listen = listenCurrentState(); await syncQueue(); return r }
   pub async fn setListenGuestPolicy(policy: string) -> mygo_core.CallResult { let r = await listenSetGuestPolicy(policy); if r.ok { listen = listenCurrentState() }; return r }
   pub async fn pickTrackNow(pluginId: string, track: models.Track, remoteMode: bool) -> mygo_core.CallResult { if listenReadOnly() { return failResult("read_only", "") }; rememberTracks(pluginId, [track]); let r = await listenPickNow(toQueueTrack(pluginId, track, remoteMode)); if r.ok { await syncQueue() }; return r }

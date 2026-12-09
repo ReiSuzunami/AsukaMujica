@@ -1,0 +1,21 @@
+name = "asuka-mujica-jam"
+main = "src/index.mjs"
+compatibility_date = "2026-01-01"
+
+# Workers Custom Domain (supports 4th-level hostname with automatic TLS certificate):
+[[routes]]
+pattern = "jam.asuka-mujica.rei.ci"
+custom_domain = true
+
+# Free-tier Durable Object for in-memory per-room ICE offer/answer rendezvous:
+[[durable_objects.bindings]]
+name = "JAM_SLOTS"
+class_name = "JamRoomSlot"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["JamRoomSlot"]
+
+[vars]
+STUN_URLS = "stun:stun.cloudflare.com:3478,stun:stun.l.google.com:19302"
+TURN_TTL_SECONDS = "600"

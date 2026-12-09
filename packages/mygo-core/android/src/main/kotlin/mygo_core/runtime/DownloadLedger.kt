@@ -53,6 +53,8 @@ internal class DownloadLedger(
      * nothing is persisted either, so an unreadable store is never overwritten).
      */
     @Volatile private var hydrated = false
+    /** Whether the persisted ledger was already loaded (reading it never triggers the load). */
+    val isHydrated: Boolean get() = hydrated
 
     /** The list, newest first. */
     val items: StateFlow<List<DownloadItem>> get() = state

@@ -243,6 +243,10 @@ component SectionList(snap: models.PluginSnapshot, sections: [models.Section]) {
     if shuffle { player.setPlayMode("shuffle") } else if player.playback.shuffle { player.setShuffle(false) }
     report(await player.playTracks(pid, tracks, start, snap.isRemote(), app.preferredQuality))
   }
+  // A single tap in a room enqueues and says so.
+  fn reportTap(r: mygo_core.CallResult, t: models.Track) {
+    if r.ok && player.listenActive() { snackbar(stores.listenPickAddedMessage(t.name)) } else { report(r) }
+  }
   let rows = models.sectionRows(pid, sections, queueAll, carouselMode, showTrackActions)
   List {
     refreshing: refreshing; on refresh { emit refreshRequested }
@@ -282,9 +286,9 @@ component SectionList(snap: models.PluginSnapshot, sections: [models.Section]) {
             if mixedSources {
               let remotes = remotePluginIds()
               let folded = models.foldMergedTrackQueue(sections[j].tracks, i, remotes)
-              if !folded.tracks.isEmpty() { report(await player.playMixedTracks(folded.tracks, folded.startIndex, remotes, app.preferredQuality)) }
+              if !folded.tracks.isEmpty() { reportTap(await player.playMixedTracks(folded.tracks, folded.startIndex, remotes, app.preferredQuality), t) }
             } else {
-              report(await player.playTracks(pid, sections[j].tracks, i, snap.isRemote(), app.preferredQuality))
+              reportTap(await player.playTracks(pid, sections[j].tracks, i, snap.isRemote(), app.preferredQuality), t)
             }
           }
           on addToPlaylist(track) { pickerPid = rowPid(t.source); pickerTrack = track }

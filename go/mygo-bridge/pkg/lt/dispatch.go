@@ -2,16 +2,16 @@ package lt
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
 )
 
-const DefaultSignalURL = "https://lt.asukamujica.dev"
+const DefaultSignalURL = "https://jam.asuka-mujica.rei.ci"
 
 func isValidBlobID(id string) bool {
 	if len(id) == 0 || len(id) > 40 {
@@ -78,61 +78,71 @@ func (m *Manager) Call(method string, paramsJSON []byte) (any, error) {
 	switch method {
 	case "create_room":
 		var p struct {
-			CacheDir        string `json:"cacheDir"`
-			SignalURL       string `json:"signalUrl"`
-			TurnURL         string `json:"turnUrl"`
-			TurnUser        string `json:"turnUser"`
-			TurnPass        string `json:"turnPass"`
-			IdentitySeedB64 string `json:"identitySeedB64"`
-			RelayOnly       bool   `json:"relayOnly"`
+			CacheDir  string `json:"cacheDir"`
+			SignalURL string `json:"signalUrl"`
+			TurnURL   string `json:"turnUrl"`
+			TurnUser  string `json:"turnUser"`
+			TurnPass  string `json:"turnPass"`
+			RelayOnly bool   `json:"relayOnly"`
 		}
 		if err := json.Unmarshal(paramsJSON, &p); err != nil {
-			return nil, err
-		}
-		seed, err := decodeOptionalSeed(p.IdentitySeedB64)
-		if err != nil {
 			return nil, err
 		}
 		return m.replaceRoom(RoomConfig{
-			CacheDir:     p.CacheDir,
-			SignalURL:    p.SignalURL,
-			TurnURL:      p.TurnURL,
-			TurnUser:     p.TurnUser,
-			TurnPass:     p.TurnPass,
-			IdentitySeed: seed,
-			IsHost:       true,
-			RelayOnly:    p.RelayOnly,
+			CacheDir:  p.CacheDir,
+			SignalURL: p.SignalURL,
+			TurnURL:   p.TurnURL,
+			TurnUser:  p.TurnUser,
+			TurnPass:  p.TurnPass,
+			IsHost:    true,
+			RelayOnly: p.RelayOnly,
 		})
 
-	case "join_room":
+	case "resolve_code":
+		// IO-thread lookup of a 6-char code, so a wrong or expired code fails before any room barrier.
 		var p struct {
-			CacheDir        string `json:"cacheDir"`
-			JoinURL         string `json:"joinUrl"`
-			SignalURL       string `json:"signalUrl"`
-			TurnURL         string `json:"turnUrl"`
-			TurnUser        string `json:"turnUser"`
-			TurnPass        string `json:"turnPass"`
-			IdentitySeedB64 string `json:"identitySeedB64"`
-			RelayOnly       bool   `json:"relayOnly"`
+			Code      string `json:"code"`
+			SignalURL string `json:"signalUrl"`
 		}
 		if err := json.Unmarshal(paramsJSON, &p); err != nil {
 			return nil, err
 		}
-		seed, err := decodeOptionalSeed(p.IdentitySeedB64)
+		rctx, rcancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer rcancel()
+		joinURL, err := ResolveRoomCode(rctx, &http.Client{Timeout: 8 * time.Second}, codeSignalURL(p.SignalURL), p.Code)
 		if err != nil {
 			return nil, err
 		}
-		secret, hostPeerID, urlServer, err := ParseJoinURL(p.JoinURL)
+		return map[string]any{"joinUrl": joinURL}, nil
+
+	case "join_room":
+		var p struct {
+			CacheDir  string `json:"cacheDir"`
+			JoinURL   string `json:"joinUrl"`
+			SignalURL string `json:"signalUrl"`
+			TurnURL   string `json:"turnUrl"`
+			TurnUser  string `json:"turnUser"`
+			TurnPass  string `json:"turnPass"`
+			RelayOnly bool   `json:"relayOnly"`
+		}
+		if err := json.Unmarshal(paramsJSON, &p); err != nil {
+			return nil, err
+		}
+		rawTarget := strings.TrimSpace(p.JoinURL)
+		if code, ok := NormalizeRoomCode(rawTarget); ok {
+			rctx, rcancel := context.WithTimeout(context.Background(), 8*time.Second)
+			resolved, rerr := ResolveRoomCode(rctx, &http.Client{Timeout: 8 * time.Second}, codeSignalURL(p.SignalURL), code)
+			rcancel()
+			if rerr != nil {
+				return nil, rerr
+			}
+			rawTarget = resolved
+		}
+		secret, hostPeerID, urlServer, err := ParseJoinURL(rawTarget)
 		if err != nil {
 			return nil, err
 		}
-		sigURL := strings.TrimSpace(p.SignalURL)
-		if urlServer != "" {
-			sigURL = urlServer
-		}
-		if sigURL == "" {
-			sigURL = DefaultSignalURL
-		}
+		sigURL := joinSignalURL(urlServer)
 		return m.replaceRoom(RoomConfig{
 			CacheDir:           p.CacheDir,
 			SignalURL:          sigURL,
@@ -140,121 +150,10 @@ func (m *Manager) Call(method string, paramsJSON []byte) (any, error) {
 			TurnUser:           p.TurnUser,
 			TurnPass:           p.TurnPass,
 			RoomSecret:         secret,
-			IdentitySeed:       seed,
 			ExpectedHostPeerID: hostPeerID,
 			IsHost:             false,
 			RelayOnly:          p.RelayOnly,
 		})
-
-	case "join_friend_room":
-		var p struct {
-			CacheDir        string `json:"cacheDir"`
-			RoomSlot        string `json:"roomSlot"`
-			HostPeerID      string `json:"hostPeerId"`
-			SignalURL       string `json:"signalUrl"`
-			IdentitySeedB64 string `json:"identitySeedB64"`
-			RelayOnly       bool   `json:"relayOnly"`
-		}
-		if err := json.Unmarshal(paramsJSON, &p); err != nil {
-			return nil, err
-		}
-		seed, err := decodeOptionalSeed(p.IdentitySeedB64)
-		if err != nil || len(seed) != 32 {
-			return nil, errors.New("valid 32-byte identitySeedB64 required for friend join")
-		}
-		if len(strings.TrimSpace(p.RoomSlot)) != 43 || len(strings.TrimSpace(p.HostPeerID)) != 43 {
-			return nil, errors.New("invalid roomSlot or hostPeerId")
-		}
-		sigURL := strings.TrimSpace(p.SignalURL)
-		if sigURL == "" {
-			sigURL = DefaultSignalURL
-		}
-		return m.replaceRoom(RoomConfig{
-			CacheDir:           p.CacheDir,
-			SignalURL:          sigURL,
-			RoomSlotOverride:   strings.TrimSpace(p.RoomSlot),
-			IdentitySeed:       seed,
-			ExpectedHostPeerID: strings.TrimSpace(p.HostPeerID),
-			IsHost:             false,
-			RelayOnly:          p.RelayOnly,
-		})
-
-	case "get_identity":
-		var p struct {
-			IdentitySeedB64 string `json:"identitySeedB64"`
-		}
-		if err := json.Unmarshal(paramsJSON, &p); err != nil {
-			return nil, err
-		}
-		seed, err := decodeOptionalSeed(p.IdentitySeedB64)
-		if err != nil || len(seed) != 32 {
-			return nil, errors.New("valid 32-byte identitySeedB64 required")
-		}
-		id, err := GenerateIdentityFromSeed(AlgMLDSA44, seed)
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"peerId": id.PeerID, "alg": id.Alg}, nil
-
-	case "send_friend_invite":
-		var p struct {
-			RoomID          string `json:"roomId"`
-			ToPeerID        string `json:"toPeerId"`
-			SignalURL       string `json:"signalUrl"`
-			IdentitySeedB64 string `json:"identitySeedB64"`
-		}
-		if err := json.Unmarshal(paramsJSON, &p); err != nil {
-			return nil, err
-		}
-		r, err := m.requireRoom(p.RoomID)
-		if err != nil {
-			return nil, err
-		}
-		if !r.IsHost || r.RoomSlot == "" {
-			return nil, errors.New("only host with active room can send friend invite")
-		}
-		seed, err := decodeOptionalSeed(p.IdentitySeedB64)
-		if err != nil || len(seed) != 32 {
-			return nil, errors.New("valid 32-byte identitySeedB64 required to sign friend invite")
-		}
-		senderID, err := GenerateIdentityFromSeed(AlgMLDSA44, seed)
-		if err != nil {
-			return nil, err
-		}
-		toPeer := strings.TrimSpace(p.ToPeerID)
-		sigURL := strings.TrimSpace(p.SignalURL)
-		if sigURL == "" {
-			sigURL = r.cfg.SignalURL
-		}
-		r.InviteGuest(toPeer)
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := SendFriendInvite(ctx, r.httpCli, sigURL, senderID, toPeer, r.RoomSlot, r.Identity.PeerID); err != nil {
-			return nil, err
-		}
-		return map[string]any{"sent": true}, nil
-
-	case "poll_friend_invites":
-		var p struct {
-			MyPeerID  string   `json:"myPeerId"`
-			SignalURL string   `json:"signalUrl"`
-			AfterSeq  int64    `json:"afterSeq"`
-			FriendIDs []string `json:"friendIds"`
-		}
-		if err := json.Unmarshal(paramsJSON, &p); err != nil {
-			return nil, err
-		}
-		allowed := make(map[string]bool, len(p.FriendIDs))
-		for _, fid := range p.FriendIDs {
-			allowed[fid] = true
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 18*time.Second)
-		defer cancel()
-		invs, seq, timedOut, err := PollFriendInvites(ctx, nil, p.SignalURL, p.MyPeerID, p.AfterSeq, allowed)
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"seq": seq, "timedOut": timedOut, "invites": invs}, nil
 
 	case "leave_room":
 		var p struct {
@@ -419,6 +318,7 @@ func (m *Manager) Call(method string, paramsJSON []byte) (any, error) {
 			"roomId":        r.RoomID,
 			"isHost":        r.IsHost,
 			"peerId":        r.Identity.PeerID,
+			"roomCode":      r.roomCode(),
 			"joinUrl":       r.JoinURL,
 			"connected":     conn,
 			"admittedGuest": guest,
@@ -428,21 +328,6 @@ func (m *Manager) Call(method string, paramsJSON []byte) (any, error) {
 	default:
 		return nil, fmt.Errorf("unknown lt method %q", method)
 	}
-}
-
-func decodeOptionalSeed(b64 string) ([]byte, error) {
-	b64 = strings.TrimSpace(b64)
-	if b64 == "" {
-		return nil, nil
-	}
-	raw, err := base64.RawURLEncoding.DecodeString(b64)
-	if err != nil {
-		raw, err = base64.StdEncoding.DecodeString(b64)
-	}
-	if err != nil || len(raw) != 32 {
-		return nil, errors.New("invalid identitySeedB64")
-	}
-	return raw, nil
 }
 
 func (m *Manager) replaceRoom(cfg RoomConfig) (any, error) {
@@ -466,6 +351,7 @@ func (m *Manager) replaceRoom(cfg RoomConfig) (any, error) {
 		"isHost":     rs.IsHost,
 		"peerId":     rs.Identity.PeerID,
 		"roomSlot":   rs.RoomSlot,
+		"roomCode":   rs.roomCode(),
 		"joinUrl":    rs.JoinURL,
 		"hostPeerId": cfg.ExpectedHostPeerID,
 		"cacheDir":   rs.CacheDir,

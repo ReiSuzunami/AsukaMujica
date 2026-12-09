@@ -8,7 +8,7 @@
 ## 1. Goals & Non-Goals
 
 ### Goals
-1. **Accountless P2P Listen Together (1v1 first)**: Two AsukaMujica devices join a room via QR / `mygo-music://lt/join` deep link (Phase 1) or persistent key-pinned friends (Phase 2), with zero central accounts, zero databases, and zero tracking.
+1. **Anonymous Accountless P2P Listen Together (1v1, Experimental)**: Two AsukaMujica devices join a room via a 6-character room code (`XXX-XXX`, end-to-end AES-256-GCM sealed) or `mygo-music://jam/join` deep link, with optional local display nickname (`peer.hello`), zero central accounts, zero persistent friend graphs, and zero tracking.
 2. **Equal Control, Heterogeneous Sources**: Both peers can add tracks from their own installed plugins or local offline library without the other peer installing the plugin, holding VIP, or ever seeing upstream URLs/cookies.
 3. **Post-Quantum Ready Handshake**: Leverage Go 1.27 standard library (`X25519MLKEM768` + `crypto/mldsa`) with zero third-party crypto dependencies and algorithm-agile 32-byte `peerId` pinning.
 4. **First-Class LLM / Headless Peer Extensibility (`cmd/lt-mcp`)**: Because `pkg/lt` is a pure Go package, an AI/LLM bridge joins as an ordinary headless guest Peer over the exact same protocol—zero extra sockets on Android, zero cookie exports to a VPS.
@@ -18,7 +18,7 @@
 - No CRDT, dual-master queue merging, or runtime re-election of a track's source peer.
 - No custom sparse-file `RangeSet` cache, no binary JNI audio bridge, no `127.0.0.1` loopback HTTP server.
 - No HLS/DASH streaming or crossfade coordination in Phase 1 (explicitly skipped/short-circuited; deferred to Phase 2).
-- No TURN over TLS/443, manual short-code/SAS, or persistent friend list in Phase 1 (gated/deferred cleanly).
+- No persistent friend list / mailbox (rooms stay anonymous & ephemeral; peers may share an optional local nickname via `peer.hello`).
 
 ---
 
@@ -28,7 +28,7 @@ Keep the entire feature inside **1 Go package**, **3 Kotlin files**, and **1 cro
 
 ```text
 ┌ src/ (.asuka) ──────────────────────────────────────────────────────────────────────┐
-│ listen_store.asuka · listen_sheet.asuka · NowPlaying capsule · deeplink (lt/join)   │
+│ listen_store.asuka · listen_sheet.asuka · NowPlaying badge · deeplink (jam/join)    │
 │ (Zero playback-control interception in UI; only default tap -> enqueueNext UX)      │
 ├ packages/mygo-core/mygo_core.asuka ─────────────────────────────────────────────────┤
 │ platform interface MyGoListen (create / join / leave / currentState / watchState)   │
@@ -61,7 +61,7 @@ Keep the entire feature inside **1 Go package**, **3 Kotlin files**, and **1 cro
   - Set `playedReported = true` on the receiving peer so it never calls `played()` against a nonexistent local plugin.
 - `packages/mygo-core/.../player/PlaybackStatePublisher.kt`: Gate persistence inside **both** `persist()` (`:299`) and `persistPosition()` (`:283`) via the single source of truth `svc.listen.active` (see §5.3 for exact entry/exit barriers).
 - `packages/mygo-core/.../player/CrossfadeController.kt`: Short-circuit all 3 crossfade entry points (`:213`, `:233`, `:276`) when `svc.listen.active` and cancel any active secondary deck on room entry without mutating user settings.
-- `AndroidManifest.xml`: Zero new permissions or foreground service types in Phase 1 (reuses `mediaPlayback`; QR scanning uses system camera -> `mygo-music://lt/join`).
+- `AndroidManifest.xml`: Zero new permissions or foreground service types (reuses `mediaPlayback`; `mygo-music://jam/join` deep link).
 - **Minimal `.asuka` UI Touchpoints (4 files only; `search.asuka`, `detail.asuka`, `downloads.asuka` need no queue-routing edits)**:
   - `src/stores/player_store.asuka` (`setQueueTracks` `:358`): Single convergence point for single-track taps across Discover, Search, Detail, OfflineLibrary (`:207`), and Downloads (`:183`) -> routes to `enqueueNext(qTracks[startIndex])` during a room, plus one batch-append helper and atomic `pick` intent.
   - `src/screens/discover.asuka` (`PlayShuffleButtons` `:156`, `playSection` `:213`, single `sourcePlayAll` `:250`, station cards `:285-292`): Branch on `listen.active` **before** `setShuffle` / `setPlayMode("shuffle")` (avoiding unintended `repeat=all`/shuffle mutation). Keep `PlayShuffleButtons` 48dp equal-width layout/colors untouched; swap icons/labels & a11y `label:` (`lines: 1`) in-place to `Symbol("plus")` + `tr.sourceEnqueueAll()` and `Add shuffled` / 「随机加入」; disable bulk buttons on `snap.isRemote()` plugins; hide duplicate `detail.asuka:254` toolbar `⋯` while in room.
@@ -81,17 +81,17 @@ Verified locally on Go `1.27.2` + `quic-go v0.66.0`: `crypto/mldsa` + `X25519MLK
   - Phase 0 gate: If `ML-DSA-44` handshake p95 `< 800 ms` under 2% packet loss / 1500 MTU, ship `ML-DSA-44` in Phase 1; otherwise fall back to `Ed25519` (1-line change, zero wire breakage because `peerId` is algorithm-tagged).
 - **Canonical `peerId` Formula** (single shared encoder + test vectors):
   - `peerId = base64url_nopad(SHA-256("lt-v1:" || alg || ":" || rawPubKey))` (32 bytes / 43 chars — QR stays sparse regardless of ML-DSA key size).
-- **Mutual Room Admission (Untrusted `lt-server`, Zero SAS Needed)**:
-  - Invite link: `mygo-music://lt/join?r=<roomSecret>&p=<hostPeerId>[&s=<server>]` where `roomSecret` is a 128-bit CSPRNG secret.
-  - **`cmd/lt-server` never sees `roomSecret`**: both peers register/lookup on `lt-server` using `roomSlot = base64url_nopad(SHA-256("lt-slot:" || roomSecret))`.
+- **Mutual Room Admission (Untrusted Signaling Server, Zero SAS Needed)**:
+  - Invite link: `mygo-music://jam/join?r=<roomSecret>&p=<hostPeerId>[&s=<server>]` where `roomSecret` is a 128-bit CSPRNG secret. `s=` is omitted for the default server, so a link without it always means the default server (a guest's custom-server setting applies only to 6-char codes). **The full invite link is zero-knowledge to the signaling server: it never sees `roomSecret`.**
+  - 6-char room code (`XXX-XXX`) is a convenience trade-off: the invite URL is AES-256-GCM sealed under a key derived from the code and stored as ciphertext at `/code/<H(code)>` for 15 minutes (first writer wins, deleted as soon as the first guest is admitted). With only ~30 bits of code space, this does **not** protect against an operator of the signaling node brute-forcing the code offline; use the full invite link when strict signaling-server zero knowledge is required.
+  - **Signaling server never sees `roomSecret`**: both peers register/lookup using `roomSlot = base64url_nopad(SHA-256("lt-slot:" || roomSecret))`.
   - **Guest verifies Host**: inside `tls.Config.VerifyConnection`, Guest checks `peerId(hostLeafCert) == hostPeerId`.
   - **Host verifies Guest**: inside the established PQC mTLS connection, Guest sends `HMAC-SHA256(roomSecret, tls.ExportKeyingMaterial("lt-admit-v1", nil, 32))`. Host verifies and **atomically consumes** the single guest slot before sending the first snapshot or enabling `blob.pull`.
   - **`SessionTicketsDisabled = true`** on both sides: Go skips `VerifyPeerCertificate` on resumption; disabling tickets guarantees room exit / revocation cannot be bypassed by old tickets.
 
-### 3.2 Identity Lifecycle
-- **Ephemeral Room Key (QR / Link Rooms)**: Every room created via `createRoom` generates a fresh ephemeral ML-DSA-44 keypair in memory (§3.1 `r=<roomSecret>` admission).
-- **Persistent Friends Identity (Phase 2)**: Go generates a 32-byte ML-DSA-44 seed wrapped with AndroidKeyStore AES-256-GCM (API 24–36 compatible) and stored alongside `{peerId, nickname}` under `noBackupFilesDir/lt/` (`identity.bin`, `friends.json`). Trusting a friend never grants silent background streaming—each session requires explicit acceptance.
-- **Zero-Secret Friend Invites (`POST /mailbox/<H(peerId)>`)**: Friend invites **never** contain `roomSecret` (`r=`) or `joinUrl`. Instead, the host registers the invited friend's persistent `peerId` in the room's in-memory `invitedGuests` allowlist and posts a signed `{inviteId, fromPeerId, fromPubKey, toPeerId, roomSlot, hostPeerId, serverUrl, sentAtMs, sig}` envelope (signed by the sender's persistent ML-DSA-44 key). The recipient verifies the signature against its local friends list and joins via `join_friend_room` (`kind: "friend"`), authenticated directly by TLS 1.3 ML-DSA-44 `CertificateVerify` matching `invitedGuests`—so `cmd/lt-server` never learns `roomSecret` and an eavesdropper reading the mailbox cannot hijack the room slot.
+### 3.2 Ephemeral Identity & Local Nickname
+- **Ephemeral Room Key**: Every room session generates a fresh ephemeral ML-DSA-44 keypair in memory (`r=<roomSecret>` admission only; no persisted key material, no cross-room identity correlation, no friend list/mailbox).
+- **Optional Local Nickname**: Each client may optionally set a display nickname saved locally (`listenNickname`) and exchanged inside the encrypted QUIC control channel via `peer.hello`.
 
 ### 3.3 Structural Credential Isolation (Aligned with `ARCHITECTURE.md` §2)
 - **Allowed on the Wire**: `peerId`, freshly minted room `itemId`, `blobId`, `artBlobId`, `lyricsBlobId`, `length`, `mime`, display metadata (`title`, `artist`, `album`, `durationMs`), downsampled artwork bytes, raw `music.Lyrics` JSON bytes, compressed audio bytes.
@@ -100,7 +100,7 @@ Verified locally on Go `1.27.2` + `quic-go v0.66.0`: `crypto/mldsa` + `X25519MLK
   - Source serves blobs **strictly** from an in-memory registry for admitted connections and currently-referenced `blobId`s; wire IDs are never mapped to filesystem paths.
   - Cap at **1 in-flight pull per `(peer, blobId)`** (coalesce or reject duplicates), rate-limit re-pulls from offset 0, cap single audio blob at 100 MB (artwork 1 MB, lyrics 512 KiB), and cap room queue at 200 items.
   - `signOut` / `removePlugin` / clean-reset invoke `source.revoke(blobId)` immediately (invalidating blob and RESETting open streams); ordinary `host.storage` writes or sign-in taps never interrupt active playback (§2.2).
-  - Add `mygo-music://lt/join` `r=` / `p=` parameters to `tests/redaction_vectors.json`.
+  - `mygo-music://jam/join` `r=` / `p=` / `s=` parameters are covered in `tests/redaction_vectors.json`.
 
 ---
 
@@ -240,15 +240,14 @@ Because `pkg/lt` has zero Android dependencies, an AI agent listens together by 
    - Fixed synthetic `icePacketConn` remote address (no spurious QUIC migration; reconnect via fresh ICE + QUIC on `Failed`). `lt-server` enforces slot TTL, bounded slots, ephemeral HMAC TURN credentials, and a `PermissionHandler` denying loopback/private peer relay targets.
 
 ### Phase 1 — MVP (Ephemeral 1v1 Rooms)
-- **Deliverables**: `pkg/lt`, `cmd/lt-server` (in-memory `H(roomSecret)` + ICE + UDP STUN/TURN + Dockerfile), Kotlin `mygo_core.listen` (`ListenController.kt`, `ListenBlobTransfer.kt`, `ListenExtrasTransfer.kt`, `LtBridgeClient.kt`, `LtWire.kt`, `LtRoomState.kt`, `LtBlob.kt`), surgical player hooks, `MyGoListen` + `.asuka` UI (`listen_store`, `listen_sheet`, NowPlaying capsule + compact landscape entry, `lt/join` deep-link confirmation, Plan A global add-song, current-track artwork & synced lyrics P2P blobs), `redaction_vectors.json` update.
+- **Deliverables**: `pkg/lt`, `jam-worker/` (Cloudflare Workers free-tier Durable Object signaling + sealed `/code/` + STUN/TURN creds), `cmd/lt-server` (self-hostable Go binary with in-memory `H(roomSecret)` + `/code/` + ICE + UDP STUN/TURN + Dockerfile), Kotlin `mygo_core.listen` (`ListenController.kt`, `ListenBlobTransfer.kt`, `ListenExtrasTransfer.kt`, `LtBridgeClient.kt`, `LtWire.kt`, `LtRoomState.kt`, `LtBlob.kt`), surgical player hooks, `MyGoListen` + `.asuka` UI (`listen_store`, `listen_sheet`, `listen_server_dialog`, Experimental Settings toggle + deep jump, NowPlaying badge beside audio output, `jam/join` deep-link confirmation + 6-char room code, Plan A global add-song, current-track artwork & synced lyrics P2P blobs), `redaction_vectors.json` update.
 - **Verification**:
   - `go test -race ./pkg/lt...` (including shared `peerId` / `roomSlot` / admission HMAC vectors).
   - JVM unit tests: `LtRoomState` (dedup before `PlayQueue` insert, `preparing -> ready/failed` handoff, concurrent `next(expectedPlayRev)`, repeat-one preserving `blobId`, 403 `bypassCache` returning different known bytes without splicing cached prefix, `guestPolicy` filtering); `LtBlob` (3-state EOF/abort, slow reader non-blocking, `RESET(gone)` on drop, 1 pull per `(peer, blobId)`).
   - Dual-emulator E2E (API 36 + API 24): join via deep link, guest notification/media-button skip, guest-sourced track playback, concurrent skip, `svc wifi` toggle recovery, pre-room persistence failure & post-commit `am kill` private queue restore, room exit interleaving with `onDestroy()`, `signOut` immediate revoke.
 
-### Phase 2 — Persistent Friends & `cmd/lt-mcp` (Implemented)
-- Accountless persistent friends (`LtIdentityStore` Keystore AES-256-GCM wrapped 32B ML-DSA-44 seed + `LtFriendsStore` under `noBackupFilesDir/lt/`; foreground-only zero-secret invite mailbox `H(peerId)` with mTLS `invitedGuests` admission).
-- `cmd/lt-mcp` headless guest Peer (`stdio` JSON-RPC 2.0: `now_playing`, `get_queue`, `get_lyrics`, `listen`, `control`).
+### Phase 2 — Headless MCP Peer (`cmd/lt-mcp`, Implemented)
+- `cmd/lt-mcp` headless guest Peer (`stdio` JSON-RPC 2.0: `join_room`, `leave_room`, `now_playing`, `get_queue`, `get_lyrics`, `listen`, `control`).
 
 ### Phase 2.5 / 3 — Deferred Edge Formats & Extensions
 - HLS/DASH sanitized manifest + segment proxy; optional playback-speed drift smoothing (`0.97–1.03×`); gated TURN over TLS/443 and range-offset `LtBlob`; `cmd/lt-mcp` queue reorder & local-file playback.

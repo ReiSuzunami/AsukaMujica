@@ -1,23 +1,139 @@
+import mygo_core
+import ../models
 import ../theme
 import ../stores
 import platform/device
 
-/// Accountless P2P Listen Together sheet (Create / Join / Active controls / Persistent Friends).
+/// Lightweight accountless P2P Listen Together sheet (Experimental):
+/// root-level bottom Overlay that stays compact and floats up / sinks down
+/// frame-by-frame strictly following the Android IME keyboard (`env.keyboard`).
 pub component ListenTogetherSheet {
   use app: stores.AppStore
   use player: stores.PlayerStore
+  let env = environment()
   let t = app.themeTokens
-  let st = player.listen
+  let open = player.listenSheetOpen
+  // Frozen while the sheet sinks so a leave finishing mid-exit never swaps content or height.
+  state frozenListen: mygo_core.ListenState? = none
   let copiedMessage = tr.listenCopied()
-  let peerCopiedMsg = tr.listenPeerIdCopied()
-  let inviteSentMsg = tr.listenInviteSent()
+  let codeCopiedMsg = tr.listenCodeCopied()
+  let surfaceBg = theme.hexColor(t.surfaceContainer, .background)
+  let fieldBg = theme.hexColor(t.surfaceContainerHigh, .secondaryBackground)
+  let primaryCol = theme.hexColor(t.primary, .accent)
+  let variantCol = theme.hexColor(t.onSurfaceVariant, .secondaryLabel)
+  let errorCol = theme.hexColor(t.error, .red)
+  let errorBg = theme.hexColor(t.errorContainer, .secondaryBackground)
+  let onErrorBg = theme.hexColor(t.onErrorContainer, .red)
+  let borderCol = theme.hexColor(t.outlineVariant, .separator).opacity(0.32)
+  let scrimRef = Ref()
+  let spacerRef = Ref()
+  let cardRef = Ref()
+  let codeTapRef = Ref()
+  let leaveRef = Ref()
+  let nickRef = Ref()
+  let joinRef = Ref()
+
+  state mounted = peek(open)
+  state laidOut = peek(open)
+  state shown = peek(open)
+  state scrimShown = peek(open)
+  state shownActive = peek(player.listen.active)
+  state busyDim = false
+  state nickRing = 0.0
+  state joinRing = 0.0
+  state panelH = 360.0
+  state growY = 0.0
+  state flipKb = 0.0
+  state flipSkip = false
+  state creating = false
+  state nickDraft = peek(player.listenNickname)
+  state nickFocused = false
   state joinInput = ""
-  state friendPeerInput = ""
-  state friendNickInput = ""
+  state joinFocused = false
   state busy = false
   state errText = ""
+  state createNonce = 0
+  state joinNonce = 0
+  state leaveNonce = 0
+  state policyNonce = 0
+  state policyTarget = "full"
+  // Closed and settled: read nothing that changes often (room pings, playback), so the sheet
+  // never re-renders in the background; opening re-syncs the content without animation.
+  let live = mounted || open
+  let st = if live { frozenListen ?? player.listen } else { stores.idleListenState() }
+  fn commitNickname() { if nickDraft.slice(0, 24) != player.listenNickname { player.updateListenNickname(nickDraft) } }
 
-  task { await player.refreshListenFriends() }
+  task((open, env.reduceMotion)) {
+    if open {
+      frozenListen = none
+      if !mounted {
+        shownActive = player.listen.active
+        mounted = true
+        // One frame mounted at the off-screen pose, so the open spring has a start to leave from.
+        let frame = models.scaledMotionWaitMs(16, app.animatorDurationScale(), env.reduceMotion)
+        if frame > 0 { await sleep(frame * 1ms) }
+      }
+      if open && !shown {
+        animate(theme.motion(theme.effectsDefault, env.reduceMotion)) { scrimShown = true }
+        animate(theme.motion(theme.sheetOpen, env.reduceMotion)) { shown = true }
+      }
+    } else if mounted {
+      if frozenListen.isNone() { frozenListen = player.listen }
+      nickRef.blur(); joinRef.blur(); commitNickname()
+      animate(theme.motion(theme.effectsDefault, env.reduceMotion)) { scrimShown = false }
+      await animate(theme.motion(theme.sheetClose, env.reduceMotion)) { shown = false }
+      if !open { mounted = false; laidOut = false; errText = ""; frozenListen = none }
+    }
+  }
+  // Idle <-> room content swaps as one effects-weight crossfade.
+  // The animated swap resizes the card natively, so its next layout skips FLIP.
+  task(st.active) {
+    if shownActive != st.active { flipSkip = mounted; animate(theme.motion(theme.effectsDefault, env.reduceMotion)) { shownActive = st.active } }
+  }
+  task(busy) { animate(theme.motion(theme.effectsFast, env.reduceMotion)) { busyDim = busy } }
+  task((nickFocused, joinFocused)) {
+    animate(theme.motion(theme.effectsFast, env.reduceMotion)) { nickRing = if nickFocused { 1.5 } else { 0.0 }; joinRing = if joinFocused { 1.5 } else { 0.0 } }
+  }
+
+  // The nickname is saved (and sent to the peer) once per edit: on blur, close, submit, or room start.
+  task(nickFocused) { if !nickFocused { commitNickname() } }
+  task(st.active) {
+    busy = false
+    if st.active { joinInput = ""; errText = "" }
+  }
+  task(createNonce) {
+    if createNonce == 0 { return }
+    nickRef.blur(); joinRef.blur(); commitNickname()
+    busy = true; creating = true; errText = ""
+    let r = await player.createListenRoom()
+    busy = false; creating = false
+    if !r.ok { errText = stores.formatError(r.code, r.message) }
+  }
+  task(joinNonce) {
+    if joinNonce == 0 { return }
+    let target = joinInput.trim()
+    if target.isEmpty() { return }
+    nickRef.blur(); joinRef.blur(); commitNickname()
+    busy = true; errText = ""
+    let r = await player.joinListenRoom(target)
+    busy = false
+    if !r.ok { errText = stores.formatError(r.code, r.message) }
+    else { joinInput = "" }
+  }
+  task(leaveNonce) {
+    if leaveNonce == 0 { return }
+    nickRef.blur(); joinRef.blur()
+    // The sheet glides down (sheetClose) while the room exit handoff runs.
+    player.listenSheetOpen = false
+    busy = true
+    let _ = await player.leaveListenRoom()
+    busy = false
+  }
+  task(policyNonce) {
+    if policyNonce == 0 { return }
+    let r = await player.setListenGuestPolicy(policyTarget)
+    if !r.ok { snackbar(stores.formatError(r.code, r.message)) }
+  }
   task(player.listenPendingJoinUrl) {
     if !player.listenPendingJoinUrl.isEmpty() {
       joinInput = player.listenPendingJoinUrl
@@ -25,226 +141,262 @@ pub component ListenTogetherSheet {
     }
   }
 
-  let displayErr = if !errText.isEmpty() { errText } else if !st.error.isEmpty() { stores.formatError(st.error, st.error) } else { "" }
-
-  fn copyInvite(url: string) { device.copy(url); snackbar(copiedMessage) }
-  fn copyPeerId(id: string) { device.copy(id); snackbar(peerCopiedMsg) }
-
-  async fn setPolicy(policy: string) {
-    let r = await player.setListenGuestPolicy(policy)
-    if !r.ok { snackbar(stores.formatError(r.code, r.message)) }
-  }
-
-  async fn addFriendAction() {
-    busy = true; errText = ""
-    let r = await player.addListenFriend(friendPeerInput.trim(), friendNickInput.trim())
-    busy = false
-    if !r.ok { errText = stores.formatError(r.code, r.message) }
-    else { friendPeerInput = ""; friendNickInput = "" }
-  }
-
-  async fn inviteFriendAction(peerId: string) {
-    let r = await player.inviteListenFriend(peerId)
-    if r.ok { snackbar(inviteSentMsg) }
-    else { snackbar(stores.formatError(r.code, r.message)) }
-  }
-
-  async fn acceptIncoming(inv: stores.ListenFriendInvite) {
-    busy = true; errText = ""
-    let r = await player.joinFriendListenRoom(inv)
-    busy = false
-    if !r.ok { errText = stores.formatError(r.code, r.message) }
-  }
-
+  let peerDisplay = if !st.remoteNickname.isEmpty() { st.remoteNickname } else { tr.listenAnonymousPeer() }
+  let connectedLabel = tr.listenConnectedPeer(name: peerDisplay)
+  let hasConnError = st.active && st.status != "connected" && !st.error.isEmpty()
   let statusLabel = match st.status {
-    "connected" => if st.rttMs > 0 { "{tr.listenStatusConnected()} · {st.rttMs} ms" } else { tr.listenStatusConnected() }
-    "reconnecting" => tr.listenStatusReconnecting()
-    _ => tr.listenStatusConnecting()
+    "connected" => if st.rttMs > 0 { "{connectedLabel} · {st.rttMs} ms" } else { connectedLabel }
+    "reconnecting" => if hasConnError { tr.listenServerUnreachable() } else { tr.listenStatusReconnecting() }
+    _ => if hasConnError { tr.listenServerUnreachable() } else { tr.listenStatusConnecting() }
   }
 
-  Scroll {
-    Column {
-      padding: [8, 20, 24, 20]; gap: 14
+  // Exact frame-by-frame IME anchoring: panel bottom sits at screen Y = env.height - kb
+  // at every frame (flush with screen bottom when kb == 0, flush atop IME when kb > 0).
+  let kb = max(0.0, env.keyboard)
+  let bottomClear = max(env.safeBottom, kb)
+  let panelBottomOffset = kb - bottomClear
+  let padBottom = 20.0 + max(0.0, env.safeBottom - kb)
+  let panelMaxH = max(220.0, env.height - env.safeTop - kb - 16.0)
+  let panelW = min(560.0, env.width)
+  // Before the first layout the panel height is unknown: start from the tallest it can be.
+  let slideOutY = if laidOut { max(panelH, 320.0) } else { max(panelMaxH, 320.0) }
+  let subTransition = Transition(fade: true)
+  let startCaption = if !live || !player.hasTrack() { "" } else if player.playback.remoteMode { tr.listenTrackUnsupported() } else { tr.listenStartWithTrack(title: player.playback.title) }
+
+  fn closeSheet() {
+    nickRef.blur(); joinRef.blur()
+    player.listenSheetOpen = false
+  }
+  fn copyInvite(url: string) { app.haptic("tick"); device.copy(url); snackbar(copiedMessage) }
+  fn copyCode(code: string) { app.haptic("tick"); device.copy(code); snackbar(codeCopiedMsg) }
+  fn openExperimentalSettings() {
+    nickRef.blur(); joinRef.blur()
+    app.haptic("tick")
+    // Settings stacks above a still-mounted Now Playing; RootShell reopens this sheet once it pops.
+    app.utilityReturn = "listen"
+    player.listenSheetOpen = false
+    app.openSettingsAt("experimental")
+  }
+
+  Overlay {
+    open: mounted; side: .center; offset: 0; edgeGap: 0; modal: open
+    dismissOn: [.escape, .back]
+    on change(o) { if !o && open { closeSheet() } }
+    backdrop {
+      View {
+        ref: scrimRef
+        absolute: true; left: 0; right: 0; top: 0; bottom: 0
+        background: if env.dark { #00000072 } else { #00000038 }
+        opacity: if scrimRef.pressed { if scrimShown { 1.0 } else { 0.0 } } else if scrimShown { 1.0 } else { 0.0 }
+        on press { if open { closeSheet() } }
+      }
+    }
+    View {
+      width: env.width - env.safeLeft - env.safeRight
+      height: max(120.0, env.height - env.safeTop - bottomClear)
+      View {
+        ref: spacerRef
+        absolute: true; left: -env.safeLeft; right: -env.safeRight; top: -env.safeTop; bottom: panelBottomOffset
+        a11yHidden: true
+        opacity: if spacerRef.pressed { 0.0 } else { 0.0 }
+        on press { if open { closeSheet() } }
+      }
+      // Shrink FLIP lifts the card by the lost height; this skirt fills the gap under it meanwhile.
       Row {
-        align: .center; gap: 10
-        Row {
-          width: 36; height: 36; radius: 18; align: .center; justify: .center
-          background: theme.hexColor(t.primaryContainer, .secondaryBackground)
-          Symbol("person.2") { width: 18; height: 18; color: theme.hexColor(t.onPrimaryContainer, .accent) }
-        }
+        absolute: true; left: -env.safeLeft; right: -env.safeRight; bottom: panelBottomOffset
+        justify: .center; a11yHidden: true
+        View { width: panelW; height: max(0.0, -growY); background: surfaceBg }
+      }
+      Row {
+        absolute: true; left: -env.safeLeft; right: -env.safeRight; bottom: panelBottomOffset
+        justify: .center
         Column {
-          grow: 1; minWidth: 0; gap: 2
-          Text(tr.listenTitle()) { font: Font(style: .title3, weight: .semibold); lines: 1; color: theme.hexColor(t.onSurface, .label) }
-          if st.active {
-            Text(statusLabel) { font: .footnote; lines: 1; color: theme.hexColor(t.primary, .accent) }
-          }
-        }
-      }
-
-      if !displayErr.isEmpty() {
-        Text(displayErr) { font: .footnote; color: theme.hexColor(t.error, .red) }
-      }
-
-      if let inv = player.listenIncomingInvite {
-        Column {
-          padding: 12; radius: 14; gap: 8
-          background: theme.hexColor(t.primaryContainer, .secondaryBackground)
-          Text(tr.listenIncomingInvite(name: player.friendName(inv.fromPeerId))) {
-            font: Font(style: .subheadline, weight: .medium)
-            color: theme.hexColor(t.onPrimaryContainer, .label)
-          }
-          Row {
-            gap: 8
-            Button(tr.listenAcceptInvite()) {
-              grow: 1; variant: .filled; minHeight: 40; disabled: busy
-              on press { await acceptIncoming(inv) }
-            }
-            Button(tr.actionClose()) {
-              variant: .tinted; minHeight: 40
-              on press { player.dismissIncomingInvite() }
+          ref: cardRef
+          width: panelW; maxHeight: panelMaxH
+          radius: Corners(topStart: 28, topEnd: 28, bottomStart: 0, bottomEnd: 0); clip: true
+          background: surfaceBg; border: 0.5; borderColor: borderCol
+          shadow: Shadow(color: if env.dark { #00000080 } else { #00000028 }, radius: 24, x: 0, y: -4)
+          label: tr.listenTitle(); a11yHidden: !open; disabled: !open
+          opacity: if cardRef.pressed { if shown { 1.0 } else { 0.0 } } else if shown { 1.0 } else { 0.0 }
+          transform: Transform(y: (if shown || env.reduceMotion { 0.0 } else { slideOutY }) + growY)
+          on layout(frame) {
+            if frame.height > 0.0 {
+              // FLIP: when content grows or shrinks by 24dp+ (not while the IME moves), start from the
+              // old top edge and spring to the new one; the bottom stays glued to the keyboard anchor.
+              // Smaller changes just crossfade with the content.
+              let grew = frame.height - panelH
+              if flipSkip { flipSkip = false }
+              else if laidOut && shown && open && !env.reduceMotion && abs(grew) >= 24.0 && abs(kb - flipKb) < 0.5 {
+                growY = growY + grew
+                animate(theme.motion(theme.sheetSpring, env.reduceMotion)) { growY = 0.0 }
+              }
+              if flipKb != kb { flipKb = kb }
+              if panelH != frame.height { panelH = frame.height }
+              if !laidOut { laidOut = true }
             }
           }
-        }
-      }
+          on press {}
 
-      if !st.active {
-        TextField {
-          plain: true; minHeight: 48; padding: [8, 16]; radius: 14
-          background: theme.hexColor(t.surfaceContainerHigh, .secondaryBackground)
-          bind text: player.listenServerUrl; placeholder: tr.listenServerHint()
-        }
-        Button(tr.listenCreateRoom()) {
-          variant: .filled; icon: "plus"; minHeight: 48; disabled: busy
-          on press {
-            busy = true; errText = ""
-            let r = await player.createListenRoom()
-            busy = false
-            if !r.ok { errText = stores.formatError(r.code, r.message) }
-          }
-        }
-        TextField {
-          plain: true; minHeight: 48; padding: [8, 16]; radius: 14
-          background: theme.hexColor(t.surfaceContainerHigh, .secondaryBackground)
-          bind text: joinInput; placeholder: tr.listenPasteHint()
-        }
-        Button(tr.listenJoinRoom()) {
-          variant: .tinted; icon: "link"; minHeight: 48; disabled: busy || joinInput.trim().isEmpty()
-          on press {
-            busy = true; errText = ""
-            let r = await player.joinListenRoom(joinInput.trim())
-            busy = false
-            if !r.ok { errText = stores.formatError(r.code, r.message) }
-            else { joinInput = "" }
-          }
-        }
-      } else {
-        if st.role == "host" && !st.joinUrl.isEmpty() {
-          Column {
-            padding: 12; radius: 14; gap: 8
-            background: theme.hexColor(t.surfaceContainerHigh, .secondaryBackground)
-            Text(tr.listenInviteLink()) { font: .caption; color: theme.hexColor(t.onSurfaceVariant, .secondaryLabel) }
-            Text(st.joinUrl) { font: .footnote; lines: 2; color: theme.hexColor(t.onSurface, .label) }
-            Row {
-              gap: 10
-              Button(tr.listenShareInvite()) {
-                grow: 1; variant: .filled; icon: "square.and.arrow.up"; minHeight: 44
-                on press { device.share(st.joinUrl) }
-              }
-              Button(tr.listenCopyLink()) {
-                grow: 1; variant: .tinted; icon: "doc.on.doc"; minHeight: 44
-                on press { copyInvite(st.joinUrl) }
-              }
-            }
-          }
-        }
-
-        if st.role == "host" {
-          Column {
-            gap: 6
-            Text(tr.listenGuestPolicy()) { font: .footnote; color: theme.hexColor(t.onSurfaceVariant, .secondaryLabel) }
-            Row {
-              gap: 8
-              Button(tr.listenPolicyFull()) {
-                grow: 1; minHeight: 44
-                variant: if st.guestPolicy == "full" { .filled } else { .tinted }
-                on press { await setPolicy("full") }
-              }
-              Button(tr.listenPolicyReadOnly()) {
-                grow: 1; minHeight: 44
-                variant: if st.guestPolicy == "read_only" { .filled } else { .tinted }
-                on press { await setPolicy("read_only") }
-              }
-            }
-          }
-        }
-
-        Button(tr.listenLeaveRoom()) {
-          variant: .tinted; role: .destructive; icon: "xmark"; minHeight: 48; disabled: busy
-          on press {
-            busy = true
-            let _ = await player.leaveListenRoom()
-            busy = false
-            player.listenSheetOpen = false
-          }
-        }
-      }
-
-      // Phase 2: Accountless Persistent Identity & Local Friends
-      if !player.listenPeerId.isEmpty() {
-        Row {
-          padding: [10, 12]; radius: 14; align: .center; gap: 8
-          background: theme.hexColor(t.surfaceContainerHigh, .secondaryBackground)
-          Column {
-            grow: 1; minWidth: 0; gap: 2
-            Text(tr.listenMyPeerId()) { font: .caption; color: theme.hexColor(t.onSurfaceVariant, .secondaryLabel) }
-            Text(player.listenPeerId) { font: .caption; lines: 1; color: theme.hexColor(t.onSurface, .label) }
-          }
-          Button("") {
-            style: theme.iconButton; icon: "doc.on.doc"; label: tr.listenCopyLink()
-            on press { copyPeerId(player.listenPeerId) }
-          }
-        }
-      }
-
-      Column {
-        gap: 8
-        Text(tr.listenFriendsTitle()) { font: Font(style: .subheadline, weight: .semibold); color: theme.hexColor(t.onSurface, .label) }
-        for f in player.listenFriends key f.peerId {
-          Row {
-            padding: [8, 12]; radius: 12; align: .center; gap: 8
-            background: theme.hexColor(t.surfaceContainerHigh, .secondaryBackground)
+          Scroll {
+            shrink: 1
             Column {
-              grow: 1; minWidth: 0; gap: 2
-              Text(f.nickname) { font: Font(style: .callout, weight: .medium); lines: 1; color: theme.hexColor(t.onSurface, .label) }
-              Text(f.peerId) { font: .caption; lines: 1; color: theme.hexColor(t.onSurfaceVariant, .secondaryLabel) }
-            }
-            if st.active && st.role == "host" {
-              Button(tr.listenInvite()) {
-                variant: .tinted; minHeight: 36
-                on press { await inviteFriendAction(f.peerId) }
+              padding: [20, 20, padBottom, 20]; gap: 14
+              Row {
+                align: .center; gap: 8
+                Symbol("person.2") { width: 19; height: 19; color: primaryCol }
+                Column {
+                  grow: 1; minWidth: 0; gap: 2
+                  Text(tr.listenTitle()) { font: Font(size: 18, weight: .semibold); lines: 1; color: theme.hexColor(t.onSurface, .label) }
+                  if st.active {
+                    Text(statusLabel) { font: .footnote; lines: 1; color: if hasConnError { errorCol } else { primaryCol }; transition: Transition(fade: true) }
+                  }
+                }
+                IconControl("gearshape", tr.appSettingsTitle()) {
+                  size: 40; glyphSize: 19; fg: variantCol; margin: [0, -8, 0, 0]
+                  on activate { openExperimentalSettings() }
+                }
+              }
+
+              // The only nickname field: anchored right below the header in idle and room states alike.
+              Row {
+                minHeight: 48; padding: [0, 14]; gap: 8; radius: 14; align: .center
+                background: fieldBg
+                border: nickRing; borderColor: primaryCol
+                Symbol("person") { width: 15; height: 15; color: variantCol; a11yHidden: true }
+                TextField {
+                  ref: nickRef; bind text: nickDraft; bind focused: nickFocused
+                  plain: true; grow: 1; returnKey: .done; font: Font(size: 14)
+                  placeholder: tr.listenNicknamePlaceholder()
+                  on submit { commitNickname(); nickRef.blur() }
+                }
+                if !nickDraft.isEmpty() {
+                  IconControl("xmark.circle.fill", tr.searchClear()) {
+                    size: 30; glyphSize: 15; fg: variantCol
+                    on activate { app.haptic("tick"); nickDraft = ""; if !nickFocused { commitNickname() } }
+                  }
+                }
+              }
+
+              if !errText.isEmpty() {
+                Text(errText) { font: .footnote; lines: 2; color: errorCol; transition: Transition(fade: true) }
+              }
+
+              if !shownActive {
+                Column {
+                  gap: 14; transition: subTransition
+                  Column {
+                    gap: 6
+                    Button(if creating { tr.listenCreating() } else { tr.listenCreateRoom() }) {
+                      variant: .filled; icon: "plus"; radius: 14; minHeight: 48; disabled: busy
+                      on press { createNonce += 1 }
+                    }
+                    if !startCaption.isEmpty() {
+                      Text(startCaption) { font: .caption; lines: 1; color: variantCol; padding: [0, 4] }
+                    }
+                  }
+
+                  Row {
+                    gap: 12; align: .center; padding: [2, 0]
+                    View { grow: 1; height: 1; background: borderCol }
+                    Text(tr.sourcesOr()) { font: .footnote; color: variantCol }
+                    View { grow: 1; height: 1; background: borderCol }
+                  }
+
+                  Row {
+                    gap: 8; align: .center
+                    Row {
+                      grow: 1; minWidth: 0; minHeight: 48; padding: [0, 14]; gap: 6; radius: 14; align: .center
+                      background: fieldBg
+                      border: joinRing; borderColor: primaryCol
+                      TextField {
+                        ref: joinRef; bind text: joinInput; bind focused: joinFocused
+                        plain: true; grow: 1; returnKey: .done; font: Font(size: 14)
+                        placeholder: tr.listenJoinPlaceholder()
+                        on submit { if !busy && !joinInput.trim().isEmpty() { joinNonce += 1 } else { joinRef.blur() } }
+                      }
+                      if !joinInput.isEmpty() {
+                        IconControl("xmark.circle.fill", tr.searchClear()) {
+                          size: 30; glyphSize: 15; fg: variantCol
+                          on activate { app.haptic("tick"); joinInput = "" }
+                        }
+                      }
+                    }
+                    Button(tr.listenJoinAction()) {
+                      variant: .tinted; radius: 14; minHeight: 48; padding: [0, 18]; shrink: 0
+                      disabled: busy || joinInput.trim().isEmpty()
+                      on press { joinNonce += 1 }
+                    }
+                  }
+                }
+              } else {
+                Column {
+                  gap: 14; transition: subTransition
+                  if st.role == "host" && (!st.roomCode.isEmpty() || !st.joinUrl.isEmpty()) {
+                    Column {
+                      padding: 16; radius: 16; gap: 14
+                      background: fieldBg
+                      if !st.roomCode.isEmpty() {
+                        Column {
+                          ref: codeTapRef
+                          align: .center; gap: 4; padding: [4, 0]; radius: 12
+                          opacity: if codeTapRef.pressed { 0.72 } else { 1.0 }
+                          role: .button; label: "{tr.listenRoomCodeLabel()} {st.roomCode}"
+                          on press { copyCode(st.roomCode) }
+                          Text(tr.listenRoomCodeLabel()) { font: .caption; color: variantCol }
+                          Text(st.roomCode) {
+                            font: Font(size: 30, weight: .bold, monospacedDigits: true)
+                            lines: 1; color: primaryCol
+                          }
+                        }
+                      }
+                      Row {
+                        gap: 8
+                        if !st.roomCode.isEmpty() {
+                          Button(tr.listenCopyCode()) {
+                            grow: 1; variant: .filled; icon: "doc.on.doc"; radius: 14; minHeight: 44
+                            on press { copyCode(st.roomCode) }
+                          }
+                        }
+                        if !st.joinUrl.isEmpty() {
+                          Button(tr.listenCopyLink()) {
+                            grow: 1; variant: .tinted; icon: "link"; radius: 14; minHeight: 44
+                            on press { copyInvite(st.joinUrl) }
+                          }
+                        }
+                      }
+                    }
+                  }
+
+                  if st.role == "host" {
+                    Column {
+                      gap: 8
+                      Text(tr.listenGuestPolicy()) { font: .footnote; color: variantCol }
+                      SegmentedControl(
+                        [
+                          SegmentOption(id: "full", title: tr.listenPolicyFull()),
+                          SegmentOption(id: "read_only", title: tr.listenPolicyReadOnly()),
+                        ],
+                        st.guestPolicy,
+                      ) {
+                        on choose(p) { policyTarget = p; policyNonce += 1 }
+                      }
+                    }
+                  }
+
+                  Row {
+                    ref: leaveRef
+                    margin: [4, 0, 0, 0]; minHeight: 44; radius: 14; clip: true; gap: 6
+                    align: .center; justify: .center
+                    background: errorBg
+                    opacity: if busyDim { 0.45 } else if leaveRef.pressed { 0.78 } else { 1.0 }
+                    role: .button; label: tr.listenLeaveRoom(); disabled: busy
+                    on press { app.haptic("tick"); frozenListen = player.listen; leaveNonce += 1 }
+                    Symbol("xmark") { width: 15; height: 15; color: onErrorBg; a11yHidden: true }
+                    Text(tr.listenLeaveRoom()) { font: Font(size: 14, weight: .semibold); lines: 1; color: onErrorBg }
+                  }
+                }
               }
             }
-            Button("") {
-              style: theme.iconButton; icon: "trash"; label: tr.actionRemove()
-              on press { let _ = await player.removeListenFriend(f.peerId) }
-            }
-          }
-        }
-        TextField {
-          plain: true; minHeight: 44; padding: [8, 14]; radius: 12
-          background: theme.hexColor(t.surfaceContainerHigh, .secondaryBackground)
-          bind text: friendPeerInput; placeholder: tr.listenFriendPeerHint()
-        }
-        Row {
-          gap: 8; align: .center
-          TextField {
-            grow: 1; plain: true; minHeight: 44; padding: [8, 14]; radius: 12
-            background: theme.hexColor(t.surfaceContainerHigh, .secondaryBackground)
-            bind text: friendNickInput; placeholder: tr.listenFriendNickHint()
-          }
-          Button(tr.listenAddFriend()) {
-            variant: .tinted; minHeight: 44; disabled: busy || friendPeerInput.trim().isEmpty()
-            on press { await addFriendAction() }
           }
         }
       }

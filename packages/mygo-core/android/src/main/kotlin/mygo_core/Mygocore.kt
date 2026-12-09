@@ -8,7 +8,6 @@ package mygo_core
 
 import mygo_core.auth.AuthManager
 import mygo_core.auth.QrExport
-import mygo_core.listen.ListenFriendsController
 import mygo_core.player.PlayerController
 import mygo_core.runtime.BatteryKeepAlive
 import mygo_core.runtime.BridgeCoordinator
@@ -231,18 +230,11 @@ fun makeMyGoDownload(): MyGoDownload = KotlinMyGoDownload()
 private class KotlinMyGoListen : MyGoListen {
     override suspend fun createRoom(signalUrl: String): CallResult = PlayerController.createListenRoom(signalUrl)
     override suspend fun joinRoom(joinUrl: String, signalUrl: String): CallResult = PlayerController.joinListenRoom(joinUrl, signalUrl)
-    override suspend fun joinFriendRoom(roomSlot: String, hostPeerId: String, signalUrl: String): CallResult =
-        PlayerController.joinFriendListenRoom(roomSlot, hostPeerId, signalUrl)
     override suspend fun leaveRoom(): CallResult = PlayerController.leaveListenRoom()
     override suspend fun setGuestPolicy(policy: String): CallResult = PlayerController.setListenGuestPolicy(policy)
     override suspend fun pickNow(track: QueueTrack): CallResult = PlayerController.pickInListenRoom(track)
     override suspend fun appendBatch(tracks: List<QueueTrack>): CallResult = PlayerController.appendBatchInListenRoom(tracks)
-    override suspend fun localPeerId(): String = ListenFriendsController.localPeerId()
-    override fun listFriends(): String = ListenFriendsController.listFriendsJson()
-    override suspend fun addFriend(peerId: String, nickname: String): CallResult = ListenFriendsController.addFriend(peerId, nickname)
-    override suspend fun removeFriend(peerId: String): CallResult = ListenFriendsController.removeFriend(peerId)
-    override suspend fun inviteFriend(peerId: String, signalUrl: String): CallResult = ListenFriendsController.inviteFriend(peerId, signalUrl)
-    override suspend fun pollFriendInvites(signalUrl: String, afterSeq: Long): CallResult = ListenFriendsController.pollFriendInvites(signalUrl, afterSeq)
+    override fun setNickname(nickname: String) = PlayerController.setListenNickname(nickname)
     override fun currentState(): ListenState = PlayerController.currentListenState()
     override suspend fun watchState(onState: (ListenState) -> kotlin.Unit) = PlayerController.watchListenState(onState)
 }

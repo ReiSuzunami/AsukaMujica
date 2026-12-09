@@ -1,0 +1,26 @@
+import ../theme
+import ../models
+import ../stores
+
+/// Ends a Listen Together song pick and lands back on the room queue, one step at a time so
+/// nothing fights: the pick ends at once (re-entry safe), the keyboard falls and settles, Now
+/// Playing rises on the queue, and only once it covers the screen does the tab underneath switch.
+pub async fn returnListenPickToQueue(app: stores.AppStore, player: stores.PlayerStore, reduceMotion: bool, blur: fn(), imeUp: fn() -> bool) {
+  if !app.listenPick.active { return }
+  let prevTab = app.listenPick.prevTab
+  let roomId = player.listen.roomId
+  // Still the same room, still on the Search root, nothing else took over (tab, deep link, Settings)?
+  fn stillHere() -> bool = player.listenActive() && player.listen.roomId == roomId && app.activeTabIndex == 1 && app.isAtTabRoot(1) && app.utilityPages.isEmpty()
+  animate(theme.motion(theme.effectsFast, reduceMotion)) { app.cancelListenPick() }
+  let keyboardWasUp = imeUp()
+  blur()
+  let cap = models.scaledMotionWaitMs(220, app.animatorDurationScale(), reduceMotion)
+  var waited = 0
+  while keyboardWasUp && imeUp() && waited < cap { await sleep(16ms); waited += 16 }
+  if !stillHere() { return }
+  player.sheetPullActive = false
+  player.sheetPullDelta = 0.0
+  player.nowPlayingSubpage = "queue"
+  await animate(theme.motion(theme.sheetOpen, reduceMotion)) { player.nowPlayingOpen = true }
+  if player.nowPlayingOpen && stillHere() { app.activeTabIndex = prevTab }
+}

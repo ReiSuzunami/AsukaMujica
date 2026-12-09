@@ -89,49 +89,26 @@ internal class GuestPendingQueue(private val mainHandler: Handler) {
     }
 }
 
-/** Thin JSON wrapper over [NativeBridge.ltCall] for room control/clock/mailbox operations. */
+/** Thin JSON wrapper over [NativeBridge.ltCall] for room control/clock operations. */
 internal object LtBridgeClient {
-    fun getIdentity(identitySeedB64: String): String {
-        val env = runCatching {
-            JSONObject(NativeBridge.ltCall("get_identity", JSONObject().put("identitySeedB64", identitySeedB64).toString()))
-        }.getOrNull() ?: return ""
-        return if (env.optBoolean("ok")) env.optJSONObject("data")?.optString("peerId").orEmpty() else ""
-    }
-
     fun createRoom(cacheDir: String, signalUrl: String): JSONObject =
         JSONObject(NativeBridge.ltCall("create_room", JSONObject().put("cacheDir", cacheDir).put("signalUrl", signalUrl).toString()))
+
+    /** A bare short code (not a mygo-music:// or https:// link) must be resolved before joining. */
+    fun isShortCode(target: String): Boolean = target.isNotBlank() && !target.contains("://")
+
+    /** Blocking network lookup of a 6-char code's invite link: call off the main thread. */
+    fun resolveCode(code: String, signalUrlOverride: String): JSONObject {
+        val req = JSONObject().put("code", code)
+            .apply { if (signalUrlOverride.isNotBlank()) put("signalUrl", signalUrlOverride) }
+        return JSONObject(NativeBridge.ltCall("resolve_code", req.toString()))
+    }
 
     fun joinRoom(cacheDir: String, joinUrl: String, signalUrlOverride: String): JSONObject {
         val req = JSONObject().put("cacheDir", cacheDir).put("joinUrl", joinUrl)
             .apply { if (signalUrlOverride.isNotBlank()) put("signalUrl", signalUrlOverride) }
         return JSONObject(NativeBridge.ltCall("join_room", req.toString()))
     }
-
-    fun joinFriendRoom(cacheDir: String, roomSlot: String, hostPeerId: String, signalUrl: String, identitySeedB64: String): JSONObject {
-        val req = JSONObject().put("cacheDir", cacheDir).put("roomSlot", roomSlot).put("hostPeerId", hostPeerId)
-            .put("identitySeedB64", identitySeedB64)
-            .apply { if (signalUrl.isNotBlank()) put("signalUrl", signalUrl) }
-        return JSONObject(NativeBridge.ltCall("join_friend_room", req.toString()))
-    }
-
-    fun sendFriendInvite(roomId: String, toPeerId: String, signalUrl: String, identitySeedB64: String): JSONObject =
-        JSONObject(
-            NativeBridge.ltCall(
-                "send_friend_invite",
-                JSONObject().put("roomId", roomId).put("toPeerId", toPeerId).put("identitySeedB64", identitySeedB64)
-                    .apply { if (signalUrl.isNotBlank()) put("signalUrl", signalUrl) }
-                    .toString(),
-            ),
-        )
-
-    fun pollFriendInvites(myPeerId: String, signalUrl: String, afterSeq: Long, friendIds: List<String>): JSONObject =
-        JSONObject(
-            NativeBridge.ltCall(
-                "poll_friend_invites",
-                JSONObject().put("myPeerId", myPeerId).put("signalUrl", signalUrl)
-                    .put("afterSeq", afterSeq).put("friendIds", JSONArray(friendIds)).toString(),
-            ),
-        )
 
     fun leaveRoom(roomId: String) {
         if (roomId.isNotEmpty()) {

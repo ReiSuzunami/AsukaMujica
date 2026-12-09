@@ -45,6 +45,9 @@ pub screen Detail(target: models.DetailTarget) {
   task(app.sharedSearchTick) {
     if ownerTab == 1 && app.sharedSearchTick > mountedShareTick { pop() }
   }
+  // Picking songs for a Listen Together room always starts on the Search root.
+  state mountedPickTick = peek(app.listenPick.sessionTick)
+  task(app.listenPick.sessionTick) { if ownerTab == 1 && app.listenPick.sessionTick > mountedPickTick { pop() } }
   let d = destination(target)
   let snap = app.pluginById(d.pid)
   let key = "{d.pid}|{d.method}|{d.id}"

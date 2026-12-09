@@ -115,10 +115,9 @@ func TestGetDoesNotAllocateSlotAndHandlesTTLReset(t *testing.T) {
 	}
 }
 
-func TestTurnCredsAndMailboxHandlers(t *testing.T) {
+func TestTurnCredsAndCodeHandlers(t *testing.T) {
 	hub := newSignalHub(time.Minute, 16)
-	mbHub := newMailboxHub(time.Minute, 16)
-	srv := httptest.NewServer(newHTTPHandler(hub, []byte("secret"), "turn:1.2.3.4:3478?transport=udp", 50*time.Millisecond, "CF-Connecting-IP", mbHub))
+	srv := httptest.NewServer(newHTTPHandler(hub, []byte("secret"), "turn:1.2.3.4:3478?transport=udp", 50*time.Millisecond, "CF-Connecting-IP"))
 	defer srv.Close()
 
 	resp, err := http.Post(srv.URL+"/turn-creds", "application/json", nil)
@@ -150,34 +149,49 @@ func TestTurnCredsAndMailboxHandlers(t *testing.T) {
 		t.Fatalf("expected 429 after rate limit, got %d", r.StatusCode)
 	}
 
-	// Mailbox rejects non-object JSON poison, accepts valid JSON object, and respects trusted proxy IP header.
-	badReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/mailbox/"+validSlot, strings.NewReader(`123`))
-	badReq.Header.Set("CF-Connecting-IP", "198.51.100.10")
-	badResp, err := http.DefaultClient.Do(badReq)
+	// Sealed 6-char room code slot: POST -> GET -> DELETE respecting trusted proxy header.
+	postReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/code/"+validSlot, strings.NewReader(`{"v":1,"n":"abcd","c":"efgh"}`))
+	postReq.Header.Set("CF-Connecting-IP", "198.51.100.10")
+	postResp, err := http.DefaultClient.Do(postReq)
 	if err != nil {
 		t.Fatal(err)
 	}
-	badResp.Body.Close()
-	if badResp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("expected 400 on primitive JSON mailbox body, got %d", badResp.StatusCode)
+	postResp.Body.Close()
+	if postResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on code POST, got %d", postResp.StatusCode)
 	}
-
-	okReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/mailbox/"+validSlot, strings.NewReader(`{"fromPeerId":"p1","roomSlot":"s1"}`))
-	okReq.Header.Set("CF-Connecting-IP", "198.51.100.10")
-	okResp, err := http.DefaultClient.Do(okReq)
+	// A live slot is never overwritten by a second writer.
+	dupResp, err := http.Post(srv.URL+"/code/"+validSlot, "application/json", strings.NewReader(`{"v":2}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	okResp.Body.Close()
-	if okResp.StatusCode != http.StatusOK {
-		t.Fatalf("expected 200 on valid mailbox POST, got %d", okResp.StatusCode)
+	dupResp.Body.Close()
+	if dupResp.StatusCode != http.StatusConflict {
+		t.Fatalf("expected 409 on overwriting a live code slot, got %d", dupResp.StatusCode)
 	}
-	getResp, err := http.Get(srv.URL + "/mailbox/" + validSlot + "?after=0")
+	getResp, err := http.Get(srv.URL + "/code/" + validSlot)
 	if err != nil {
 		t.Fatal(err)
 	}
 	getResp.Body.Close()
 	if getResp.StatusCode != http.StatusOK {
-		t.Fatalf("expected 200 on mailbox GET, got %d", getResp.StatusCode)
+		t.Fatalf("expected 200 on code GET, got %d", getResp.StatusCode)
+	}
+	delReq, _ := http.NewRequest(http.MethodDelete, srv.URL+"/code/"+validSlot, nil)
+	delResp, err := http.DefaultClient.Do(delReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delResp.Body.Close()
+	if delResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on code DELETE, got %d", delResp.StatusCode)
+	}
+	goneResp, err := http.Get(srv.URL + "/code/" + validSlot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	goneResp.Body.Close()
+	if goneResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 after code DELETE, got %d", goneResp.StatusCode)
 	}
 }

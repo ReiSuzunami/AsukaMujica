@@ -1,0 +1,33 @@
+/// Listen Together "pick songs" mode: the room queue's "+ Add songs" sends the user to
+/// Search and remembers which tab to return to once they are done.
+pub struct ListenPick {
+  active: bool = false
+  /// Tab that was showing under Now Playing when picking started.
+  prevTab: int = 0
+  /// Bumped on every start so Search and pushed Detail screens react exactly once.
+  sessionTick: int = 0
+}
+
+pub fn startListenPick(prev: ListenPick, fromTab: int) -> ListenPick =
+  ListenPick(active: true, prevTab: fromTab, sessionTick: prev.sessionTick + 1)
+
+pub fn endListenPick(prev: ListenPick) -> ListenPick = ListenPick(sessionTick: prev.sessionTick)
+
+/// What to reopen once the whole utility stack (Settings and its sub-pages) is gone.
+pub struct UtilityReturnPlan {
+  nowPlaying: bool = false
+  listenSheet: bool = false
+}
+
+/// Restores the surfaces a Settings trip covered (`ctx`: "", "listen", "listen+np", "np"),
+/// skipping any that no longer make sense: Now Playing needs a track or a room, and the
+/// Listen Together sheet needs the experiment still on and no room handoff in flight.
+pub fn planUtilityReturn(ctx: string, hasTrack: bool, listenActive: bool, listenEnabled: bool, transitionIdle: bool) -> UtilityReturnPlan {
+  let parts = ctx.split("+")
+  return UtilityReturnPlan(
+    nowPlaying: parts.contains("np") && (hasTrack || listenActive),
+    // Turning the experiment off in Settings leaves the room asynchronously; requiring the
+    // switch (not just a still-active room) keeps the sheet from popping back mid-leave.
+    listenSheet: parts.contains("listen") && listenEnabled && transitionIdle,
+  )
+}

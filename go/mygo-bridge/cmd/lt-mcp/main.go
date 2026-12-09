@@ -200,7 +200,7 @@ func toolDefinitions() []map[string]any {
 	return []map[string]any{
 		{
 			"name":        "join_room",
-			"description": "Join a Listen Together room as a headless PQC guest peer using a mygo-music://lt/join?... invite URL.",
+			"description": "Join a Listen Together room as a headless PQC guest peer using a mygo-music://jam/join?... invite URL or 6-char room code.",
 			"inputSchema": map[string]any{
 				"type":     "object",
 				"required": []string{"joinUrl"},
@@ -251,7 +251,7 @@ func toolDefinitions() []map[string]any {
 }
 
 func runCLI() int {
-	joinURL := flag.String("join-url", os.Getenv("LT_JOIN_URL"), "optional mygo-music://lt/join?... URL to join immediately on startup")
+	joinURL := flag.String("join-url", os.Getenv("LT_JOIN_URL"), "optional mygo-music://jam/join?... URL or 6-char room code to join immediately on startup")
 	signalURL := flag.String("signal-url", os.Getenv("LT_SIGNAL_URL"), "optional signaling server override")
 	flag.Parse()
 

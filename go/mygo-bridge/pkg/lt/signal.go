@@ -19,14 +19,14 @@ import (
 	"github.com/pion/stun/v4"
 )
 
-// ParseJoinURL parses a mygo-music://lt/join?r=<secret>&p=<hostPeerId>[&s=<server>] invite link.
+// ParseJoinURL parses a mygo-music://jam/join?r=<secret>&p=<hostPeerId>[&s=<server>] invite link.
 func ParseJoinURL(raw string) (roomSecret []byte, hostPeerID string, serverURL string, err error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil {
 		// Never wrap url.Parse error: it echoes the raw invite URL containing room secret.
 		return nil, "", "", errors.New("invalid join url format")
 	}
-	if u.Scheme != "mygo-music" || u.Host != "lt" || strings.Trim(u.Path, "/") != "join" {
+	if u.Scheme != "mygo-music" || u.Host != "jam" || strings.Trim(u.Path, "/") != "join" {
 		return nil, "", "", errors.New("unsupported join url scheme or path")
 	}
 	q := u.Query()
@@ -46,15 +46,33 @@ func ParseJoinURL(raw string) (roomSecret []byte, hostPeerID string, serverURL s
 	return sec, pVal, sVal, nil
 }
 
-// FormatJoinURL builds a canonical invite deep link.
+// joinSignalURL is the server a full invite link names. Default-server links omit s=, so a
+// missing s= means DefaultSignalURL, never the guest's own custom-server override.
+func joinSignalURL(linkServer string) string {
+	if s := strings.TrimSpace(linkServer); s != "" {
+		return s
+	}
+	return DefaultSignalURL
+}
+
+// codeSignalURL is where a 6-char code is looked up: the guest's configured server, else the default.
+func codeSignalURL(override string) string {
+	if s := strings.TrimSpace(override); s != "" {
+		return s
+	}
+	return DefaultSignalURL
+}
+
+// FormatJoinURL builds a canonical Jam invite deep link.
 func FormatJoinURL(roomSecret []byte, hostPeerID, serverURL string) string {
 	v := url.Values{}
 	v.Set("r", base64.RawURLEncoding.EncodeToString(roomSecret))
 	v.Set("p", hostPeerID)
-	if strings.TrimSpace(serverURL) != "" {
-		v.Set("s", strings.TrimSpace(serverURL))
+	trimmed := strings.TrimRight(strings.TrimSpace(serverURL), "/")
+	if trimmed != "" && trimmed != DefaultSignalURL {
+		v.Set("s", trimmed)
 	}
-	return "mygo-music://lt/join?" + v.Encode()
+	return "mygo-music://jam/join?" + v.Encode()
 }
 
 type signalICEPayload struct {
@@ -250,7 +268,7 @@ func (r *RoomSession) establishOnce(ctx context.Context) (*PeerSession, error) {
 		r.mu.Lock()
 		pinnedGuest := r.admittedGuest
 		r.mu.Unlock()
-		sess, err := AcceptQUICOverICEWithInvites(hsCtx, agent, iceConn, r.Identity, r.RoomSecret, pinnedGuest, r.invitedGuestsSnapshot())
+		sess, err := AcceptQUICOverICE(hsCtx, agent, iceConn, r.Identity, r.RoomSecret, pinnedGuest)
 		hsCancel()
 		if err != nil {
 			_ = iceConn.Close()
@@ -258,10 +276,14 @@ func (r *RoomSession) establishOnce(ctx context.Context) (*PeerSession, error) {
 			return nil, err
 		}
 		r.mu.Lock()
-		if r.admittedGuest == "" {
+		firstAdmit := r.admittedGuest == ""
+		if firstAdmit {
 			r.admittedGuest = sess.RemotePeer
 		}
 		r.mu.Unlock()
+		if firstAdmit {
+			r.burnCodeAfterAdmit()
+		}
 		return sess, nil
 	}
 

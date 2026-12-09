@@ -54,3 +54,14 @@ test "NowPlaying cover, morph, pull-sheet, and motion wait math stay exact" {
   expect(pullSheetY(924.0, 0.0) == 924.0)
   expect(pullSheetY(924.0, 2000.0) == 0.0)
 }
+
+test "portrait transport row sits optically centred without moving the rows around it" {
+  // Above: 12 column gap - 2 time-row overlap + top inset; below: bottom inset + 12 gap + 12 slot inset + ~4.7 glyph inset.
+  let above = 12.0 - 2.0 + portraitTransportTopInset
+  let below = portraitTransportBottomInset + 12.0 + 12.0 + 4.7
+  expect(abs(above - below) <= 1.0)
+  // Same total as the former 8dp spacer and its extra 12dp gap: the action row and stage budget stay put.
+  expect(portraitTransportTopInset + portraitTransportBottomInset == 8.0 + 12.0)
+  // Lyrics mode lands the transport row where it always did (layout offset + transform shift).
+  expect(portraitTransportTopInset + (43.0 - portraitTransportTopInset - portraitControlsShift) == 43.0 - portraitControlsShift)
+}

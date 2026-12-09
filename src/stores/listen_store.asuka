@@ -1,5 +1,27 @@
 import mygo_core
+import platform/storage
 import std/json
+
+let savedListenNickname = storage.Value("listenNickname", "")
+let savedListenServerUrl = storage.Value("listenServerUrl", "")
+
+pub fn loadListenNickname() -> string = savedListenNickname.value.trim()
+pub fn saveListenNickname(name: string) { let clean = name.trim().slice(0, 24); savedListenNickname.value = clean; storage.flush() }
+pub fn loadListenServerUrl() -> string = savedListenServerUrl.value.trim()
+pub fn saveListenServerUrl(url: string) { savedListenServerUrl.value = url.trim(); storage.flush() }
+pub fn defaultListenServerHost() -> string = "jam.asuka-mujica.rei.ci"
+pub fn listenServerDisplayHost(raw: string) -> string {
+  let s = raw.trim().trimSuffix("/")
+  if s.isEmpty() { return defaultListenServerHost() }
+  if s.hasPrefix("https://", ignoreCase: true) { return s.byteSlice(8) }
+  if s.hasPrefix("http://", ignoreCase: true) { return s.byteSlice(7) }
+  return s
+}
+pub fn isValidListenServerUrl(raw: string) -> bool {
+  let s = raw.trim()
+  if s.isEmpty() { return true }
+  return (s.hasPrefix("https://", ignoreCase: true) || s.hasPrefix("http://", ignoreCase: true)) && s.count() > 10 && !s.contains(" ")
+}
 
 /// Default idle ListenState before joining or hosting a Listen Together room.
 pub fn idleListenState() -> mygo_core.ListenState = mygo_core.ListenState(
@@ -9,6 +31,8 @@ pub fn idleListenState() -> mygo_core.ListenState = mygo_core.ListenState(
   status: "idle",
   peerId: "",
   remotePeerId: "",
+  remoteNickname: "",
+  roomCode: "",
   joinUrl: "",
   guestPolicy: "full",
   phase: "empty",
@@ -17,6 +41,7 @@ pub fn idleListenState() -> mygo_core.ListenState = mygo_core.ListenState(
   lyricsJson: "",
   lyricsItemId: "",
   lyricsVersion: 0,
+  transition: "",
 )
 
 struct BatchAppendResponse {
@@ -54,6 +79,8 @@ pub fn formatListenBatchToast(res: mygo_core.CallResult, defaultAddedMsg: string
   return defaultAddedMsg
 }
 
+pub fn listenPickAddedMessage(title: string) -> string = tr.listenPickAddedToast(title: title)
+
 pub async fn listenCreateRoom(signalUrl: string) -> mygo_core.CallResult {
   do { let lt = try mygo_core.MyGoListen(); return try await lt.createRoom(signalUrl) }
   catch e { return failResult("internalError", e.message) }
@@ -61,11 +88,6 @@ pub async fn listenCreateRoom(signalUrl: string) -> mygo_core.CallResult {
 
 pub async fn listenJoinRoom(joinUrl: string, signalUrl: string) -> mygo_core.CallResult {
   do { let lt = try mygo_core.MyGoListen(); return try await lt.joinRoom(joinUrl, signalUrl) }
-  catch e { return failResult("internalError", e.message) }
-}
-
-pub async fn listenJoinFriendRoom(roomSlot: string, hostPeerId: string, signalUrl: string) -> mygo_core.CallResult {
-  do { let lt = try mygo_core.MyGoListen(); return try await lt.joinFriendRoom(roomSlot, hostPeerId, signalUrl) }
   catch e { return failResult("internalError", e.message) }
 }
 
@@ -96,85 +118,14 @@ pub async fn listenAppendFilteredBatch(qTracks: [mygo_core.QueueTrack], shuffled
   return await listenAppendBatch(batch)
 }
 
+pub fn listenSetNickname(nickname: string) {
+  do { let lt = try mygo_core.MyGoListen(); try lt.setNickname(nickname.trim().slice(0, 24)) }
+  catch _ {}
+}
+
 pub fn listenCurrentState() -> mygo_core.ListenState {
   do { let lt = try mygo_core.MyGoListen(); return try lt.currentState() }
   catch _ { return idleListenState() }
-}
-
-pub struct ListenFriend {
-  pub peerId: string = ""
-  pub nickname: string = ""
-  pub addedAtMs: int = 0
-}
-
-pub struct ListenFriendInvite {
-  pub inviteId: string = ""
-  pub fromPeerId: string = ""
-  pub roomSlot: string = ""
-  pub hostPeerId: string = ""
-  pub serverUrl: string = ""
-  pub sentAtMs: int = 0
-}
-
-pub fn inviteKey(inv: ListenFriendInvite) -> string =
-  if !inv.inviteId.isEmpty() { inv.inviteId } else { "{inv.fromPeerId}|{inv.roomSlot}|{inv.sentAtMs}" }
-
-pub fn pickNextPendingInvite(
-  invites: [ListenFriendInvite],
-  friends: [ListenFriend],
-  handledKeys: [string],
-) -> ListenFriendInvite? {
-  var chosen: ListenFriendInvite? = none
-  for inv in invites {
-    let key = inviteKey(inv)
-    if !handledKeys.contains(key) && !inv.roomSlot.isEmpty() && !inv.hostPeerId.isEmpty() && friends.any(f => f.peerId == inv.fromPeerId) {
-      chosen = inv
-    }
-  }
-  return chosen
-}
-
-struct PollInvitesResp {
-  seq: int = 0
-  timedOut: bool = false
-  invites: [ListenFriendInvite] = []
-}
-
-pub async fn listenLocalPeerId() -> string {
-  do { let lt = try mygo_core.MyGoListen(); return try await lt.localPeerId() }
-  catch _ { return "" }
-}
-
-pub fn listenListFriends() -> [ListenFriend] {
-  do {
-    let lt = try mygo_core.MyGoListen()
-    let raw = try lt.listFriends()
-    return (try? json.decode<[ListenFriend]>(raw)) ?? []
-  } catch _ { return [] }
-}
-
-pub async fn listenAddFriend(peerId: string, nickname: string) -> mygo_core.CallResult {
-  do { let lt = try mygo_core.MyGoListen(); return try await lt.addFriend(peerId, nickname) }
-  catch e { return failResult("internalError", e.message) }
-}
-
-pub async fn listenRemoveFriend(peerId: string) -> mygo_core.CallResult {
-  do { let lt = try mygo_core.MyGoListen(); return try await lt.removeFriend(peerId) }
-  catch e { return failResult("internalError", e.message) }
-}
-
-pub async fn listenInviteFriend(peerId: string, signalUrl: string) -> mygo_core.CallResult {
-  do { let lt = try mygo_core.MyGoListen(); return try await lt.inviteFriend(peerId, signalUrl) }
-  catch e { return failResult("internalError", e.message) }
-}
-
-pub async fn listenPollFriendInvites(signalUrl: string, afterSeq: int) -> PollInvitesResp? {
-  do {
-    let lt = try mygo_core.MyGoListen()
-    let r = try await lt.pollFriendInvites(signalUrl, afterSeq)
-    if !r.ok { return none }
-    return try? json.decode<PollInvitesResp>(r.data)
-  } catch _ { return none }
 }
 
 pub async fn listenWatchState(onState: fn(mygo_core.ListenState)) {

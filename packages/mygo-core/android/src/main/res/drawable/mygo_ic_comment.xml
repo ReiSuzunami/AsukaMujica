@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Material Symbols Rounded "chat_bubble" (outlined, weight 400, opsz 24; Apache 2.0) with two left-aligned
+     round-capped lines inside, from its 960 grid scaled onto the 24dp viewport. Optically sized for the
+     Now Playing action row: the closed frame is inset to 680 x 540 (17 x 13.5dp, tail to -180) instead of
+     the stock 800 x 640 so it reads the same size as the open-line playlist / download glyphs beside it;
+     strokes stay 80 (2dp) and corner radii 80, and the glyph is nudged 20 down (translateY 24.5) so its
+     visual center sits on the 12dp axis. White: MyGoIconView tints it. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24"
+    android:autoMirrored="true">
+    <group
+        android:scaleX="0.025"
+        android:scaleY="0.025"
+        android:translateY="24.5">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M300-280l-92 92q-19 19-43.5 8.5T140-217v-523q0-33 23.5-56.5T220-820h520q33 0 56.5 23.5T820-740v380q0 33-23.5 56.5T740-280H300Zm-34-80h474v-380H220v425l46-45Z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M350-650h260q17 0 28.5 11.5T650-610q0 17-11.5 28.5T610-570H350q-17 0-28.5-11.5T310-610q0-17 11.5-28.5T350-650Zm0 120h120q17 0 28.5 11.5T510-490q0 17-11.5 28.5T470-450H350q-17 0-28.5-11.5T310-490q0-17 11.5-28.5T350-530Z" />
+    </group>
+</vector>

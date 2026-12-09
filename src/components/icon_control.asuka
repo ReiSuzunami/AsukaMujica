@@ -4,7 +4,7 @@ import ../theme
 
 component ControlGlyph(symbol: string, tint: Color, fgHex: string, dim: bool, glyphSize: float, glyphScale: float = 1.0, offsetX: float = 0.0, offsetY: float = 0.0) {
   View { opacity: if dim { 0.38 } else { 1.0 }; transform: Transform(x: offsetX, y: offsetY, scale: glyphScale)
-    if ["lyrics", "shuffle", "sequence", "repeat", "repeat.1", "repeat_one", "queue_add", "album", "music_note", "headphones", "bluetooth"].contains(symbol) {
+    if ["lyrics", "shuffle", "sequence", "repeat", "repeat.1", "repeat_one", "queue_add", "album", "music_note", "headphones", "bluetooth", "comment", "queue_music"].contains(symbol) {
       mygo_core.MyGoIcon { name: symbol; sizeDp: glyphSize; width: glyphSize; height: glyphSize; color: fgHex; label: "" }
     } else { Symbol(symbol) { color: tint; width: glyphSize; height: glyphSize } }
   }

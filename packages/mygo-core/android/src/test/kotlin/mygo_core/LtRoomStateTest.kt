@@ -291,4 +291,62 @@ class LtRoomStateTest {
         assertNotNull(validPause)
         assertTrue(validPause!!.ok)
     }
+
+    @Test
+    fun seedInitialKeepsPlayingPositionMidSong() {
+        val seq = LtSequencer()
+        val snap = seq.seedInitial(item("seed"), positionMs = 83_000L, paused = false, nowMonoMs = 1_000L)
+        assertEquals(listOf("seed"), snap.items.map { it.itemId })
+        assertEquals("seed", snap.currentItemId)
+        assertEquals(1L, snap.rev)
+        assertEquals(1L, snap.playRev)
+        assertEquals(LtPhase.PREPARING, snap.phase)
+        assertEquals(83_000L, snap.positionMs)
+        assertFalse(snap.paused)
+        assertEquals(1_000L, snap.positionAtMonoMs)
+        assertNull(snap.blob)
+        assertEquals("seed", seq.pq.currentItemId)
+        assertEquals(1, seq.pq.size)
+    }
+
+    @Test
+    fun seedInitialPausedAtZeroClampsNegativePosition() {
+        val seq = LtSequencer()
+        val snap = seq.seedInitial(item("seed"), positionMs = -50L, paused = true, nowMonoMs = 7L)
+        assertEquals(0L, snap.positionMs)
+        assertTrue(snap.paused)
+        assertEquals(LtPhase.PREPARING, snap.phase)
+    }
+
+    @Test
+    fun seedInitialSourceReadyPreservesPositionAndPausedState() {
+        val blob = LtBlobMeta("b_seed", 1_000L, "audio/mpeg")
+        val playing = LtSequencer()
+        val s1 = playing.seedInitial(item("seed", peer = "host"), positionMs = 42_000L, paused = false, nowMonoMs = 100L)
+        val ready = playing.onSourceReady("host", "seed", s1.playRev, blob, roomNowMs = 900L)
+        assertNotNull(ready)
+        assertEquals(LtPhase.PLAYING, ready!!.phase)
+        assertEquals(42_000L, ready.positionMs)
+        assertFalse(ready.paused)
+        assertEquals(900L, ready.positionAtMonoMs)
+
+        val paused = LtSequencer()
+        val s2 = paused.seedInitial(item("seed", peer = "host"), positionMs = 0L, paused = true, nowMonoMs = 100L)
+        val ready2 = paused.onSourceReady("host", "seed", s2.playRev, blob, roomNowMs = 900L)
+        assertNotNull(ready2)
+        assertEquals(0L, ready2!!.positionMs)
+        assertTrue(ready2.paused)
+        // A later append must not hijack the seeded current item.
+        val app = paused.commitAppend(listOf(item("next")), fromGuest = true, roomNowMs = 1_000L)
+        assertEquals("seed", app.snapshot!!.currentItemId)
+    }
+
+    @Test
+    fun shortCodesResolveBeforeJoiningWhileFullLinksGoStraightIn() {
+        assertTrue(mygo_core.listen.LtBridgeClient.isShortCode("ABC-DEF"))
+        assertTrue(mygo_core.listen.LtBridgeClient.isShortCode("abc def"))
+        assertFalse(mygo_core.listen.LtBridgeClient.isShortCode("mygo-music://jam/join?r=x&p=y"))
+        assertFalse(mygo_core.listen.LtBridgeClient.isShortCode("https://jam.example.com/join"))
+        assertFalse(mygo_core.listen.LtBridgeClient.isShortCode("   "))
+    }
 }

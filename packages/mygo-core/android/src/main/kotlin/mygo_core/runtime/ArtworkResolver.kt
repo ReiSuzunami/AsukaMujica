@@ -66,6 +66,35 @@ internal class ArtworkResolver(
     }
 
     /**
+     * The cover [resolveArtworkFor] already cached for (pluginId, url, sizePx)
+     * under the plugin's CURRENT generation, or "": a local file check only,
+     * never a fetch, so a synchronous handoff (Listen Together entry/exit) can
+     * keep showing a cover the UI resolved before without a blank frame.
+     */
+    fun cachedArtworkFor(pluginId: String, url: String, sizePx: Long): String = try {
+        val targetPx = artworkBucketPx(sizePx, artworkMaxPx)
+        val expanded = expandSize(url, targetPx)
+        val gen = sessionGen(pluginId)
+        when {
+            expanded.isEmpty() -> ""
+            expanded.toHttpUrlOrNull() == null ->
+                artworkLocalPathFor(expanded, pluginId, gen, listOf(File(cacheDir, ARTWORK_DIR)), pluginDir(pluginId), pluginsDir)
+            else -> {
+                val key = sha256("$expanded|$pluginId|$gen|$targetPx")
+                cache.cachedArtwork(pluginId, key) ?: File(artworkGenDir(File(cacheDir, ARTWORK_DIR), pluginId, gen), key)
+                    .takeIf { it.isFile && it.length() > 0L }?.absolutePath?.also { cache.rememberArtwork(pluginId, key, it) }.orEmpty()
+            }
+        }
+    } catch (t: Throwable) {
+        ""
+    }
+
+    private fun expandSize(url: String, targetPx: Int): String = url.trim()
+        .replace("{size}", targetPx.toString())
+        .replace("%7Bsize%7D", targetPx.toString())
+        .replace("%7bsize%7d", targetPx.toString())
+
+    /**
      * Fetches url (its {size} placeholder expanded to the size's bucket) with
      * the plugin's image requestHeaders and returns a local file path, cached
      * per (url, plugin, session generation, size bucket) in that plugin's and
@@ -85,10 +114,7 @@ internal class ArtworkResolver(
     suspend fun resolveArtworkFor(pluginId: String, url: String, sizePx: Long, sessionGen: Long?): String =
         withContext(Dispatchers.IO) {
             val targetPx = artworkBucketPx(sizePx, artworkMaxPx)
-            val expanded = url.trim()
-                .replace("{size}", targetPx.toString())
-                .replace("%7Bsize%7D", targetPx.toString())
-                .replace("%7bsize%7d", targetPx.toString())
+            val expanded = expandSize(url, targetPx)
             if (expanded.isEmpty()) return@withContext ""
             val gen = sessionGen(pluginId)
             if (sessionGen != null && sessionGen != gen) return@withContext ""

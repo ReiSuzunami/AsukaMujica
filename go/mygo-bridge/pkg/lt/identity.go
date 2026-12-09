@@ -55,15 +55,6 @@ func RoomSlot(roomSecret []byte) string {
 	return base64.RawURLEncoding.EncodeToString(h.Sum(nil))
 }
 
-// MailboxSlot computes the untrusted foreground invite mailbox key:
-// base64url_nopad(SHA-256("lt-mailbox-v1:" || peerID)).
-func MailboxSlot(peerID string) string {
-	h := sha256.New()
-	h.Write([]byte("lt-mailbox-v1:"))
-	h.Write([]byte(peerID))
-	return base64.RawURLEncoding.EncodeToString(h.Sum(nil))
-}
-
 // AdmissionMAC computes HMAC-SHA256(roomSecret, ExportKeyingMaterial("lt-admit-v1", nil, 32)).
 func AdmissionMAC(roomSecret []byte, cs tls.ConnectionState) ([]byte, error) {
 	ekm, err := cs.ExportKeyingMaterial(admitLabel, nil, 32)
@@ -87,15 +78,6 @@ func VerifyAdmissionMAC(roomSecret []byte, cs tls.ConnectionState, got []byte) b
 // GenerateIdentity creates a new ephemeral peer identity for the requested algorithm
 // ("mldsa44" or "ed25519") along with a self-signed X.509 leaf certificate.
 func GenerateIdentity(alg string) (*Identity, error) {
-	return GenerateIdentityFromSeed(alg, nil)
-}
-
-// GenerateIdentityFromSeed derives a deterministic peer identity from a 32-byte seed when provided
-// (Phase 2 accountless persistent identity), or generates a fresh ephemeral identity if seed is nil.
-func GenerateIdentityFromSeed(alg string, seed []byte) (*Identity, error) {
-	if len(seed) != 0 && len(seed) != 32 {
-		return nil, fmt.Errorf("identity seed must be 32 bytes, got %d", len(seed))
-	}
 	var (
 		priv   crypto.Signer
 		pub    crypto.PublicKey
@@ -103,15 +85,7 @@ func GenerateIdentityFromSeed(alg string, seed []byte) (*Identity, error) {
 	)
 	switch alg {
 	case AlgMLDSA44:
-		var (
-			sk  *mldsa.PrivateKey
-			err error
-		)
-		if len(seed) == 32 {
-			sk, err = mldsa.NewPrivateKey(mldsa.MLDSA44(), seed)
-		} else {
-			sk, err = mldsa.GenerateKey(mldsa.MLDSA44())
-		}
+		sk, err := mldsa.GenerateKey(mldsa.MLDSA44())
 		if err != nil {
 			return nil, fmt.Errorf("generate mldsa44 key: %w", err)
 		}
@@ -119,17 +93,11 @@ func GenerateIdentityFromSeed(alg string, seed []byte) (*Identity, error) {
 		pub = sk.PublicKey()
 		rawPub = sk.PublicKey().Bytes()
 	case AlgEd25519:
-		if len(seed) == 32 {
-			sk := ed25519.NewKeyFromSeed(seed)
-			pk := sk.Public().(ed25519.PublicKey)
-			priv, pub, rawPub = sk, pk, []byte(pk)
-		} else {
-			pk, sk, err := ed25519.GenerateKey(rand.Reader)
-			if err != nil {
-				return nil, fmt.Errorf("generate ed25519 key: %w", err)
-			}
-			priv, pub, rawPub = sk, pk, []byte(pk)
+		pk, sk, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			return nil, fmt.Errorf("generate ed25519 key: %w", err)
 		}
+		priv, pub, rawPub = sk, pk, []byte(pk)
 	default:
 		return nil, fmt.Errorf("unsupported identity algorithm %q", alg)
 	}

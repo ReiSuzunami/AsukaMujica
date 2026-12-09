@@ -39,10 +39,12 @@ internal class Loaded(
     var offlineTreeUri: String? = null,
     val gainDb: Double = 0.0,
     val peak: Double = 0.0,
+    /** The resolved stream is HLS/DASH (a live/segmented stream a Listen room cannot share). */
+    val adaptive: Boolean = false,
 ) {
     fun withLoadGen(gen: Long): Loaded = Loaded(
         track, ctx.copy(loadGen = gen), artworkPath, playedReported, relayInstanceId,
-        started = false, offlineTreeUri = offlineTreeUri, gainDb = gainDb, peak = peak,
+        started = false, offlineTreeUri = offlineTreeUri, gainDb = gainDb, peak = peak, adaptive = adaptive,
     )
 }
 
@@ -166,6 +168,7 @@ internal class PlaybackStreamResolver(
                 relayInstanceId = stream.relayInstanceId,
                 gainDb = stream.gainDb,
                 peak = stream.peak,
+                adaptive = stream.adaptive,
             )
             handedOff = true
             loader.handOff(loaded, source, startPositionMs)
@@ -304,6 +307,7 @@ internal class PlaybackStreamResolver(
                 relayInstanceId = stream.relayInstanceId,
                 gainDb = stream.gainDb,
                 peak = stream.peak,
+                adaptive = stream.adaptive,
             )
             kept = true
             StandbyResolved(loaded, source, item, if (artPath.isEmpty()) artwork else null)

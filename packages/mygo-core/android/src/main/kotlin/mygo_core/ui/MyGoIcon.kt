@@ -19,7 +19,7 @@ object MyGoIconSpec {
     /** The canonical icon names (each a `mygo_ic_<name>` drawable). */
     val NAMES: List<String> = listOf(
         "lyrics", "shuffle", "sequence", "repeat", "repeat_one", "queue_add", "album", "music_note",
-        "headphones", "bluetooth",
+        "headphones", "bluetooth", "comment", "queue_music",
     )
 
     private val ALIASES = mapOf(
@@ -125,6 +125,8 @@ class MyGoIconView(context: Context) : View(context) {
             "music_note" -> R.drawable.mygo_ic_music_note
             "headphones" -> R.drawable.mygo_ic_headphones
             "bluetooth" -> R.drawable.mygo_ic_bluetooth
+            "comment" -> R.drawable.mygo_ic_comment
+            "queue_music" -> R.drawable.mygo_ic_queue_music
             else -> return null
         }
         return ContextCompat.getDrawable(context, id)

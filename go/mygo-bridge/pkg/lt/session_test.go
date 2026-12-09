@@ -30,10 +30,11 @@ func TestJoinURLRoundTripAndValidation(t *testing.T) {
 	}
 
 	for _, bad := range []string{
-		"https://evil.example/lt/join?r=abc&p=" + id.PeerID,
-		"mygo-music://lt/join?r=short&p=" + id.PeerID,
-		"mygo-music://lt/join?r=MDEyMzQ1Njc4OWFiY2RlZg",
-		"mygo-music://lt/join?r=MDEyMzQ1Njc4OWFiY2RlZg&p=tooshort",
+		"https://evil.example/jam/join?r=abc&p=" + id.PeerID,
+		"mygo-music://lt/join?r=MDEyMzQ1Njc4OWFiY2RlZg&p=" + id.PeerID,
+		"mygo-music://jam/join?r=short&p=" + id.PeerID,
+		"mygo-music://jam/join?r=MDEyMzQ1Njc4OWFiY2RlZg",
+		"mygo-music://jam/join?r=MDEyMzQ1Njc4OWFiY2RlZg&p=tooshort",
 	} {
 		if _, _, _, err := ParseJoinURL(bad); err == nil {
 			t.Errorf("expected ParseJoinURL to reject %q", bad)

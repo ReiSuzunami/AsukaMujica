@@ -1,0 +1,20 @@
+import ../theme
+
+/// A one-line label that fades out, swaps and fades back in when its value changes (effects
+/// weight, no movement), so a relabel such as a source name ↔ "Listen Together" never snaps.
+pub component FadeSwapText(value: string) {
+  prop font: Font = .body
+  prop color: Color = .label
+  prop centered = false
+  let env = environment()
+  state shown = peek(value)
+  state alpha = 1.0
+  task(value) {
+    if value != shown {
+      await animate(theme.motion(theme.effectsFast, env.reduceMotion)) { alpha = 0.0 }
+      shown = value
+    }
+    animate(theme.motion(theme.effectsDefault, env.reduceMotion)) { alpha = 1.0 }
+  }
+  Text(shown) { lines: 1; font: font; color: color; opacity: alpha; textAlign: if centered { .center } else { .start } }
+}
