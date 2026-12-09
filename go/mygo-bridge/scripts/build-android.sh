@@ -70,7 +70,9 @@ use (
 )
 EOF
 
-for ABI in $ABIS; do
+build_one_abi() {
+  local ABI="$1"
+  local GOARCH GOARM CC
   case "$ABI" in
     arm64-v8a)
       GOARCH="arm64"
@@ -89,18 +91,18 @@ for ABI in $ABIS; do
       ;;
     *)
       echo "error: unsupported ABI $ABI" >&2
-      exit 1
+      return 1
       ;;
   esac
 
   if [[ ! -x "$CC" ]]; then
     echo "error: NDK compiler not found at $CC" >&2
-    exit 1
+    return 1
   fi
 
-  DEST_DIR="$OUT_JNILIBS/$ABI"
+  local DEST_DIR="$OUT_JNILIBS/$ABI"
   mkdir -p "$DEST_DIR"
-  OUT_SO="$DEST_DIR/libmygoplugin.so"
+  local OUT_SO="$DEST_DIR/libmygoplugin.so"
 
   echo "==> Building libmygoplugin.so for $ABI (GOARCH=$GOARCH)"
   env \
@@ -122,25 +124,51 @@ for ABI in $ABIS; do
     fi
   fi
 
+  local SIZE_H
   SIZE_H="$(ls -lh "$OUT_SO" | awk '{print $5}')"
   echo "    Built $OUT_SO ($SIZE_H)"
 
   if [[ -x "$READELF" ]]; then
     echo "    Verifying 16KB (0x4000) ELF LOAD segment alignment:"
+    local LOAD_LINES BAD_ALIGN
     LOAD_LINES="$("$READELF" -lW "$OUT_SO" | grep -E '^[[:space:]]*LOAD[[:space:]]')"
     if [[ -z "$LOAD_LINES" ]]; then
       echo "error: no ELF LOAD segments found in $OUT_SO" >&2
-      exit 1
+      return 1
     fi
     echo "$LOAD_LINES"
     BAD_ALIGN="$(echo "$LOAD_LINES" | awk '{ if ($NF != "0x4000") print $0 }')"
     if [[ -n "$BAD_ALIGN" ]]; then
       echo "error: non-16KB LOAD alignment detected in $OUT_SO:" >&2
       echo "$BAD_ALIGN" >&2
-      exit 1
+      return 1
     fi
   else
     echo "error: llvm-readelf not found at $READELF; cannot assert 16KB alignment" >&2
-    exit 1
+    return 1
   fi
-done
+}
+
+ABI_LIST=($ABIS)
+if [[ "${#ABI_LIST[@]}" -le 1 ]]; then
+  for ABI in "${ABI_LIST[@]}"; do
+    build_one_abi "$ABI"
+  done
+else
+  PIDS=()
+  for ABI in "${ABI_LIST[@]}"; do
+    build_one_abi "$ABI" > "$WORK_TMP/$ABI.log" 2>&1 &
+    PIDS+=("$!")
+  done
+  STATUS=0
+  for i in "${!ABI_LIST[@]}"; do
+    ABI="${ABI_LIST[$i]}"
+    if ! wait "${PIDS[$i]}"; then
+      STATUS=1
+    fi
+    cat "$WORK_TMP/$ABI.log"
+  done
+  if [[ "$STATUS" -ne 0 ]]; then
+    exit "$STATUS"
+  fi
+fi

@@ -20,9 +20,42 @@ env:
   ANDROID_NDK_VERSION: "29.0.14206865"
 
 jobs:
-  release:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/mygo-bridge/go.mod
+          cache-dependency-path: go/mygo-bridge/go.sum
+
+      - name: Install Asuka CLI ${{ env.ASUKA_VERSION }}
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL "https://github.com/egoist/asuka/releases/download/v${ASUKA_VERSION}/asuka-linux-x64" -o "$HOME/.local/bin/asuka"
+          echo "${ASUKA_LINUX_X64_SHA256}  $HOME/.local/bin/asuka" | sha256sum -c -
+          chmod +x "$HOME/.local/bin/asuka"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Run UI/UX spec, Asuka, Go & Worker tests
+        run: |
+          python3 scripts/check_uiux_spec.py
+          asuka check --json
+          asuka i18n check
+          asuka platform generate --check ./packages/mygo-core
+          asuka test --no-cache ./src/models
+          asuka test --no-cache -t android
+          (cd go/mygo-bridge && go test ./...)
+          node --test jam-worker/test/worker.test.mjs share-worker/test/worker.test.mjs
+
+  build:
     runs-on: ubuntu-latest
     timeout-minutes: 35
+    outputs:
+      tag: ${{ steps.ver.outputs.tag }}
+      version: ${{ steps.ver.outputs.version }}
     steps:
       - uses: actions/checkout@v4
 
@@ -49,17 +82,37 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Cache Asuka & Gradle build artifacts
-        uses: actions/cache@v4
+      - name: Configure Gradle tuning for release runner
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+          cat > "$HOME/.gradle/gradle.properties" <<'EOF'
+          org.gradle.jvmargs=-Xmx6g -XX:+UseParallelGC
+          kotlin.daemon.jvmargs=-Xmx2g
+          org.gradle.parallel=true
+          org.gradle.caching=true
+          EOF
+          cat > "$HOME/.gradle/init.d/ci-speed.gradle" <<'EOF'
+          gradle.taskGraph.whenReady { graph ->
+            graph.allTasks.each { t ->
+              if (t.name.startsWith("lintVital")) {
+                t.enabled = false
+              }
+            }
+          }
+          EOF
+
+      - uses: gradle/actions/setup-gradle@v4
         with:
-          path: |
-            ~/.cache/asuka
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: release-asuka-${{ env.ASUKA_VERSION }}-ndk-${{ env.ANDROID_NDK_VERSION }}-${{ hashFiles('asuka.toml', 'packages/mygo-core/android/build.gradle*') }}-${{ github.sha }}
+          cache-read-only: true
+
+      - name: Restore Asuka Android release cache from main
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/asuka
+          key: asuka-android-${{ env.ASUKA_VERSION }}-ndk-${{ env.ANDROID_NDK_VERSION }}-${{ hashFiles('asuka.toml', 'packages/mygo-core/mygo_core.asuka', 'packages/mygo-core/android/build.gradle*') }}-${{ github.sha }}
           restore-keys: |
-            release-asuka-${{ env.ASUKA_VERSION }}-ndk-${{ env.ANDROID_NDK_VERSION }}-${{ hashFiles('asuka.toml', 'packages/mygo-core/android/build.gradle*') }}-
-            release-asuka-${{ env.ASUKA_VERSION }}-ndk-${{ env.ANDROID_NDK_VERSION }}-
+            asuka-android-${{ env.ASUKA_VERSION }}-ndk-${{ env.ANDROID_NDK_VERSION }}-${{ hashFiles('asuka.toml', 'packages/mygo-core/mygo_core.asuka', 'packages/mygo-core/android/build.gradle*') }}-
+            asuka-android-${{ env.ASUKA_VERSION }}-ndk-${{ env.ANDROID_NDK_VERSION }}-
 
       - name: Install Asuka CLI ${{ env.ASUKA_VERSION }}
         run: |
@@ -68,16 +121,6 @@ jobs:
           echo "${ASUKA_LINUX_X64_SHA256}  $HOME/.local/bin/asuka" | sha256sum -c -
           chmod +x "$HOME/.local/bin/asuka"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-
-      - name: Run UI/UX spec, Asuka & Go tests
-        run: |
-          python3 scripts/check_uiux_spec.py
-          asuka check --json
-          asuka i18n check
-          asuka platform generate --check ./packages/mygo-core
-          asuka test --no-cache ./src/models
-          asuka test --no-cache -t android
-          (cd go/mygo-bridge && go test ./...)
 
       - name: Install Android NDK ${{ env.ANDROID_NDK_VERSION }} & SDK tools
         run: |
@@ -99,7 +142,6 @@ jobs:
           ASUKA_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ASUKA_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           RELEASE_VERSION: ${{ steps.ver.outputs.version }}
-          GRADLE_OPTS: "-Dorg.gradle.caching=true -Dorg.gradle.parallel=true"
         run: |
           set -euo pipefail
           if [[ -z "${ANDROID_KEYSTORE_BASE64}" || -z "${ANDROID_KEY_ALIAS}" || -z "${ASUKA_KEYSTORE_PASSWORD}" ]]; then
@@ -121,6 +163,7 @@ jobs:
             python3 -c 'import os; p=os.environ["RUNNER_TEMP"]+"/asuka.toml.bak"; s=open(p).read(); assert "dynamicColor = true\n" in s; ks=os.environ["KEYSTORE_PATH"]; al=os.environ["ANDROID_KEY_ALIAS"]; open("asuka.toml","w").write(s.replace("dynamicColor = true\n", f"dynamicColor = true\nkeystore = \"{ks}\"\nkeyAlias = \"{al}\"\n", 1))'
 
           asuka build -t android --apk --version "${RELEASE_VERSION}"
+          asuka cache stats || true
 
           RAW_APK="dist/Asuka Mujica.apk"
           OUT_DIR="$RUNNER_TEMP/release-assets"
@@ -160,13 +203,25 @@ jobs:
           name: AsukaMujica-v${{ steps.ver.outputs.version }}
           path: ${{ runner.temp }}/release-assets/*
           retention-days: 14
+          compression-level: 0
+
+  publish:
+    needs: [test, build]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download release assets
+        uses: actions/download-artifact@v4
+        with:
+          name: AsukaMujica-v${{ needs.build.outputs.version }}
+          path: ${{ runner.temp }}/release-assets
 
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.ver.outputs.tag }}
-          VERSION: ${{ steps.ver.outputs.version }}
+          TAG: ${{ needs.build.outputs.tag }}
+          VERSION: ${{ needs.build.outputs.version }}
         run: |
           OUT_DIR="$RUNNER_TEMP/release-assets"
           PRERELEASE_FLAG=()

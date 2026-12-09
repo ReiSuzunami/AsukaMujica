@@ -10,6 +10,7 @@ uncompressed native libraries (`extractNativeLibs=false`), or DEFLATE-compresses
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import os
 import shutil
@@ -64,7 +65,7 @@ def repack_apk(
                 ctype = info.compress_type
             zi = zipfile.ZipInfo(name, date_time=FIXED_ZIP_TIME)
             zi.compress_type = ctype
-            level = 9 if ctype == zipfile.ZIP_DEFLATED else None
+            level = 6 if ctype == zipfile.ZIP_DEFLATED else None
             zout.writestr(zi, data, compress_type=ctype, compresslevel=level)
     if keep_abis is not None and packaged_abis != keep_abis:
         raise RuntimeError(f"ABI mismatch for {dst_apk.name}: expected {sorted(keep_abis)}, got {sorted(packaged_abis)}")
@@ -163,25 +164,25 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory(prefix="asuka-split-") as tmp:
         tmp_dir = Path(tmp)
-        # Universal APK
         uni_final = args.out_dir / f"{args.prefix}-v{args.version}-universal.apk"
-        if args.compress_native:
-            uni_raw = tmp_dir / "universal.raw.apk"
-            repack_apk(args.input, uni_raw, keep_abis=None, compress_native=True)
-            align_and_sign(uni_raw, uni_final, args.build_tools, args.keystore, args.key_alias, True)
-        else:
-            shutil.copy2(args.input, uni_final)
-            subprocess.check_call([str(args.build_tools / "zipalign"), "-c", "-P", "16", "4", str(uni_final)])
-            subprocess.check_call([str(args.build_tools / "apksigner"), "verify", "--print-certs", str(uni_final)])
-        outputs.append(uni_final)
-
-        # Per-ABI APKs
+        tasks: list[tuple[Path, set[str] | None, str]] = [(uni_final, None, "universal")]
         for abi in split_abis:
-            abi_raw = tmp_dir / f"{abi}.raw.apk"
-            abi_final = args.out_dir / f"{args.prefix}-v{args.version}-{abi}.apk"
-            repack_apk(args.input, abi_raw, keep_abis={abi}, compress_native=args.compress_native)
-            align_and_sign(abi_raw, abi_final, args.build_tools, args.keystore, args.key_alias, args.compress_native)
-            outputs.append(abi_final)
+            tasks.append((args.out_dir / f"{args.prefix}-v{args.version}-{abi}.apk", {abi}, abi))
+
+        def build_one(final_apk: Path, keep_abis: set[str] | None, tag: str) -> Path:
+            if keep_abis is None and not args.compress_native:
+                shutil.copy2(args.input, final_apk)
+                subprocess.check_call([str(args.build_tools / "zipalign"), "-c", "-P", "16", "4", str(final_apk)])
+                subprocess.check_call([str(args.build_tools / "apksigner"), "verify", "--print-certs", str(final_apk)])
+                return final_apk
+            raw_apk = tmp_dir / f"{tag}.raw.apk"
+            repack_apk(args.input, raw_apk, keep_abis=keep_abis, compress_native=args.compress_native)
+            align_and_sign(raw_apk, final_apk, args.build_tools, args.keystore, args.key_alias, args.compress_native)
+            return final_apk
+
+        with ThreadPoolExecutor(max_workers=len(tasks)) as pool:
+            futures = [pool.submit(build_one, final_apk, keep_abis, tag) for final_apk, keep_abis, tag in tasks]
+            outputs = [f.result() for f in futures]
 
     sums_path = args.out_dir / "SHA256SUMS.txt"
     lines = [f"{sha256_file(p)}  {p.name}\n" for p in outputs]

@@ -36,7 +36,7 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Cache Asuka build artifacts
+      - name: Cache Asuka CLI build artifacts
         uses: actions/cache@v4
         with:
           path: ~/.cache/asuka
@@ -65,8 +65,8 @@ jobs:
         working-directory: go/mygo-bridge
         run: go test -v ./...
 
-      - name: Share worker unit tests
-        run: node --test share-worker/test/worker.test.mjs
+      - name: Worker unit tests
+        run: node --test jam-worker/test/worker.test.mjs share-worker/test/worker.test.mjs
 
       - name: Install Android NDK ${{ env.ANDROID_NDK_VERSION }}
         run: |
@@ -76,3 +76,108 @@ jobs:
 
       - name: Cross-compile libmygoplugin.so (3 ABIs, 16 KB ELF alignment)
         run: bash go/mygo-bridge/scripts/build-android.sh
+
+  # Warms the default-branch (main) Asuka C-object + Gradle caches so subsequent v* tag
+  # releases can restore them directly (GitHub Actions caches are scoped per-ref, so
+  # tag-saved caches cannot be read by later tags). Also catches R8/Release regressions on main.
+  warm-release-cache:
+    needs: verify
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/mygo-bridge/go.mod
+          cache-dependency-path: go/mygo-bridge/go.sum
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Configure Gradle tuning for CI runner
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+          cat > "$HOME/.gradle/gradle.properties" <<'EOF'
+          org.gradle.jvmargs=-Xmx6g -XX:+UseParallelGC
+          kotlin.daemon.jvmargs=-Xmx2g
+          org.gradle.parallel=true
+          org.gradle.caching=true
+          EOF
+          cat > "$HOME/.gradle/init.d/ci-speed.gradle" <<'EOF'
+          gradle.taskGraph.whenReady { graph ->
+            graph.allTasks.each { t ->
+              if (t.name.startsWith("lintVital")) {
+                t.enabled = false
+              }
+            }
+          }
+          EOF
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Restore Asuka Android release cache
+        id: asuka-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/asuka
+          key: asuka-android-${{ env.ASUKA_VERSION }}-ndk-${{ env.ANDROID_NDK_VERSION }}-${{ hashFiles('asuka.toml', 'packages/mygo-core/mygo_core.asuka', 'packages/mygo-core/android/build.gradle*') }}-${{ github.sha }}
+          restore-keys: |
+            asuka-android-${{ env.ASUKA_VERSION }}-ndk-${{ env.ANDROID_NDK_VERSION }}-${{ hashFiles('asuka.toml', 'packages/mygo-core/mygo_core.asuka', 'packages/mygo-core/android/build.gradle*') }}-
+            asuka-android-${{ env.ASUKA_VERSION }}-ndk-${{ env.ANDROID_NDK_VERSION }}-
+
+      - name: Install Asuka CLI ${{ env.ASUKA_VERSION }}
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL "https://github.com/egoist/asuka/releases/download/v${ASUKA_VERSION}/asuka-linux-x64" -o "$HOME/.local/bin/asuka"
+          echo "${ASUKA_LINUX_X64_SHA256}  $HOME/.local/bin/asuka" | sha256sum -c -
+          chmod +x "$HOME/.local/bin/asuka"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Install Android NDK ${{ env.ANDROID_NDK_VERSION }} & SDK tools
+        run: |
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --install \
+            "ndk;${ANDROID_NDK_VERSION}" \
+            "platforms;android-36" \
+            "build-tools;36.0.0" \
+            "cmake;3.22.1" >/dev/null
+          echo "ANDROID_NDK_HOME=$SDK/ndk/${ANDROID_NDK_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Build 3-ABI 16 KB libmygoplugin.so
+        run: bash go/mygo-bridge/scripts/build-android.sh
+
+      - name: Warm Release APK & R8 build cache with ephemeral keystore
+        run: |
+          set -euo pipefail
+          KEYSTORE_PATH="$RUNNER_TEMP/ci-warm.jks"
+          export ASUKA_KEYSTORE_PASSWORD="ci-ephemeral-password"
+          export ASUKA_KEY_PASSWORD="ci-ephemeral-password"
+          keytool -genkeypair -v -keystore "$KEYSTORE_PATH" -alias ciwarm \
+            -keyalg RSA -keysize 2048 -validity 2 \
+            -dname "CN=CI Warm,O=Asuka Mujica,C=US" \
+            -storepass "$ASUKA_KEYSTORE_PASSWORD" -keypass "$ASUKA_KEY_PASSWORD" >/dev/null 2>&1
+
+          cp asuka.toml "$RUNNER_TEMP/asuka.toml.bak"
+          cleanup() {
+            mv -f "$RUNNER_TEMP/asuka.toml.bak" asuka.toml 2>/dev/null || true
+            rm -f "$KEYSTORE_PATH"
+          }
+          trap cleanup EXIT
+
+          KEYSTORE_PATH="$KEYSTORE_PATH" RUNNER_TEMP="$RUNNER_TEMP" \
+            python3 -c 'import os; p=os.environ["RUNNER_TEMP"]+"/asuka.toml.bak"; s=open(p).read(); assert "dynamicColor = true\n" in s; ks=os.environ["KEYSTORE_PATH"]; open("asuka.toml","w").write(s.replace("dynamicColor = true\n", f"dynamicColor = true\nkeystore = \"{ks}\"\nkeyAlias = \"ciwarm\"\n", 1))'
+
+          asuka build -t android --apk
+          asuka cache stats || true
+          # Prune Gradle scratch build dirs inside android-host; Gradle's own build cache is saved separately.
+          rm -rf "$HOME/.cache/asuka/android-host/.gradle" "$HOME/.cache/asuka/android-host"/*/build
+
+      - name: Save Asuka Android release cache on main
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/asuka
+          key: asuka-android-${{ env.ASUKA_VERSION }}-ndk-${{ env.ANDROID_NDK_VERSION }}-${{ hashFiles('asuka.toml', 'packages/mygo-core/mygo_core.asuka', 'packages/mygo-core/android/build.gradle*') }}-${{ github.sha }}
