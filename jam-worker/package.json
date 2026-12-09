@@ -1,0 +1,13 @@
+{
+  "name": "asuka-mujica-jam",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/worker.test.mjs",
+    "deploy": "cf deploy"
+  },
+  "devDependencies": {
+    "cf": "^1.0.0",
+    "wrangler": "^4.172.1"
+  }
+}

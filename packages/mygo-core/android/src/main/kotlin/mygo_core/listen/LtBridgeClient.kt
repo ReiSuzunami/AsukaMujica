@@ -104,6 +104,9 @@ internal object LtBridgeClient {
         return JSONObject(NativeBridge.ltCall("resolve_code", req.toString()))
     }
 
+    /** Blocking on-demand connection check (server, TURN, UDP): call off the main thread. */
+    fun diagnose(signalUrl: String): String = NativeBridge.ltCall("diagnose_server", JSONObject().put("signalUrl", signalUrl).toString())
+
     fun joinRoom(cacheDir: String, joinUrl: String, signalUrlOverride: String): JSONObject {
         val req = JSONObject().put("cacheDir", cacheDir).put("joinUrl", joinUrl)
             .apply { if (signalUrlOverride.isNotBlank()) put("signalUrl", signalUrlOverride) }

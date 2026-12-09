@@ -10,7 +10,7 @@
 | 路径 | 说明 |
 | --- | --- |
 | `GET /healthz` | 健康检查 |
-| `POST /turn-creds?slot=<slot>` | 返回公共 STUN 列表（配置 Cloudflare TURN Secret 后自动附带免费 1 TB/月短期 UDP TURN 凭据） |
+| `POST /turn-creds?slot=<slot>` | 返回公共 STUN 列表（配置 Cloudflare TURN Secret 后自动附带免费 1 TB/月短期 UDP + TURNS 443 兜底凭据） |
 | `POST / GET /slot/<slot>/offer` | 房主发布 / 访客长轮询 ICE Offer（`X-LT-Seq` 单调递增） |
 | `POST / GET /slot/<slot>/answer` | 访客发布 / 房主长轮询 ICE Answer（`X-LT-Seq` 单调递增） |
 | `POST / GET / DELETE /code/<slot>` | 6 位短码的加密邀请密文：发布（槽位已占用返回 409）/ 读取 / 删除，15 分钟过期 |

@@ -1,0 +1,50 @@
+test "status line follows the debounced problem bucket and keeps normal states quiet" {
+  expect(listenStatusView(false, "idle", "signal_unreachable", true) == ListenStatusView())
+  expect(listenStatusView(true, "connecting", "", true) == ListenStatusView(key: "waiting"))
+  expect(listenStatusView(true, "connecting", "", false) == ListenStatusView(key: "joining"))
+  expect(listenStatusView(true, "reconnecting", "", true) == ListenStatusView(key: "reconnecting"))
+  expect(listenStatusView(true, "reconnecting", "signal_unreachable", true) == ListenStatusView(key: "signal", tone: ListenTone.error, diagnosable: true))
+  expect(listenStatusView(true, "connecting", "network", false).diagnosable)
+  expect(listenStatusView(true, "connecting", "p2p_limited", true) == ListenStatusView(key: "p2p", tone: ListenTone.warn, diagnosable: true))
+  // A refusal is red but not a network problem a check could explain.
+  expect(listenStatusView(true, "reconnecting", "rejected", false) == ListenStatusView(key: "rejected", tone: ListenTone.error))
+  // Connected always wins over a stale bucket.
+  expect(listenStatusView(true, "connected", "p2p_limited", true) == ListenStatusView(key: "connected"))
+}
+
+test "diagnostic report decodes and leads with the most serious problem" {
+  let raw = r#"{"server":{"state":"ok","code":"ok","ms":212},"turn":{"state":"ok","code":"ok","ms":300},"udp":{"state":"ok","code":"cone","ms":40},"vpn":false}"#
+  let r = decodeDiagReport(raw) ?? DiagReport()
+  expect(r.server.ms == 212 && r.udp.code == "cone" && diagVerdict(r) == "good")
+  expect(decodeDiagReport("not json").isNone())
+
+  var down = r; down.server = DiagCheck(state: "fail", code: "unreachable")
+  expect(diagVerdict(down) == "server" && diagVerdictTone("server") == ListenTone.error)
+  var blocked = r; blocked.udp = DiagCheck(state: "fail", code: "blocked")
+  expect(diagVerdict(blocked) == "relay_only")
+  blocked.turn = DiagCheck(state: "warn", code: "none")
+  expect(diagVerdict(blocked) == "udp_blocked")
+  var sym = r; sym.udp = DiagCheck(state: "warn", code: "symmetric")
+  expect(diagVerdict(sym) == "good")
+  sym.turn = DiagCheck(state: "fail", code: "fail")
+  expect(diagVerdict(sym) == "relay_broken")
+  var noRelay = r; noRelay.turn = DiagCheck(state: "warn", code: "none")
+  expect(diagVerdict(noRelay) == "no_relay" && diagVerdictTone("no_relay") == ListenTone.warn)
+  var vpn = r; vpn.vpn = true
+  expect(diagVerdict(vpn) == "vpn")
+  expect(diagTone("fail") == ListenTone.error && diagTone("warn") == ListenTone.warn && diagTone("ok") == ListenTone.normal)
+}
+
+test "diagnostic summary names only the host and results, never room or credential data" {
+  let r = DiagReport(
+    server: DiagCheck(state: "ok", code: "ok", ms: 212),
+    turn: DiagCheck(state: "warn", code: "none"),
+    udp: DiagCheck(state: "ok", code: "cone", ms: 40),
+  )
+  let host = diagHost("https://user:pw@jam.example.com/path?r=SECRET&p=PEER#frag", "jam.default")
+  expect(host == "jam.example.com")
+  expect(diagHost("", "jam.default") == "jam.default")
+  let s = diagSummary(r, "v0.2.0", host, "p2p_limited")
+  expect(s == "listen-diag v0.2.0 · server jam.example.com · https ok 212ms · turn none · udp cone 40ms · vpn no · last p2p_limited")
+  for leak in ["SECRET", "PEER", "user", "pw", "://", "mygo-music"] { expect(!s.contains(leak)) }
+}

@@ -268,11 +268,18 @@ func DialQUICOverICE(
 }
 
 // NewICEAgent creates a UDP4+UDP6 pion/ice v4 agent with optional custom transport.Net.
+// TURN client-to-server transports are restricted to UDP4/UDP6/TCP4 (omitting TCP6 so
+// Android's multiple IPv6 privacy addresses don't multiply redundant TURNS TLS allocations).
 // Link-local IPv6 addresses are filtered out so global IPv6 works cleanly without needing
 // Go's detached net.zoneCache on Android API 30+.
 func NewICEAgent(customNet transport.Net, opts ...ice.AgentOption) (*ice.Agent, error) {
 	base := []ice.AgentOption{
 		ice.WithNetworkTypes([]ice.NetworkType{ice.NetworkTypeUDP4, ice.NetworkTypeUDP6}),
+		ice.WithTURNTransportProtocols([]ice.NetworkType{
+			ice.NetworkTypeUDP4,
+			ice.NetworkTypeUDP6,
+			ice.NetworkTypeTCP4,
+		}),
 		ice.WithMulticastDNSMode(ice.MulticastDNSModeDisabled),
 		ice.WithIPFilter(func(ip net.IP) bool {
 			if ip == nil {

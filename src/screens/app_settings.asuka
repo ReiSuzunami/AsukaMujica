@@ -365,15 +365,17 @@ pub component AppSettingsBody {
       on layout(f) { if f.y > 0.0 { expSectionY = f.y } }
       SectionHeader(tr.settingsExperimentalSection())
       Column {
-        radius: 16; background: cardBg
+        radius: 16; background: cardBg; clip: true
         border: if expHighlight { 1.5 } else { 0.0 }; borderColor: primaryColor
         CompactToggle(tr.settingsExperimentalListen(), "", app.experimentalListenEnabled) {
           on change(v) {
-            app.setExperimentalListen(v)
+            // The server row below unfolds (menuOpen) and folds away faster (menuClose).
+            animate(theme.motion(if v { theme.menuOpen } else { theme.menuClose }, env.reduceMotion)) { app.setExperimentalListen(v) }
             if !v && player.listenActive() { let _ = await player.leaveListenRoom() }
           }
         }
-        if app.experimentalListenEnabled {
+        if app.experimentalListenEnabled { Column {
+          transition: if env.reduceMotion { Transition(fade: true) } else { Transition(fade: true, y: -6) }
           SettingDivider()
           Row {
             ref: listenServerRowRef
@@ -393,7 +395,7 @@ pub component AppSettingsBody {
             }
             Symbol("chevron.right") { width: 14; height: 14; color: variantColor }
           }
-        }
+        } }
       }
     }
 

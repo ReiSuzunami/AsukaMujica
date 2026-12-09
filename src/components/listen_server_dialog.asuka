@@ -7,6 +7,7 @@ import ../stores
 pub component ListenServerDialog(open: bool) {
   use app: stores.AppStore
   use player: stores.PlayerStore
+  prop autoDiagnose = false
   event dismiss
 
   let env = environment()
@@ -54,6 +55,8 @@ pub component ListenServerDialog(open: bool) {
   }
 
   task(draft) { if !errorText.isEmpty() { errorText = "" } }
+  // Probe what is typed when it is a valid URL, otherwise the saved server (blank = default).
+  let diagTarget = if stores.isValidListenServerUrl(draft.trim().trimSuffix("/")) { draft.trim().trimSuffix("/") } else { player.listenServerUrl }
 
   fn submitDraft() {
     inputRef.blur()
@@ -132,6 +135,10 @@ pub component ListenServerDialog(open: bool) {
 
       if !errorText.isEmpty() {
         Text(errorText) { lines: 2; font: Font(size: 12); color: errorColor }
+      }
+
+      if mounted {
+        ListenDiagnosticsPanel(diagTarget) { autoRun: autoDiagnose }
       }
 
       Row {

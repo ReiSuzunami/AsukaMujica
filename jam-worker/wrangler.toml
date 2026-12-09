@@ -17,5 +17,5 @@ tag = "v1"
 new_sqlite_classes = ["JamRoomSlot"]
 
 [vars]
-STUN_URLS = "stun:stun.cloudflare.com:3478,stun:stun.l.google.com:19302"
+STUN_URLS = "stun:stun.chat.bilibili.com:3478,stun:stun.hitv.com:3478,stun:stun.cloudflare.com:3478"
 TURN_TTL_SECONDS = "600"

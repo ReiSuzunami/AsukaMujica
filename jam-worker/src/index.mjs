@@ -33,7 +33,7 @@ function textResp(msg, status) {
 }
 
 function parseStunUrls(raw) {
-  const src = String(raw || "stun:stun.cloudflare.com:3478,stun:stun.l.google.com:19302");
+  const src = String(raw || "stun:stun.chat.bilibili.com:3478,stun:stun.hitv.com:3478,stun:stun.cloudflare.com:3478");
   return src
     .split(",")
     .map((s) => s.trim())
@@ -67,20 +67,31 @@ async function fetchCloudflareTurn(env, ttlSeconds) {
         ? [data.iceServers]
         : [];
     const udpTurn = [];
+    const tlsTurn = [];
     let username = "";
     let password = "";
     for (const s of servers) {
       const list = Array.isArray(s?.urls) ? s.urls : s?.urls ? [s.urls] : [];
       for (const u of list) {
-        if (typeof u === "string" && u.startsWith("turn:") && !u.includes("transport=tcp")) {
+        if (typeof u !== "string") continue;
+        if (u.startsWith("turn:") && !u.includes("transport=tcp")) {
           udpTurn.push(u);
+          if (!username && typeof s.username === "string") username = s.username;
+          if (!password && typeof s.credential === "string") password = s.credential;
+        } else if (u.startsWith("turns:")) {
+          tlsTurn.push(u);
           if (!username && typeof s.username === "string") username = s.username;
           if (!password && typeof s.credential === "string") password = s.credential;
         }
       }
     }
-    if (udpTurn.length === 0) return null;
-    return { urls: udpTurn, username, password };
+    // Prefer 1 UDP TURN (:3478 first) + 1 TLS-443 TURN fallback so pion/ice stays fast
+    // without multiplying allocations across redundant ports (e.g. :5349 / :80).
+    const pickedUdp = udpTurn.find((u) => /:3478(\?|$)/.test(u)) || udpTurn[0];
+    const pickedTls = tlsTurn.find((u) => /:443(\?|$)/.test(u)) || tlsTurn[0];
+    const picked = [pickedUdp, pickedTls].filter(Boolean);
+    if (picked.length === 0) return null;
+    return { urls: picked, username, password };
   } catch {
     return null;
   } finally {

@@ -20,7 +20,7 @@ function makeEnv(extra = {}) {
   const slots = new Map();
   const storages = new Map();
   return {
-    STUN_URLS: "stun:stun.cloudflare.com:3478,stun:stun.l.google.com:19302",
+    STUN_URLS: "stun:stun.chat.bilibili.com:3478,stun:stun.hitv.com:3478,stun:stun.cloudflare.com:3478",
     TURN_TTL_SECONDS: "600",
     JAM_SLOTS: {
       idFromName(name) {
@@ -64,7 +64,11 @@ test("turn-creds validates slot and returns public STUN URLs by default", async 
   );
   assert.equal(res.status, 200);
   const data = await res.json();
-  assert.deepEqual(data.urls, ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"]);
+  assert.deepEqual(data.urls, [
+    "stun:stun.chat.bilibili.com:3478",
+    "stun:stun.hitv.com:3478",
+    "stun:stun.cloudflare.com:3478",
+  ]);
   assert.equal(data.ttl, 600);
   assert.equal(res.headers.get("Cache-Control"), "no-store");
 });
@@ -175,4 +179,46 @@ test("short codes survive object eviction, refuse overwrite, expire after 15 min
   const del = await worker.fetch(new Request(codeUrl, { method: "DELETE" }), env);
   assert.equal(del.status, 200);
   assert.equal(storage.alarmAt, null);
+});
+
+test("turn-creds picks UDP 3478 and TURNS 443 fallback from Cloudflare response", async () => {
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response(
+      JSON.stringify({
+        iceServers: {
+          urls: [
+            "stun:stun.cloudflare.com:3478",
+            "turn:turn.cloudflare.com:53?transport=udp",
+            "turn:turn.cloudflare.com:3478?transport=udp",
+            "turn:turn.cloudflare.com:80?transport=tcp",
+            "turns:turn.cloudflare.com:5349?transport=tcp",
+            "turns:turn.cloudflare.com:443?transport=tcp",
+          ],
+          username: "u-cf",
+          credential: "p-cf",
+        },
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+  try {
+    const env = makeEnv({ CF_TURN_TOKEN_ID: "tok-id", CF_TURN_API_TOKEN: "tok-secret" });
+    const res = await worker.fetch(
+      new Request(`https://jam.asuka-mujica.rei.ci/turn-creds?slot=${VALID_SLOT}`, { method: "POST" }),
+      env,
+    );
+    assert.equal(res.status, 200);
+    const data = await res.json();
+    assert.deepEqual(data.urls, [
+      "stun:stun.chat.bilibili.com:3478",
+      "stun:stun.hitv.com:3478",
+      "stun:stun.cloudflare.com:3478",
+      "turn:turn.cloudflare.com:3478?transport=udp",
+      "turns:turn.cloudflare.com:443?transport=tcp",
+    ]);
+    assert.equal(data.username, "u-cf");
+    assert.equal(data.password, "p-cf");
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });

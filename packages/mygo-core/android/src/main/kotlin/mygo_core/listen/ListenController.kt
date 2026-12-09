@@ -54,8 +54,8 @@ internal class ListenController(private val svc: MyGoMediaSessionService) {
     private val unackedGuestTracks = LinkedHashMap<String, QueueTrack>()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val pendingGuest = GuestPendingQueue(mainHandler)
-    private var driftScheduled = false; private var deferredFillRev = -1L
-    private val driftCheckRunnable = Runnable { driftScheduled = false; checkPlaybackDrift(); scheduleDriftCheck() }
+    private var deferredFillRev = -1L
+    private val drift = LtDriftPoller(mainHandler, DRIFT_POLL_INTERVAL_MS, { active && connStatus == "connected" && !appliedSnapshot.paused && !localMutedPause }) { checkPlaybackDrift() } // only while really playing
 
     private val transfer = ListenBlobTransfer(
         svc = svc, mainHandler = mainHandler, isRoomActive = { id -> active && roomId == id },
@@ -318,7 +318,8 @@ internal class ListenController(private val svc: MyGoMediaSessionService) {
             "room.connecting" -> { connStatus = "connecting"; emitUiState() }
             // The short code failed to publish or was used up: offer only the full invite link.
             "room.code" -> { roomCode = ev.optString("roomCode"); emitUiState() }
-            "room.reconnecting" -> { connStatus = "reconnecting"; lastError = BridgeCoordinator.sanitizeMessage(ev.optString("error")); cancelDriftCheck(); emitUiState() }
+            "room.reconnecting" -> { connStatus = "reconnecting"; lastError = LtConnError.onReconnecting(lastError, ev.optString("reason"), ev.optInt("failStreak")); cancelDriftCheck(); emitUiState() }
+            "room.waiting" -> { connStatus = "connecting"; lastError = LtConnError.onSignalOk(lastError); emitUiState() }
             "room.connected" -> {
                 connStatus = "connected"; remotePeerId = ev.optString("remotePeer"); lastError = ""
                 sendWire("peer.hello", JSONObject().put("nickname", pendingNickname))
@@ -335,7 +336,7 @@ internal class ListenController(private val svc: MyGoMediaSessionService) {
             }
             "peer.left" -> {
                 if (!isHost) { exitRoomRestore(endedError = "host_left"); return }
-                connStatus = "connecting"; remotePeerId = ""; remoteNickname = ""; appliedBlobId = ""
+                connStatus = "connecting"; remotePeerId = ""; remoteNickname = ""; appliedBlobId = ""; lastError = ""
                 cancelDriftCheck(); emitUiState()
             }
             "clock.sync" -> {
@@ -487,9 +488,8 @@ internal class ListenController(private val svc: MyGoMediaSessionService) {
     private fun reportSourceExtras(itemId: String, forPlayRev: Long, artBlobId: String, lyricsBlobId: String) { if (isHost) sequencer?.onSourceExtras(localPeerId, itemId, forPlayRev, artBlobId, lyricsBlobId)?.let { broadcastAndApply(it, false) } else sendWire("source.extras", JSONObject().put("itemId", itemId).put("playRev", forPlayRev).put("artBlobId", artBlobId).put("lyricsBlobId", lyricsBlobId)) }
     private fun reportSourceReplaceBlob(itemId: String, forPlayRev: Long, oldBlobId: String, newBlob: LtBlobMeta) { if (isHost) sequencer?.onSourceReplaceBlob(localPeerId, itemId, forPlayRev, oldBlobId, newBlob, roomNowMs().first)?.let { broadcastAndApply(it, false) } else sendWire("source.replaceBlob", JSONObject().put("itemId", itemId).put("playRev", forPlayRev).put("oldBlobId", oldBlobId).put("newBlob", newBlob.toJson())) }
     private fun roomNowMs(): Pair<Long, Boolean> = if (active) LtBridgeClient.roomNowMs(roomId, isHost) else 0L to isHost
-    /** The 2s drift poll runs only while the room is connected and actually playing; otherwise it stops. */
-    private fun scheduleDriftCheck() { if (!(active && connStatus == "connected" && !appliedSnapshot.paused && !localMutedPause)) cancelDriftCheck() else if (!driftScheduled) { driftScheduled = true; mainHandler.postDelayed(driftCheckRunnable, DRIFT_POLL_INTERVAL_MS) } }
-    private fun cancelDriftCheck() { mainHandler.removeCallbacks(driftCheckRunnable); driftScheduled = false }
+    private fun scheduleDriftCheck() = drift.schedule()
+    private fun cancelDriftCheck() = drift.cancel()
     private fun checkPlaybackDrift() {
         if (!active || localMutedPause || !svc.isPlayerInitialized() || svc.exo.playbackState != Player.STATE_READY || !svc.exo.isPlaying) return
         val (now, cal) = roomNowMs()

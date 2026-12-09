@@ -1,0 +1,193 @@
+import ../models
+import ../theme
+import ../stores
+import platform/device
+
+/// Status dot colour for a tone: green, amber or the theme's error red.
+fn toneColor(tone: models.ListenTone, dark: bool, errorCol: Color) -> Color = match tone {
+  .normal => if dark { #81C784 } else { #2E7D32 }
+  .warn => if dark { #FFB74D } else { #B26A00 }
+  .error => errorCol
+}
+
+/// Small text-weight action used by the panel (primary ink, no container until pressed).
+component DiagTextAction(title: string) {
+  prop enabled = true
+  event activate
+  use app: stores.AppStore
+  let env = environment()
+  let actionRef = Ref()
+  let primary = theme.hexColor(app.themeTokens.primary, .accent)
+  Row {
+    ref: actionRef
+    minHeight: 40; padding: [0, 10]; radius: 999; clip: true; shrink: 0; align: .center; justify: .center
+    role: .button; label: title; disabled: !enabled
+    background: if actionRef.pressed { primary.opacity(0.12) } else { #00000000 }
+    opacity: if enabled { 1.0 } else { 0.5 }
+    transform: Transform(scale: if actionRef.pressed && !env.reduceMotion { 0.96 } else { 1.0 })
+    on press { if enabled { app.haptic("tick"); emit activate } }
+    Text(title) { lines: 1; font: Font(size: 14, weight: .semibold); color: primary }
+  }
+}
+
+/// One probe row: 8dp status dot (a breathing ring while running), title, plain verdict, time.
+component DiagRow(title: string, verdict: string, tone: models.ListenTone, ms: int, running: bool) {
+  use app: stores.AppStore
+  let env = environment()
+  let variant = theme.hexColor(app.themeTokens.onSurfaceVariant, .secondaryLabel)
+  let dot = toneColor(tone, env.dark, theme.hexColor(app.themeTokens.error, .red))
+  state ringLow = false
+  task((running, env.reduceMotion)) {
+    ringLow = false
+    if running && !env.reduceMotion {
+      animate(Animation(duration: 600ms, curve: .easeInOut, repeat: Animation.forever, autoreverses: true)) { ringLow = true }
+    }
+  }
+  Row {
+    minHeight: 40; gap: 12; align: .center
+    if running {
+      View {
+        width: 8; height: 8; radius: 4; shrink: 0; a11yHidden: true
+        border: 1.5; borderColor: variant
+        opacity: if ringLow { 0.3 } else { 1.0 }
+        transition: Transition(fade: true)
+      }
+    } else {
+      View {
+        width: 8; height: 8; radius: 4; shrink: 0; a11yHidden: true
+        background: dot
+        transition: Transition(fade: true)
+      }
+    }
+    Column {
+      grow: 1; minWidth: 0; gap: 1
+      Text(title) { lines: 1; font: Font(size: 14, weight: .medium) }
+      Text(if running { tr.listenDiagRunning() } else { verdict }) { lines: 2; font: Font(size: 12); color: variant }
+    }
+    if !running && ms > 0 {
+      Text("{ms} ms") { shrink: 0; font: theme.tabularTimeFont; color: variant }
+    }
+  }
+}
+
+fn serverVerdict(code: string) -> string = match code {
+  "ok" => tr.listenDiagServerOk()
+  "slow" => tr.listenDiagServerSlow()
+  "http_error" => tr.listenDiagServerError()
+  _ => tr.listenDiagServerUnreachable()
+}
+fn relayVerdict(code: string) -> string = match code {
+  "ok" => tr.listenDiagRelayOk()
+  "none" => tr.listenDiagRelayNone()
+  "fail" => tr.listenDiagRelayFail()
+  _ => tr.listenDiagSkipped()
+}
+fn udpVerdict(code: string) -> string = match code {
+  "cone" => tr.listenDiagUdpCone()
+  "reachable" => tr.listenDiagUdpReachable()
+  "symmetric" => tr.listenDiagUdpSymmetric()
+  _ => tr.listenDiagUdpBlocked()
+}
+fn overallVerdict(v: string) -> string = match v {
+  "server" => tr.listenDiagVerdictServer()
+  "udp_blocked" => tr.listenDiagVerdictUdpBlocked()
+  "relay_only" => tr.listenDiagVerdictRelayOnly()
+  "relay_broken" => tr.listenDiagVerdictRelayBroken()
+  "symmetric" => tr.listenDiagVerdictSymmetric()
+  "no_relay" => tr.listenDiagVerdictNoRelay()
+  "vpn" => tr.listenDiagVerdictVpn()
+  _ => tr.listenDiagVerdictGood()
+}
+
+/// Listen Together connection check: server, TURN relay, UDP and network rows, the leading
+/// conclusion, and a copyable redacted summary. Runs only on request (or once when `autoRun`).
+pub component ListenDiagnosticsPanel(signalUrl: string) {
+  prop autoRun = false
+  use app: stores.AppStore
+  use player: stores.PlayerStore
+  let env = environment()
+  let variant = theme.hexColor(app.themeTokens.onSurfaceVariant, .secondaryLabel)
+  let errorCol = theme.hexColor(app.themeTokens.error, .red)
+  let copiedMsg = tr.listenDiagCopied()
+  state running = peek(autoRun)
+  state revealed = peek(autoRun)
+  state rowsVisible = peek(autoRun)
+  state rowsH = 166.0
+  state report: models.DiagReport? = none
+  state failed = false
+  state runNonce = peek(if autoRun { 1 } else { 0 })
+
+  task(runNonce) {
+    if runNonce == 0 { return }
+    let firstExpand = !revealed
+    running = true; failed = false
+    if firstExpand {
+      // Expand the clipped container first so the host dialog grows before rows fade in.
+      animate(theme.motion(theme.sheetOpen, env.reduceMotion)) { revealed = true }
+      let stagger = models.scaledMotionWaitMs(90, app.animatorDurationScale(), env.reduceMotion)
+      if stagger > 0 { await sleep(stagger * 1ms) }
+      animate(theme.motion(theme.effectsDefault, env.reduceMotion)) { rowsVisible = true }
+    } else if !rowsVisible {
+      animate(theme.motion(theme.effectsFast, env.reduceMotion)) { rowsVisible = true }
+    }
+    let r = await stores.listenDiagnoseServer(signalUrl)
+    let decoded = if r.ok { models.decodeDiagReport(r.data) } else { none }
+    animate(theme.motion(theme.effectsFast, env.reduceMotion)) { report = decoded; failed = decoded.isNone(); running = false }
+  }
+  fn copySummary(r: models.DiagReport) {
+    let host = models.diagHost(signalUrl, stores.defaultListenServerHost())
+    let last = if player.listenActive() { player.listen.error } else { "" }
+    device.copy(models.diagSummary(r, app.appVersion, host, last))
+    snackbar(copiedMsg)
+  }
+
+  let shown = report ?? models.DiagReport()
+  let showRows = revealed && (!failed || running)
+  let verdict = models.diagVerdict(shown)
+  let verdictTone = models.diagVerdictTone(verdict)
+  Column {
+    gap: 2
+    Row {
+      gap: 8; align: .center
+      Text(tr.listenDiagTitle()) { grow: 1; minWidth: 0; lines: 1; font: Font(size: 13, weight: .semibold); color: variant }
+      if let r = report, !running {
+        DiagTextAction(tr.listenDiagCopy()) { on activate { copySummary(r) } }
+      }
+      DiagTextAction(if report.isSome() || failed { tr.listenDiagRerun() } else { tr.listenDiagRun() }) {
+        enabled: !running
+        on activate { runNonce += 1 }
+      }
+    }
+    View {
+      height: if showRows { rowsH } else { 0.0 }
+      clip: true
+      if showRows {
+        Column {
+          gap: 2
+          on layout(frame) {
+            if frame.height > 0.0 && abs(frame.height - rowsH) > 0.5 {
+              if rowsVisible { animate(theme.motion(theme.effectsFast, env.reduceMotion)) { rowsH = frame.height } }
+              else { rowsH = frame.height }
+            }
+          }
+          opacity: if rowsVisible { 1.0 } else { 0.0 }
+          transform: Transform(y: if rowsVisible || env.reduceMotion { 0.0 } else { -6.0 })
+          DiagRow(tr.listenDiagServer(), serverVerdict(shown.server.code), models.diagTone(shown.server.state), shown.server.ms, running)
+          DiagRow(tr.listenDiagRelay(), relayVerdict(shown.turn.code), models.diagTone(shown.turn.state), shown.turn.ms, running)
+          DiagRow(tr.listenDiagUdp(), udpVerdict(shown.udp.code), models.diagTone(shown.udp.state), shown.udp.ms, running)
+          DiagRow(tr.listenDiagNetwork(), if shown.vpn { tr.listenDiagVpnOn() } else { tr.listenDiagVpnOff() }, if shown.vpn { models.ListenTone.warn } else { models.ListenTone.normal }, 0, running)
+        }
+      }
+    }
+    if failed && !running {
+      Text(tr.listenDiagFailed()) { lines: 2; font: Font(size: 13); color: errorCol; transition: Transition(fade: true) }
+    }
+    if report.isSome() && !running {
+      Text(overallVerdict(verdict)) {
+        padding: [6, 0, 4, 0]; lines: 4; font: Font(size: 13, weight: .medium)
+        color: if verdictTone == models.ListenTone.normal { theme.hexColor(app.themeTokens.onSurface, .label) } else { toneColor(verdictTone, env.dark, errorCol) }
+        transition: Transition(fade: true)
+      }
+    }
+  }
+}

@@ -81,6 +81,12 @@ pub fn formatListenBatchToast(res: mygo_core.CallResult, defaultAddedMsg: string
 
 pub fn listenPickAddedMessage(title: string) -> string = tr.listenPickAddedToast(title: title)
 
+/// On-demand connection check of a signal server (empty: default); data is a DiagReport JSON.
+pub async fn listenDiagnoseServer(signalUrl: string) -> mygo_core.CallResult {
+  do { let lt = try mygo_core.MyGoListen(); return try await lt.diagnoseListenServer(signalUrl) }
+  catch e { return failResult("internalError", e.message) }
+}
+
 pub async fn listenCreateRoom(signalUrl: string) -> mygo_core.CallResult {
   do { let lt = try mygo_core.MyGoListen(); return try await lt.createRoom(signalUrl) }
   catch e { return failResult("internalError", e.message) }

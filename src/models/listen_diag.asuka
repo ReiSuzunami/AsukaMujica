@@ -1,0 +1,90 @@
+import std/json
+
+/// How loud a Listen Together status or check result is.
+pub enum ListenTone {
+  normal
+  warn
+  error
+}
+
+/// What the Listen sheet's status line shows. `key` picks the copy; `diagnosable` offers the
+/// connection check (network-type problems only, never the normal states).
+pub struct ListenStatusView {
+  key: string = ""
+  tone: ListenTone = ListenTone.normal
+  diagnosable: bool = false
+}
+
+/// Maps the room's connection status and its error bucket (Go `reason`, debounced natively)
+/// to the status line: waiting/joining/connected/reconnecting, or a red/amber problem.
+pub fn listenStatusView(active: bool, status: string, error: string, isHost: bool) -> ListenStatusView {
+  if !active { return ListenStatusView() }
+  if status == "connected" { return ListenStatusView(key: "connected") }
+  if error == "rejected" { return ListenStatusView(key: "rejected", tone: ListenTone.error) }
+  if error == "signal_unreachable" { return ListenStatusView(key: "signal", tone: ListenTone.error, diagnosable: true) }
+  if error == "network" { return ListenStatusView(key: "network", tone: ListenTone.error, diagnosable: true) }
+  if error == "p2p_limited" { return ListenStatusView(key: "p2p", tone: ListenTone.warn, diagnosable: true) }
+  if status == "reconnecting" { return ListenStatusView(key: "reconnecting") }
+  return ListenStatusView(key: if isHost { "waiting" } else { "joining" })
+}
+
+/// One probe of the connection check: `state` ok | warn | fail | skip, a short `code`, and ms.
+pub struct DiagCheck {
+  state: string = "skip"
+  code: string = ""
+  ms: int = 0
+}
+
+/// The connection check report (Go `diagnose_server` + the native VPN flag).
+pub struct DiagReport {
+  server: DiagCheck = DiagCheck()
+  turn: DiagCheck = DiagCheck()
+  udp: DiagCheck = DiagCheck()
+  vpn: bool = false
+}
+
+pub fn decodeDiagReport(raw: string) -> DiagReport? = try? json.decode<DiagReport>(raw)
+
+pub fn diagTone(state: string) -> ListenTone = if state == "fail" { ListenTone.error } else if state == "warn" { ListenTone.warn } else { ListenTone.normal }
+
+/// The one conclusion the panel leads with: the most serious problem found, or "good".
+pub fn diagVerdict(r: DiagReport) -> string {
+  if r.server.state == "fail" { return "server" }
+  let relayOk = r.turn.state == "ok"
+  if r.udp.code == "blocked" { return if relayOk { "relay_only" } else { "udp_blocked" } }
+  if r.turn.state == "fail" { return "relay_broken" }
+  if r.udp.code == "symmetric" && !relayOk { return "symmetric" }
+  if r.turn.code == "none" { return "no_relay" }
+  if r.vpn { return "vpn" }
+  return "good"
+}
+
+pub fn diagVerdictTone(verdict: string) -> ListenTone =
+  if verdict == "server" || verdict == "udp_blocked" { ListenTone.error } else if verdict == "good" { ListenTone.normal } else { ListenTone.warn }
+
+/// The server's host name only (no scheme, path, query or port-less guesswork).
+pub fn diagHost(serverUrl: string, fallbackHost: string) -> string {
+  var s = serverUrl.trim()
+  if s.isEmpty() { return fallbackHost }
+  if let i = s.find("://") { s = s.byteSlice(i + 3) }
+  if let i = s.findAny("/?#") { s = s.byteSlice(0, i) }
+  if let i = s.find("@") { s = s.byteSlice(i + 1) }
+  return if s.isEmpty() { fallbackHost } else { s }
+}
+
+fn diagPart(name: string, c: DiagCheck) -> string = if c.ms > 0 { "{name} {c.code} {c.ms}ms" } else { "{name} {c.code}" }
+
+/// One-line, shareable summary for bug reports: app version, server host, each result and the
+/// room's last problem bucket. Never a room code, link, secret, credential or IP address.
+pub fn diagSummary(r: DiagReport, appVersion: string, host: string, lastProblem: string) -> string {
+  var parts = [
+    "listen-diag v{appVersion.trimPrefix("v")}",
+    "server {host}",
+    diagPart("https", r.server),
+    diagPart("turn", r.turn),
+    diagPart("udp", r.udp),
+    "vpn {if r.vpn { "yes" } else { "no" }}",
+  ]
+  if !lastProblem.isEmpty() { parts.push("last {lastProblem}") }
+  return parts.joined(separator: " · ")
+}

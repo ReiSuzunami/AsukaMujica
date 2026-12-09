@@ -57,6 +57,7 @@ pub component ListenTogetherSheet {
   state leaveNonce = 0
   state policyNonce = 0
   state policyTarget = "full"
+  state diagOpen = false
   // Closed and settled: read nothing that changes often (room pings, playback), so the sheet
   // never re-renders in the background; opening re-syncs the content without animation.
   let live = mounted || open
@@ -143,11 +144,21 @@ pub component ListenTogetherSheet {
 
   let peerDisplay = if !st.remoteNickname.isEmpty() { st.remoteNickname } else { tr.listenAnonymousPeer() }
   let connectedLabel = tr.listenConnectedPeer(name: peerDisplay)
-  let hasConnError = st.active && st.status != "connected" && !st.error.isEmpty()
-  let statusLabel = match st.status {
+  let sv = models.listenStatusView(st.active, st.status, st.error, st.role == "host")
+  let statusLabel = match sv.key {
     "connected" => if st.rttMs > 0 { "{connectedLabel} · {st.rttMs} ms" } else { connectedLabel }
-    "reconnecting" => if hasConnError { tr.listenServerUnreachable() } else { tr.listenStatusReconnecting() }
-    _ => if hasConnError { tr.listenServerUnreachable() } else { tr.listenStatusConnecting() }
+    "rejected" => tr.listenStatusRejected()
+    "signal" => tr.listenServerUnreachable()
+    "network" => tr.listenStatusNoNetwork()
+    "p2p" => tr.listenStatusP2PLimited()
+    "reconnecting" => tr.listenStatusReconnecting()
+    "joining" => tr.listenStatusJoining()
+    _ => tr.listenStatusConnecting()
+  }
+  let statusCol = match sv.tone {
+    .error => errorCol
+    .warn => if env.dark { #FFB74D } else { #B26A00 }
+    .normal => primaryCol
   }
 
   // Exact frame-by-frame IME anchoring: panel bottom sits at screen Y = env.height - kb
@@ -248,7 +259,18 @@ pub component ListenTogetherSheet {
                   grow: 1; minWidth: 0; gap: 2
                   Text(tr.listenTitle()) { font: Font(size: 18, weight: .semibold); lines: 1; color: theme.hexColor(t.onSurface, .label) }
                   if st.active {
-                    Text(statusLabel) { font: .footnote; lines: 1; color: if hasConnError { errorCol } else { primaryCol }; transition: Transition(fade: true) }
+                    Row {
+                      gap: 6; align: .center
+                      Text(statusLabel) { shrink: 1; font: .footnote; lines: 1; color: statusCol; transition: Transition(fade: true) }
+                      if sv.diagnosable {
+                        Row {
+                          shrink: 0; padding: [2, 6]; radius: 999; clip: true; transition: Transition(fade: true)
+                          role: .button; label: tr.listenDiagnose()
+                          on press { app.haptic("tick"); diagOpen = true }
+                          Text(tr.listenDiagnose()) { font: Font(size: 13, weight: .semibold); color: primaryCol }
+                        }
+                      }
+                    }
                   }
                 }
                 IconControl("gearshape", tr.appSettingsTitle()) {
@@ -402,4 +424,5 @@ pub component ListenTogetherSheet {
       }
     }
   }
+  ListenServerDialog(diagOpen && open) { autoDiagnose: true; on dismiss { diagOpen = false } }
 }

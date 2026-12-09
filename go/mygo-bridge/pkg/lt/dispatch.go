@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -98,6 +97,16 @@ func (m *Manager) Call(method string, paramsJSON []byte) (any, error) {
 			RelayOnly: p.RelayOnly,
 		})
 
+	case "diagnose_server":
+		// On-demand connection check (Kotlin calls it on an IO thread); holds nothing open after.
+		var p struct {
+			SignalURL string `json:"signalUrl"`
+		}
+		if err := json.Unmarshal(paramsJSON, &p); err != nil {
+			return nil, err
+		}
+		return Diagnose(context.Background(), p.SignalURL), nil
+
 	case "resolve_code":
 		// IO-thread lookup of a 6-char code, so a wrong or expired code fails before any room barrier.
 		var p struct {
@@ -109,7 +118,7 @@ func (m *Manager) Call(method string, paramsJSON []byte) (any, error) {
 		}
 		rctx, rcancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer rcancel()
-		joinURL, err := ResolveRoomCode(rctx, &http.Client{Timeout: 8 * time.Second}, codeSignalURL(p.SignalURL), p.Code)
+		joinURL, err := ResolveRoomCode(rctx, newSignalHTTPClient(8*time.Second), codeSignalURL(p.SignalURL), p.Code)
 		if err != nil {
 			return nil, err
 		}
@@ -131,7 +140,7 @@ func (m *Manager) Call(method string, paramsJSON []byte) (any, error) {
 		rawTarget := strings.TrimSpace(p.JoinURL)
 		if code, ok := NormalizeRoomCode(rawTarget); ok {
 			rctx, rcancel := context.WithTimeout(context.Background(), 8*time.Second)
-			resolved, rerr := ResolveRoomCode(rctx, &http.Client{Timeout: 8 * time.Second}, codeSignalURL(p.SignalURL), code)
+			resolved, rerr := ResolveRoomCode(rctx, newSignalHTTPClient(8*time.Second), codeSignalURL(p.SignalURL), code)
 			rcancel()
 			if rerr != nil {
 				return nil, rerr

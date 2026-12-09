@@ -1,0 +1,85 @@
+import mygo_core
+import ./src/models
+import ./src/stores
+import ./src/components
+
+fn roomStores(role: string, status: string, error: string) -> (stores.AppStore, stores.PlayerStore) {
+  let app = stores.AppStore()
+  app.experimentalListenEnabled = true
+  let player = stores.PlayerStore()
+  var ls = stores.idleListenState()
+  ls.active = true; ls.role = role; ls.status = status; ls.error = error
+  player.listen = ls
+  player.listenSheetOpen = true
+  return (app, player)
+}
+
+fn setRoom(player: stores.PlayerStore, status: string, error: string) {
+  var ls = player.listen
+  ls.status = status; ls.error = error
+  player.listen = ls
+}
+
+test "room.waiting clears the red server text and its Diagnose entry" {
+  let (app, player) = roomStores("host", "reconnecting", "signal_unreachable")
+  let ui = mount(components.ListenTogetherSheet(), provide: [app, player])
+  await ui.idle()
+  expect(ui.texts().contains("Can't reach server, retrying…") && ui.texts().contains("Diagnose"))
+  // Kotlin maps room.waiting to status "connecting" with the server error cleared.
+  setRoom(player, "connecting", "")
+  await ui.idle()
+  expect(!ui.texts().contains("Can't reach server, retrying…") && !ui.texts().contains("Diagnose"))
+  expect(ui.texts().contains("Waiting for friend…"))
+}
+
+test "a P2P limit stays amber and diagnosable until the peer connects" {
+  let (app, player) = roomStores("guest", "reconnecting", "p2p_limited")
+  let ui = mount(components.ListenTogetherSheet(), provide: [app, player])
+  await ui.idle()
+  expect(ui.texts().contains("Direct connection limited, retrying…") && ui.texts().contains("Diagnose"))
+  setRoom(player, "connecting", "p2p_limited")
+  await ui.idle()
+  expect(ui.texts().contains("Direct connection limited, retrying…"))
+  setRoom(player, "connected", "")
+  await ui.idle()
+  expect(!ui.texts().contains("Direct connection limited, retrying…") && !ui.texts().contains("Diagnose"))
+}
+
+test "a guest still connecting sees Connecting to host and no Diagnose entry" {
+  let (app, player) = roomStores("guest", "connecting", "")
+  let ui = mount(components.ListenTogetherSheet(), provide: [app, player])
+  await ui.idle()
+  expect(ui.texts().contains("Connecting to host…") && !ui.texts().contains("Diagnose"))
+}
+
+test "an idle sheet and a refused join offer no Diagnose entry" {
+  let (app, player) = roomStores("guest", "reconnecting", "rejected")
+  let ui = mount(components.ListenTogetherSheet(), provide: [app, player])
+  await ui.idle()
+  expect(ui.texts().contains("Can't join: room full or invite expired") && !ui.texts().contains("Diagnose"))
+  player.listen = stores.idleListenState()
+  await ui.idle()
+  expect(!ui.texts().contains("Diagnose"))
+}
+
+test "the copied summary carries no room secrets, addresses or credentials" {
+  let raw = r#"{"server":{"state":"ok","code":"ok","ms":120},"turn":{"state":"ok","code":"ok","ms":300},"udp":{"state":"ok","code":"cone","ms":40},"vpn":true}"#
+  let r = models.decodeDiagReport(raw) ?? models.DiagReport()
+  let host = models.diagHost("https://jam.example.com/room/abc?k=secret", "jam.asuka-mujica.rei.ci")
+  let s = models.diagSummary(r, "0.2.0", host, "p2p_limited")
+  expect(s.contains("jam.example.com") && s.contains("vpn yes"))
+  for word in ["secret", "roomSecret", "roomCode", "/room", "192.168.", "10.0.", "turn:", "stun:", "password", "username"] {
+    expect(!s.contains(word))
+  }
+}
+
+test "Diagnose opens the server dialog with the connection check already running" {
+  let (app, player) = roomStores("host", "reconnecting", "network")
+  let ui = mount(components.ListenTogetherSheet(), provide: [app, player])
+  await ui.idle()
+  expect(ui.texts().contains("No network, retrying…"))
+  ui.tap("Diagnose")
+  await ui.idle()
+  expect(ui.texts().contains("Connection check") && ui.texts().contains("Check again"))
+  expect(!ui.texts().contains("Check connection"))
+}

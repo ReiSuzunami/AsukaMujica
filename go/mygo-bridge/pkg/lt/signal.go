@@ -199,17 +199,26 @@ func (r *RoomSession) establishOnce(ctx context.Context) (*PeerSession, error) {
 
 	agent, err := NewICEAgent(nil, opts...)
 	if err != nil {
-		return nil, err
+		return nil, tagConnErr(ReasonNetwork, err)
 	}
 	ufrag, pwd, err := agent.GetLocalUserCredentials()
 	if err != nil {
 		_ = agent.Close()
-		return nil, err
+		return nil, tagConnErr(ReasonNetwork, err)
 	}
 	cands, err := gatherAllCandidates(agent, 5*time.Second)
 	if err != nil {
 		_ = agent.Close()
-		return nil, err
+		return nil, tagConnErr(ReasonNetwork, err)
+	}
+	// room.waiting: the signal server answered this attempt (once per attempt), so the UI can
+	// drop a stale "server unreachable" while it keeps waiting for the other side.
+	signalOK := false
+	markSignalOK := func() {
+		if !signalOK {
+			signalOK = true
+			r.emitEvent("room.waiting", nil)
+		}
 	}
 
 	base := strings.TrimRight(r.cfg.SignalURL, "/")
@@ -221,8 +230,9 @@ func (r *RoomSession) establishOnce(ctx context.Context) (*PeerSession, error) {
 		})
 		if err != nil {
 			_ = agent.Close()
-			return nil, err
+			return nil, tagConnErr(ReasonSignalUnreachable, err)
 		}
+		markSignalOK()
 		expectedOfferSeq := offerNonce
 		if srvSeq > 0 {
 			expectedOfferSeq = srvSeq
@@ -234,12 +244,12 @@ func (r *RoomSession) establishOnce(ctx context.Context) (*PeerSession, error) {
 		for {
 			if time.Now().After(offerDeadline) {
 				_ = agent.Close()
-				return nil, errors.New("offer expired waiting for guest")
+				return nil, errOfferRenew
 			}
 			got, ansSeq, timedOut, gerr := r.getICE(ctx, fmt.Sprintf("%s/slot/%s/answer?after=%d", base, r.RoomSlot, r.lastAnswerSeq))
 			if gerr != nil {
 				_ = agent.Close()
-				return nil, gerr
+				return nil, tagConnErr(ReasonSignalUnreachable, gerr)
 			}
 			if timedOut {
 				continue
@@ -263,7 +273,7 @@ func (r *RoomSession) establishOnce(ctx context.Context) (*PeerSession, error) {
 		if err != nil {
 			hsCancel()
 			_ = agent.Close()
-			return nil, err
+			return nil, tagConnErr(ReasonP2PLimited, err)
 		}
 		r.mu.Lock()
 		pinnedGuest := r.admittedGuest
@@ -273,7 +283,10 @@ func (r *RoomSession) establishOnce(ctx context.Context) (*PeerSession, error) {
 		if err != nil {
 			_ = iceConn.Close()
 			_ = agent.Close()
-			return nil, err
+			if isForeignGuest(err) {
+				return nil, errQuietRetry
+			}
+			return nil, tagConnErr(ReasonP2PLimited, err)
 		}
 		r.mu.Lock()
 		firstAdmit := r.admittedGuest == ""
@@ -293,8 +306,9 @@ func (r *RoomSession) establishOnce(ctx context.Context) (*PeerSession, error) {
 		got, srvSeq, timedOut, gerr := r.getICE(ctx, fmt.Sprintf("%s/slot/%s/offer?after=%d", base, r.RoomSlot, r.lastOfferSeq))
 		if gerr != nil {
 			_ = agent.Close()
-			return nil, gerr
+			return nil, tagConnErr(ReasonSignalUnreachable, gerr)
 		}
+		markSignalOK()
 		if timedOut {
 			continue
 		}
@@ -315,7 +329,7 @@ func (r *RoomSession) establishOnce(ctx context.Context) (*PeerSession, error) {
 		Ufrag: ufrag, Pwd: pwd, Candidates: cands, Seq: ansOfferSeq, OfferSeq: ansOfferSeq,
 	}); err != nil {
 		_ = agent.Close()
-		return nil, err
+		return nil, tagConnErr(ReasonSignalUnreachable, err)
 	}
 	for _, raw := range offer.Candidates {
 		if c, cerr := ice.UnmarshalCandidate(raw); cerr == nil {
@@ -327,14 +341,17 @@ func (r *RoomSession) establishOnce(ctx context.Context) (*PeerSession, error) {
 	if err != nil {
 		hsCancel()
 		_ = agent.Close()
-		return nil, err
+		return nil, tagConnErr(ReasonP2PLimited, err)
 	}
 	sess, err := DialQUICOverICE(hsCtx, agent, iceConn, r.Identity, r.cfg.ExpectedHostPeerID, r.RoomSecret)
 	hsCancel()
 	if err != nil {
 		_ = iceConn.Close()
 		_ = agent.Close()
-		return nil, err
+		if isAdmissionRejection(err) {
+			return nil, tagConnErr(ReasonRejected, err)
+		}
+		return nil, tagConnErr(ReasonP2PLimited, err)
 	}
 	return sess, nil
 }

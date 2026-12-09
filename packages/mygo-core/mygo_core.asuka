@@ -377,6 +377,9 @@ pub platform interface MyGoDownload {
 pub platform interface MyGoListen {
   async fn createRoom(signalUrl: string) -> CallResult
   async fn joinRoom(joinUrl: string, signalUrl: string) -> CallResult
+  /// On-demand connection check of a signal server (empty: default): server, TURN relay, UDP and
+  /// VPN, as JSON states/codes/durations only (no address, URL, credential or room identifier).
+  async fn diagnoseListenServer(signalUrl: string) -> CallResult
   async fn leaveRoom() -> CallResult
   async fn setGuestPolicy(policy: string) -> CallResult
   async fn pickNow(track: QueueTrack) -> CallResult

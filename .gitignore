@@ -16,7 +16,9 @@ packages/mygo-core/android/.cxx/
 packages/mygo-core/android/src/main/jniLibs/
 
 # OS / IDE / Local tooling
+node_modules/
 .cloudflare/
+.wrangler/
 .DS_Store
 .idea/
 *.iml

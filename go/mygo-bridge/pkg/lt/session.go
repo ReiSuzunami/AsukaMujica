@@ -128,7 +128,7 @@ func startRoomSession(cfg RoomConfig, clock *MonotonicClock, emit EventCallback)
 		emit:       emit,
 		ctx:        ctx,
 		cancel:     cancel,
-		httpCli:    &http.Client{Timeout: 20 * time.Second},
+		httpCli:    newSignalHTTPClient(20 * time.Second),
 		pulls:      make(map[string]*pullEntry),
 	}
 
@@ -322,6 +322,7 @@ func (r *RoomSession) isClosed() bool { r.mu.Lock(); defer r.mu.Unlock(); return
 
 func (r *RoomSession) runLoop() {
 	var attempt int64
+	failStreak := 0
 	backoff := 300 * time.Millisecond
 	for r.ctx.Err() == nil && !r.isClosed() {
 		attempt++
@@ -331,7 +332,14 @@ func (r *RoomSession) runLoop() {
 			if r.ctx.Err() != nil || r.isClosed() {
 				return
 			}
-			r.emitEvent("room.reconnecting", map[string]any{"error": err.Error()})
+			// Only a bucket and a streak cross to the UI, never the raw error.
+			reason := classifyConnErr(err)
+			if reason == "" {
+				backoff = 300 * time.Millisecond
+			} else {
+				failStreak++
+				r.emitEvent("room.reconnecting", map[string]any{"reason": reason, "failStreak": failStreak})
+			}
 			select {
 			case <-time.After(backoff):
 			case <-r.ctx.Done():
@@ -347,6 +355,7 @@ func (r *RoomSession) runLoop() {
 			return
 		}
 		backoff = 300 * time.Millisecond
+		failStreak = 0
 		r.serveConnectedSession(sess)
 	}
 }

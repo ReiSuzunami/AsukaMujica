@@ -231,6 +231,8 @@ fun makeMyGoDownload(): MyGoDownload = KotlinMyGoDownload()
 private class KotlinMyGoListen : MyGoListen {
     override suspend fun createRoom(signalUrl: String): CallResult = PlayerController.createListenRoom(signalUrl)
     override suspend fun joinRoom(joinUrl: String, signalUrl: String): CallResult = PlayerController.joinListenRoom(joinUrl, signalUrl)
+    override suspend fun diagnoseListenServer(signalUrl: String): CallResult =
+        mygo_core.listen.ListenDiagnostics.run(BridgeCoordinator.context, signalUrl)
     override suspend fun leaveRoom(): CallResult = PlayerController.leaveListenRoom()
     override suspend fun setGuestPolicy(policy: String): CallResult = PlayerController.setListenGuestPolicy(policy)
     override suspend fun pickNow(track: QueueTrack): CallResult = PlayerController.pickInListenRoom(track)
