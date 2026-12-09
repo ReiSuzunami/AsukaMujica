@@ -57,15 +57,22 @@ func TestCFEdgeDialerSkipsRacingOnFakeIPProxy(t *testing.T) {
 
 func TestCFEdgeDialerPicksFastestCachesAndRecoversOnFailure(t *testing.T) {
 	var (
-		mu       sync.Mutex
-		attempts = map[string]int{}
-		failFast atomic.Bool
+		mu         sync.Mutex
+		phase      atomic.Int32
+		phase2Addrs []string
+		failFast   atomic.Bool
 	)
 
 	d := newCFEdgeDialer("jam.asuka-mujica.rei.ci", []string{"104.17.2.81", "162.159.135.42"}, func(ctx context.Context, _, addr string) (net.Conn, error) {
-		mu.Lock()
-		attempts[addr]++
-		mu.Unlock()
+		// Ignore already-canceled goroutines from an earlier race that were scheduled late.
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if phase.Load() == 2 {
+			mu.Lock()
+			phase2Addrs = append(phase2Addrs, addr)
+			mu.Unlock()
+		}
 
 		switch addr {
 		case "104.17.2.81:443":
@@ -99,6 +106,7 @@ func TestCFEdgeDialerPicksFastestCachesAndRecoversOnFailure(t *testing.T) {
 	d.lookupFn = nil
 
 	// 1st dial: races all 3 targets, 104.17.2.81:443 wins and gets cached.
+	phase.Store(1)
 	c, err := d.DialTLSContext(context.Background(), "tcp", "jam.asuka-mujica.rei.ci:443")
 	if err != nil {
 		t.Fatal(err)
@@ -109,22 +117,21 @@ func TestCFEdgeDialerPicksFastestCachesAndRecoversOnFailure(t *testing.T) {
 	}
 
 	// 2nd dial: reuses cached winner without fanning out to other candidates.
-	mu.Lock()
-	beforeOther := attempts["162.159.135.42:443"]
-	mu.Unlock()
+	phase.Store(2)
 	c, err = d.DialTLSContext(context.Background(), "tcp", "jam.asuka-mujica.rei.ci:443")
 	if err != nil {
 		t.Fatal(err)
 	}
 	_ = c.Close()
 	mu.Lock()
-	afterOther := attempts["162.159.135.42:443"]
+	gotPhase2 := append([]string(nil), phase2Addrs...)
 	mu.Unlock()
-	if afterOther != beforeOther {
-		t.Fatalf("expected cached dial without re-racing, other attempts grew %d -> %d", beforeOther, afterOther)
+	if len(gotPhase2) != 1 || gotPhase2[0] != "104.17.2.81:443" {
+		t.Fatalf("expected cached dial only to 104.17.2.81:443, got %v", gotPhase2)
 	}
 
 	// 3rd dial: cached winner fails -> cache invalidated -> re-races and 162.159.135.42:443 wins.
+	phase.Store(3)
 	failFast.Store(true)
 	c, err = d.DialTLSContext(context.Background(), "tcp", "jam.asuka-mujica.rei.ci:443")
 	if err != nil {

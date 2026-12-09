@@ -49,6 +49,18 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Cache Asuka & Gradle build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/asuka
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: release-asuka-${{ env.ASUKA_VERSION }}-ndk-${{ env.ANDROID_NDK_VERSION }}-${{ hashFiles('asuka.toml', 'packages/mygo-core/android/build.gradle*') }}-${{ github.sha }}
+          restore-keys: |
+            release-asuka-${{ env.ASUKA_VERSION }}-ndk-${{ env.ANDROID_NDK_VERSION }}-${{ hashFiles('asuka.toml', 'packages/mygo-core/android/build.gradle*') }}-
+            release-asuka-${{ env.ASUKA_VERSION }}-ndk-${{ env.ANDROID_NDK_VERSION }}-
+
       - name: Install Asuka CLI ${{ env.ASUKA_VERSION }}
         run: |
           mkdir -p "$HOME/.local/bin"
@@ -87,6 +99,7 @@ jobs:
           ASUKA_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ASUKA_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+          GRADLE_OPTS: "-Dorg.gradle.caching=true -Dorg.gradle.parallel=true"
         run: |
           set -euo pipefail
           if [[ -z "${ANDROID_KEYSTORE_BASE64}" || -z "${ANDROID_KEY_ALIAS}" || -z "${ASUKA_KEYSTORE_PASSWORD}" ]]; then

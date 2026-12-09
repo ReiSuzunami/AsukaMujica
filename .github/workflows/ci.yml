@@ -36,6 +36,14 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Cache Asuka build artifacts
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/asuka
+          key: ci-asuka-${{ env.ASUKA_VERSION }}-${{ hashFiles('asuka.toml') }}
+          restore-keys: |
+            ci-asuka-${{ env.ASUKA_VERSION }}-
+
       - name: Install Asuka CLI ${{ env.ASUKA_VERSION }}
         run: |
           mkdir -p "$HOME/.local/bin"
