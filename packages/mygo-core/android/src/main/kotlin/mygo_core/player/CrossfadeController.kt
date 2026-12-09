@@ -43,6 +43,8 @@ internal class CrossfadeController(private val svc: MyGoMediaSessionService) {
     private var preloadDownloadId: String = ""
     private var preloadGen: Long = 0L
     private var triggerScheduled = false
+    /** Crossfade off: the shared 70% next-track cache warm (this controller's standby deck owns it otherwise). */
+    internal val warmer = NextTrackWarmer(svc)
 
     private val triggerCheck = Runnable {
         triggerScheduled = false
@@ -52,6 +54,7 @@ internal class CrossfadeController(private val svc: MyGoMediaSessionService) {
     fun hasPendingPause(): Boolean = pendingPauseAction != null
 
     fun cancelAuxiliaryForPlugin(pluginId: String): Boolean {
+        warmer.cancelForPlugin(pluginId)
         var matched = false
         if (preloadPluginId == pluginId || standby?.loaded?.track?.pluginId == pluginId) { cancelPreload(); matched = true }
         if (retiring?.pluginId == pluginId) { cancelRetiring(); matched = true }
@@ -91,7 +94,7 @@ internal class CrossfadeController(private val svc: MyGoMediaSessionService) {
         val next = FadeCurves.clampCrossfadeMs(ms)
         if (crossfadeMs == next) return
         crossfadeMs = next
-        if (next <= 0L) cancelPreload() else { onPlaybackTick(); syncBackgroundWake() }
+        if (next <= 0L) { cancelPreload(); warmer.evaluate() } else { onPlaybackTick(); syncBackgroundWake() }
     }
 
     fun setNormalizeEnabled(enabled: Boolean) {
@@ -228,6 +231,7 @@ internal class CrossfadeController(private val svc: MyGoMediaSessionService) {
     // ---- auto-next pre-resolution & overlap crossfade -----------------------------------
 
     fun onPlaybackTick() {
+        warmer.evaluate()
         if (svc.destroyed || !svc.isPlayerInitialized() || svc.listen.active) return
         val cur = svc.loader.current ?: return
         if (svc.remotes.remote != null || svc.loader.loading || pendingPauseAction != null) return
@@ -264,6 +268,7 @@ internal class CrossfadeController(private val svc: MyGoMediaSessionService) {
     }
 
     fun cancelScheduledWake() {
+        warmer.cancelWake()
         svc.mainHandler.removeCallbacks(triggerCheck)
         triggerScheduled = false
     }
@@ -271,6 +276,7 @@ internal class CrossfadeController(private val svc: MyGoMediaSessionService) {
     /** Arms one exact delayed wake for background crossfade (zero 1 s polling). */
     fun syncBackgroundWake() {
         cancelScheduledWake()
+        warmer.evaluate()
         if (svc.listen.active || AppVisibility.isForeground || crossfadeMs <= 0L || svc.destroyed || !svc.isPlayerInitialized()) return
         val cur = svc.loader.current ?: return
         if (svc.remotes.remote != null || svc.loader.loading || pendingPauseAction != null) return
@@ -468,10 +474,10 @@ internal class CrossfadeController(private val svc: MyGoMediaSessionService) {
     }
 
     fun cancelRetiring() { retiring?.let { releaseRetiring(it) } }
-    fun cancelDecks() { cancelPreload(); cancelRetiring() }
+    fun cancelDecks() { cancelPreload(); cancelRetiring(); warmer.cancel() }
 
     fun onSeek() {
-        cancelDecks()
+        cancelDecks(); warmer.evaluate()
         if (pendingPauseAction == null && pendingFadeInMs <= 0L && activeRamp.level < 1f) activeRamp.snap(1f)
     }
 

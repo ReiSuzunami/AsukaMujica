@@ -11,6 +11,8 @@ import android.widget.HorizontalScrollView
 import androidx.core.view.NestedScrollingParent
 import androidx.core.view.ViewCompat
 import androidx.recyclerview.widget.RecyclerView
+import dev.asuka.AsukaContainer
+import dev.asuka.AsukaPanAxis
 import java.util.WeakHashMap
 import kotlin.math.abs
 
@@ -76,7 +78,7 @@ object HorizontalScrollPriority {
         Window.Callback by delegate {
         private val touchSlop = ViewConfiguration.get(activity).scaledTouchSlop.toFloat()
         private var activeRv: RecyclerView? = null
-        private var activeHsv: HorizontalScrollView? = null
+        private var activeTarget: View? = null
         private var activePointerId = MotionEvent.INVALID_POINTER_ID
         private var downX = 0f
         private var downY = 0f
@@ -108,14 +110,14 @@ object HorizontalScrollPriority {
         private fun arm(ev: MotionEvent) {
             val decor = activity.window?.peekDecorView() as? ViewGroup ?: return
             var v: View? = topmostHit(decor, ev.x, ev.y)
-            var hsv: HorizontalScrollView? = null
+            var target: View? = null
             while (v != null) {
-                if (hsv == null && v is HorizontalScrollView) {
-                    if (v.canScrollHorizontally(-1) || v.canScrollHorizontally(1)) hsv = v
-                } else if (hsv != null && v is RecyclerView) {
+                if (target == null && isHorizontalTarget(v)) {
+                    target = v
+                } else if (target != null && v is RecyclerView) {
                     if (v.scrollState == RecyclerView.SCROLL_STATE_DRAGGING) return
                     activeRv = v
-                    activeHsv = hsv
+                    activeTarget = target
                     activePointerId = ev.getPointerId(0)
                     downX = ev.x
                     downY = ev.y
@@ -142,16 +144,16 @@ object HorizontalScrollPriority {
 
         private fun onMove(ev: MotionEvent) {
             val rv = activeRv ?: return
-            val hsv = activeHsv ?: return
+            val target = activeTarget ?: return
             if (axis != AxisDecision.UNDECIDED) return
             val idx = ev.findPointerIndex(activePointerId)
-            if (!rv.isAttachedToWindow || !hsv.isAttachedToWindow || idx < 0) {
+            if (!rv.isAttachedToWindow || !target.isAttachedToWindow || idx < 0) {
                 release(rv)
                 return
             }
             val dx = ev.getX(idx) - downX
             val dy = ev.getY(idx) - downY
-            val canScroll = hsv.canScrollHorizontally(dragScrollDirection(dx))
+            val canScroll = (target as? HorizontalScrollView)?.canScrollHorizontally(dragScrollDirection(dx)) ?: true
             when (decideAxis(dx, dy, touchSlop, canScroll)) {
                 AxisDecision.HORIZONTAL -> axis = AxisDecision.HORIZONTAL
                 AxisDecision.VERTICAL -> {
@@ -170,10 +172,16 @@ object HorizontalScrollPriority {
 
         private fun reset() {
             activeRv = null
-            activeHsv = null
+            activeTarget = null
             activePointerId = MotionEvent.INVALID_POINTER_ID
             axis = AxisDecision.UNDECIDED
         }
+    }
+
+    private fun isHorizontalTarget(v: View): Boolean = when (v) {
+        is HorizontalScrollView -> v.canScrollHorizontally(-1) || v.canScrollHorizontally(1)
+        is AsukaContainer -> v.gestures?.let { it.pan && it.axis == AsukaPanAxis.HORIZONTAL } == true
+        else -> false
     }
 
     /** SwipeRefreshLayout 1.1.0 ignores requestDisallowInterceptTouchEvent unless its target (Asuka's
@@ -212,7 +220,7 @@ object HorizontalScrollPriority {
                         hasBackground = child.background != null,
                         isClickable = child.isClickable,
                         isFocusable = child.isFocusable,
-                        isHorizontalScroller = child is HorizontalScrollView,
+                        isHorizontalScroller = isHorizontalTarget(child),
                         childCount = child.childCount,
                         a11yHidden = child.importantForAccessibility == View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS,
                     )

@@ -389,7 +389,7 @@ internal class PlaybackStatePublisher(private val svc: MyGoMediaSessionService) 
                     status.resumePositionMs
                 },
                 durationMs = duration,
-                canSeek = cur != null && !loading && exo.isCurrentMediaItemSeekable,
+                canSeek = (cur != null && !loading && exo.isCurrentMediaItemSeekable) || (duration > 0L && svc.listen.canSeekDeferredSeed()),
                 remoteMode = false,
             )
         }

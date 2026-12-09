@@ -128,7 +128,7 @@ internal class PlaybackQueueCommands(private val svc: MyGoMediaSessionService) {
 
     fun queueSnapshot(): QueueSnapshot {
         publisher.ensureHydrated()
-        return pq.snapshot()
+        return if (svc.listen.active) svc.listen.decorateQueue(pq.snapshot()) else pq.snapshot()
     }
 
     fun setQuality(quality: String) {

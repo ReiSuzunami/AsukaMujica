@@ -2,19 +2,15 @@ package mygo_core.listen
 
 import android.net.Uri
 import android.os.Handler
-import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.ContentDataSource
-import androidx.media3.datasource.DataSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.launch
 import mygo_core.QueueTrack
 import mygo_core.player.MyGoMediaSessionService
 import mygo_core.player.StreamDataSources
@@ -25,14 +21,13 @@ import mygo_core.runtime.TrackDownloader
 import mygo_core.runtime.VirtualSpawnManager
 import org.json.JSONObject
 import java.io.File
-import java.io.IOException
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Owns source-peer LtBlob filling and receiving-peer LtBlob pull-on-demand + Media3 handoff.
  * Guarantees file creation + Go registration before source.ready, strict room-dir confinement
- * for received blobs, generation-scoped cleanup, and one-shot 403/410 bypassCache replacement.
+ * for received blobs, fill-scoped cleanup ([LtSourceFill.kill]), one-shot 403/410 bypassCache
+ * replacement, and promotion of a next-track preload (source fill or receiver pull) in place.
  */
 @OptIn(UnstableApi::class)
 internal class ListenBlobTransfer(
@@ -43,23 +38,34 @@ internal class ListenBlobTransfer(
     private val onSourceFailed: (itemId: String, playRev: Long, reason: String) -> Unit,
     private val onReceiverTransportAbort: (blobId: String, errorCode: String) -> Unit,
 ) {
-    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val sourceGen = AtomicLong(0L)
+    internal val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    @Volatile var activeSourceBlobId: String = ""; private set
-    @Volatile var activeSourceHandle: LtBlobHandle? = null; private set
-    @Volatile var activeSourceMeta: LtBlobMeta? = null; private set
-    @Volatile var activeSourcePluginId: String = ""; private set
-    @Volatile var activeSourceItemId: String = ""; private set
-    @Volatile var activeSourcePlayRev: Long = -1L; private set
-    @Volatile var activeSourceReplacingOld: String? = null; private set
-    private var activeSourceFillerJob: Job? = null
+    /** The private preparation behind the active source fill (never on the wire). */
+    private class SourceCtx(
+        val roomId: String,
+        val roomCacheDir: File,
+        val wireItem: LtWireItem,
+        val realTrack: QueueTrack,
+        val playRev: Long,
+        val bypassCache: Boolean,
+        val replacingOld: String?,
+    )
+
+    private var activeFill: LtSourceFill? = null
+    private var activeCtx: SourceCtx? = null
+    val activeSourceBlobId: String get() = activeFill?.blobId.orEmpty()
+    val activeSourceHandle: LtBlobHandle? get() = activeFill?.handle
+    val activeSourceMeta: LtBlobMeta? get() = activeFill?.meta
+    val activeSourcePluginId: String get() = activeFill?.pluginId.orEmpty()
+    val activeSourceItemId: String get() = activeCtx?.wireItem?.itemId.orEmpty()
+    val activeSourcePlayRev: Long get() = activeCtx?.playRev ?: -1L
+    val activeSourceReplacingOld: String? get() = activeCtx?.replacingOld
 
     @Volatile var activeRecvBlobId: String = ""; private set
     @Volatile var activeRecvHandle: LtBlobHandle? = null; private set
     @Volatile private var activeRecvRoomDir: File? = null
 
-    private fun newBlobId(): String = "b_" + UUID.randomUUID().toString().replace("-", "").take(12)
+    fun newBlobId(): String = "b_" + UUID.randomUUID().toString().replace("-", "").take(12)
 
     private fun isInsideRoomDir(roomDir: File, candidate: File): Boolean = runCatching {
         val base = roomDir.canonicalFile.path
@@ -79,110 +85,54 @@ internal class ListenBlobTransfer(
         cancelSource(roomId)
         if (realTrack == null) { onSourceFailed(wireItem.itemId, forPlayRev, "missing_private_track"); return }
         if (realTrack.remoteMode) { onSourceFailed(wireItem.itemId, forPlayRev, "unsupported"); return }
-
-        val myGen = sourceGen.incrementAndGet()
         val blobId = newBlobId()
-        val blobFile = File(roomCacheDir, blobId)
-        val handle = LtBlobHandle(blobId, blobFile)
-        activeSourceBlobId = blobId
-        activeSourceHandle = handle
-        activeSourceMeta = null
-        activeSourcePluginId = realTrack.pluginId
-        activeSourceItemId = wireItem.itemId
-        activeSourcePlayRev = forPlayRev
-        activeSourceReplacingOld = replacingOldBlobId
+        val fill = LtSourceFill(roomId, wireItem.itemId, realTrack.pluginId, LtBlobHandle(blobId, File(roomCacheDir, blobId)))
+        val ctx = SourceCtx(roomId, roomCacheDir, wireItem, realTrack, forPlayRev, bypassCache, replacingOldBlobId)
+        activeFill = fill; activeCtx = ctx
+        fill.listener = activeListener(ctx)
+        fill.start(ioScope, mainHandler, isRoomActive) { resolveUpstream(realTrack, bypassCache) }
+    }
 
-        val stillCurrent = { sourceGen.get() == myGen && isRoomActive(roomId) && activeSourceBlobId == blobId }
-        activeSourceFillerJob = ioScope.launch {
-            var localTreeUri: String? = null
-            var localRelayId: Long? = null
-            var registeredInGo = false
-            var readyEmitted = false
-            try {
-                val up = resolveUpstream(realTrack, bypassCache)
-                localTreeUri = up.treeUri
-                localRelayId = up.relayInstanceId
-                if (!stillCurrent()) {
-                    runCatching { up.ds.close() }
-                    return@launch
-                }
-                LtBlobFiller.fillFromDataSource(
-                    dataSource = up.ds,
-                    uri = up.uri,
-                    handle = handle,
-                    isCancelled = { !stillCurrent() },
-                    onReadyForRegister = { openedLen, _ ->
-                        if (!stillCurrent()) throw IOException("superseded before register")
-                        val regEnv = JSONObject(
-                            NativeBridge.ltCall(
-                                "blob_register",
-                                JSONObject().put("roomId", roomId).put("blobId", blobId)
-                                    .put("path", blobFile.absolutePath).put("mime", up.mime).toString(),
-                            ),
-                        )
-                        if (!regEnv.optBoolean("ok")) {
-                            throw IOException("blob_register failed: ${regEnv.optString("error")}")
-                        }
-                        registeredInGo = true
-                        val meta = LtBlobMeta(blobId = blobId, length = openedLen, mime = up.mime)
-                        activeSourceMeta = meta
-                        readyEmitted = true
-                        mainHandler.post {
-                            if (stillCurrent()) onSourceReady(wireItem.itemId, forPlayRev, meta, replacingOldBlobId)
-                        }
-                    },
-                    onProgress = { written, state ->
-                        if (registeredInGo && isRoomActive(roomId)) {
-                            NativeBridge.ltCall(
-                                "blob_progress",
-                                JSONObject().put("roomId", roomId).put("blobId", blobId)
-                                    .put("writtenBytes", written).put("state", state.name.lowercase()).toString(),
-                            )
-                        }
-                    },
-                )
-            } catch (t: Throwable) {
-                Log.w("MyGoListen", "source LtBlob fill failed: ${BridgeCoordinator.describeSanitized(t)}")
-                handle.markAborted(t.message ?: "fill_failed")
-                if (!stillCurrent()) return@launch
-                // One-shot 403/410 expired-URL recovery: bypass cache and issue source.replaceBlob if already playing.
-                if (!bypassCache && LtBlobFiller.isHttpExpiredError(t)) {
-                    val oldToReplace = if (readyEmitted) blobId else replacingOldBlobId
-                    mainHandler.post {
-                        if (stillCurrent()) {
-                            startSourcePreparation(roomId, roomCacheDir, wireItem, realTrack, forPlayRev, true, oldToReplace)
-                        }
-                    }
-                    return@launch
-                }
-                mainHandler.post {
-                    if (stillCurrent()) onSourceFailed(wireItem.itemId, forPlayRev, BridgeCoordinator.codeOf(t))
-                }
-            } finally {
-                if (registeredInGo && !stillCurrent() && isRoomActive(roomId)) {
-                    runCatching {
-                        NativeBridge.ltCall("blob_revoke", JSONObject().put("roomId", roomId).put("blobId", blobId).toString())
-                    }
-                }
-                if (!stillCurrent()) runCatching { blobFile.delete() }
-                localTreeUri?.let { TrackDownloader.releaseTreeRef(it) }
-                localRelayId?.let { VirtualSpawnManager.releaseRelay(it) }
+    /**
+     * Promotes a next-track preload fill to the active source for [wireItem] at [forPlayRev]
+     * without restarting it: source.ready goes out at once when its first chunk is already
+     * registered, else when it arrives.
+     */
+    fun adoptPreloaded(fill: LtSourceFill, roomCacheDir: File, wireItem: LtWireItem, realTrack: QueueTrack?, forPlayRev: Long) {
+        if (realTrack == null || !fill.alive || fill.itemId != wireItem.itemId) {
+            fill.kill()
+            startSourcePreparation(fill.roomId, roomCacheDir, wireItem, realTrack, forPlayRev, false, null)
+            return
+        }
+        cancelSource(fill.roomId)
+        val ctx = SourceCtx(fill.roomId, roomCacheDir, wireItem, realTrack, forPlayRev, false, null)
+        activeFill = fill; activeCtx = ctx
+        fill.listener = activeListener(ctx)
+        fill.meta?.let { meta -> mainHandler.post { if (activeFill === fill && fill.alive) onSourceReady(wireItem.itemId, forPlayRev, meta, null) } }
+    }
+
+    private fun activeListener(ctx: SourceCtx) = object : LtSourceFill.Listener {
+        override fun onReady(fill: LtSourceFill, meta: LtBlobMeta) {
+            if (activeFill === fill) onSourceReady(ctx.wireItem.itemId, ctx.playRev, meta, ctx.replacingOld)
+        }
+
+        override fun onFailed(fill: LtSourceFill, error: Throwable) {
+            if (activeFill !== fill) return
+            // One-shot 403/410 expired-URL recovery: bypass cache and issue source.replaceBlob if already playing.
+            if (!ctx.bypassCache && LtBlobFiller.isHttpExpiredError(error)) {
+                val oldToReplace = if (fill.meta != null) fill.blobId else ctx.replacingOld
+                startSourcePreparation(ctx.roomId, ctx.roomCacheDir, ctx.wireItem, ctx.realTrack, ctx.playRev, true, oldToReplace)
+            } else {
+                onSourceFailed(ctx.wireItem.itemId, ctx.playRev, BridgeCoordinator.codeOf(error))
             }
         }
     }
 
-    private data class Upstream(
-        val ds: DataSource,
-        val uri: Uri,
-        val mime: String,
-        val treeUri: String? = null,
-        val relayInstanceId: Long? = null,
-    )
-
-    private fun resolveUpstream(track: QueueTrack, bypassCache: Boolean): Upstream {
+    /** Resolves [track]'s private upstream (offline content:// or progressive stream); HLS/DASH throws. */
+    fun resolveUpstream(track: QueueTrack, bypassCache: Boolean): LtUpstream {
         if (track.pluginId == TrackDownloader.OFFLINE_PLUGIN_ID) {
             val offline = TrackDownloader.resolvePlayableOffline(track.trackId)
-            return Upstream(ContentDataSource(svc), offline.uri, offline.mimeType ?: "audio/mpeg", treeUri = offline.treeUri)
+            return LtUpstream(ContentDataSource(svc), offline.uri, offline.mimeType ?: "audio/mpeg", treeUri = offline.treeUri)
         }
         val stream = svc.loader.resolveStreamForListen(track)
         if (stream.adaptive) {
@@ -190,7 +140,7 @@ internal class ListenBlobTransfer(
             throw IllegalStateException("HLS/DASH unsupported in Listen Together Phase 1")
         }
         val factory = StreamDataSources.upstreamFactory(svc, stream, bypassCache = bypassCache)
-        return Upstream(
+        return LtUpstream(
             ds = factory.createDataSource(),
             uri = Uri.parse(stream.url),
             mime = stream.mimeType ?: "audio/mpeg",
@@ -234,9 +184,16 @@ internal class ListenBlobTransfer(
         meta: LtBlobMeta,
         startPositionMs: Long,
         playWhenReady: Boolean,
+        preloaded: LtBlobHandle? = null,
     ): Boolean {
         cancelReceiver(roomId)
         if (!LtBlobMeta.isValidBlobId(meta.blobId)) return false
+        if (preloaded != null && preloaded.blobId == meta.blobId && isInsideRoomDir(roomCacheDir, preloaded.file)) {
+            // Next-track preload: its pull is already running (or done) into the room dir.
+            activeRecvBlobId = meta.blobId; activeRecvHandle = preloaded; activeRecvRoomDir = roomCacheDir
+            startPlayback(wireItem.toDisplayQueueTrack(), preloaded, meta.mime, startPositionMs, playWhenReady, isSourcePeer = false)
+            return true
+        }
         val pullEnv = runCatching {
             JSONObject(
                 NativeBridge.ltCall(
@@ -281,24 +238,10 @@ internal class ListenBlobTransfer(
         }
     }
 
-    fun cancelSource(roomId: String) {
-        sourceGen.incrementAndGet()
-        val oldId = activeSourceBlobId
-        activeSourceBlobId = ""
-        activeSourcePluginId = ""
-        activeSourceItemId = ""
-        activeSourcePlayRev = -1L
-        activeSourceReplacingOld = null
-        activeSourceMeta = null
-        activeSourceFillerJob?.cancel()
-        activeSourceFillerJob = null
-        activeSourceHandle?.markAborted("superseded")
-        val oldFile = activeSourceHandle?.file
-        activeSourceHandle = null
-        if (oldId.isNotEmpty() && roomId.isNotEmpty()) {
-            runCatching { NativeBridge.ltCall("blob_revoke", JSONObject().put("roomId", roomId).put("blobId", oldId).toString()) }
-        }
-        oldFile?.delete()
+    fun cancelSource(@Suppress("UNUSED_PARAMETER") roomId: String) {
+        val fill = activeFill
+        activeFill = null; activeCtx = null
+        fill?.kill()
     }
 
     fun cancelReceiver(roomId: String) {

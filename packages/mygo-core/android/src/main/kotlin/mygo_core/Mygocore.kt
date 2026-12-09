@@ -61,7 +61,8 @@ private class KotlinMyGoHost : MyGoHost {
     override suspend fun removePlugin(pluginId: String): CallResult = BridgeCoordinator.removePlugin(pluginId)
 
     override suspend fun resolveArtwork(pluginId: String, url: String, sizePx: Long): String =
-        BridgeCoordinator.resolveArtwork(pluginId, url, sizePx)
+        // Room queue covers: `lt-art:` refs resolve only inside the active room's art/ dir.
+        if (pluginId == "lt") mygo_core.listen.ListenPrefetch.resolveDisplay(url) else BridgeCoordinator.resolveArtwork(pluginId, url, sizePx)
 
     override suspend fun startSignIn(pluginId: String): CallResult = AuthManager.startSignIn(pluginId)
 

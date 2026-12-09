@@ -241,7 +241,7 @@ class LtSequencer(
     fun commitSeek(expectedPlayRev: Long?, targetPosMs: Long, fromGuest: Boolean, roomNowMs: Long): LtCommitResult {
         checkGuestWrite(fromGuest)?.let { return LtCommitResult(ok = false, errorCode = it) }
         if (expectedPlayRev != null && expectedPlayRev != playRev) return LtCommitResult(ok = true, snapshot = snapshot())
-        if (phase != LtPhase.PLAYING) return LtCommitResult(ok = true, snapshot = snapshot())
+        if (phase != LtPhase.PLAYING && !(phase == LtPhase.PREPARING && paused)) return LtCommitResult(ok = true, snapshot = snapshot())
         positionMs = targetPosMs.coerceAtLeast(0L); positionAtMonoMs = roomNowMs; seekSeq++; rev++
         return LtCommitResult(ok = true, snapshot = snapshot())
     }

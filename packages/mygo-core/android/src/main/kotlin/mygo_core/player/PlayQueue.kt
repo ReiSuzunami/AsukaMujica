@@ -69,6 +69,9 @@ class PlayQueue(
 
     fun snapshot(): QueueSnapshot = QueueSnapshot(version = version, tracks = tracks)
 
+    /** Bumps [version] without changing entries: their displayed form changed (Listen Together covers arrived). */
+    internal fun touchDisplay() { version++ }
+
     // ---- mutations -----------------------------------------------------------------
 
     /** Entries with an itemId: kept when given and unique (here and in [taken]), else a new one. */

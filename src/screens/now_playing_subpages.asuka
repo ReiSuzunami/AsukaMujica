@@ -59,40 +59,93 @@ component CompactTransport {
 component QueueRow(item: mygo_core.QueueTrack, index: int, active: bool) {
   event play
   event remove
+  use app: stores.AppStore
   use player: stores.PlayerStore
+  let env = environment()
   let p = player.playback
   let pal = player.albumPalette
   let rowRef = Ref()
-  Row {
-    minHeight: 60; margin: [0, 16]; padding: [8, 4, 8, 8]; radius: 12; clip: true; gap: 4; align: .center
-    background: if active { theme.hexColor(pal.primaryContainer, .accent).opacity(0.32) } else { #00000000 }
-    Row {
-      ref: rowRef
-      grow: 1; minWidth: 0; gap: 12; align: .center; radius: 10; clip: true
-      opacity: if rowRef.pressed { 0.72 } else { 1.0 }
-      on press { emit play }
-      View {
-        width: 48; height: 48
-        components.Artwork(item.pluginId, item.artworkUrl) { resolvedPath: if active { player.effectiveArtworkPath() } else { "" }; seedKey: item.trackId; monogram: item.title.slice(0, 1); size: 48; cornerRadius: 8 }
-        if active {
-          Row {
-            absolute: true; right: 0; bottom: 0; width: 20; height: 20; radius: 10; align: .center; justify: .center
-            background: theme.hexColor(pal.primary, .accent)
-            Symbol(if p.playing { "waveform" } else { "pause.fill" }) { width: 12; height: 12; color: theme.hexColor(pal.onPrimary, .label) }
-          }
-        }
-      }
-      Column {
-        grow: 1; minWidth: 0
-        Text(item.title) { lines: 1; font: Font(style: .headline, weight: .medium); color: theme.hexColor(pal.onSurface, .label) }
-        Text(item.artist) { lines: 1; font: .footnote; color: theme.hexColor(pal.onSurfaceVariant, .secondaryLabel) }
+  let delRef = Ref()
+  let canRemove = !player.listenReadOnly()
+  let errorCol = theme.hexColor(app.themeTokens.error, .red)
+  let onErrorCol = theme.hexColor(app.themeTokens.onError, .onAccent)
+  let removeLabel = tr.actionRemove()
+  state swipeX = 0.0
+  state dragBaseX = 0.0
+
+  fn snapSwipe(target: float) {
+    animate(theme.motion(theme.sheetSpring, env.reduceMotion)) { swipeX = target }
+  }
+  fn onSwipePan(g: Gesture) {
+    if !canRemove { return }
+    if g.state == .began {
+      dragBaseX = swipeX
+    } else if g.state == .changed {
+      swipeX = min(0.0, max(-156.0, dragBaseX + g.translationX))
+    } else if g.state == .cancelled {
+      snapSwipe(0.0)
+    } else {
+      if swipeX <= -132.0 {
+        app.haptic("tick")
+        swipeX = 0.0
+        emit remove
+      } else if swipeX <= -44.0 || g.velocityX < -320.0 {
+        snapSwipe(-72.0)
+      } else {
+        snapSwipe(0.0)
       }
     }
-    if !player.listenReadOnly() {
-      components.MoreMenuButton([components.MenuItem(id: "remove", title: tr.trackRemoveFromQueue(), icon: "trash", destructive: true)]) {
-        palette: pal
-        iconColor: theme.hexColor(pal.onSurfaceVariant, .secondaryLabel)
-        on select(id) { if id == "remove" { emit remove } }
+  }
+
+  View {
+    margin: [0, 16]; radius: 12; clip: true
+    if canRemove && swipeX < -0.5 {
+      Row {
+        ref: delRef
+        absolute: true; right: 0; top: 0; bottom: 0; width: max(72.0, -swipeX)
+        transform: Transform(x: max(0.0, 72.0 + swipeX))
+        radius: 12; align: .center; justify: .center
+        background: errorCol
+        opacity: if delRef.pressed { 0.82 } else { 1.0 }
+        role: .button; label: removeLabel
+        on press { app.haptic("tick"); swipeX = 0.0; emit remove }
+        Symbol("trash") { width: 18; height: 18; color: onErrorCol; a11yHidden: true }
+      }
+    }
+    Row {
+      minHeight: 60; padding: [8, 4, 8, 8]; radius: 12; clip: true; gap: 4; align: .center
+      background: if active { theme.hexColor(pal.primaryContainer, .accent).opacity(0.32) } else { #00000000 }
+      transform: Transform(x: swipeX)
+      panAxis: .horizontal
+      on pan(g) { onSwipePan(g) }
+      Row {
+        ref: rowRef
+        grow: 1; minWidth: 0; gap: 12; align: .center; radius: 10; clip: true
+        opacity: if rowRef.pressed { 0.72 } else { 1.0 }
+        on press { if swipeX < -1.0 { snapSwipe(0.0) } else { emit play } }
+        View {
+          width: 48; height: 48
+          components.Artwork(item.pluginId, item.artworkUrl) { resolvedPath: if active { player.effectiveArtworkPath() } else { "" }; seedKey: item.trackId; monogram: item.title.slice(0, 1); size: 48; cornerRadius: 8 }
+          if active {
+            Row {
+              absolute: true; right: 0; bottom: 0; width: 20; height: 20; radius: 10; align: .center; justify: .center
+              background: theme.hexColor(pal.primary, .accent)
+              Symbol(if p.playing { "waveform" } else { "pause.fill" }) { width: 12; height: 12; color: theme.hexColor(pal.onPrimary, .label) }
+            }
+          }
+        }
+        Column {
+          grow: 1; minWidth: 0
+          Text(item.title) { lines: 1; font: Font(style: .headline, weight: .medium); color: theme.hexColor(pal.onSurface, .label) }
+          Text(item.artist) { lines: 1; font: .footnote; color: theme.hexColor(pal.onSurfaceVariant, .secondaryLabel) }
+        }
+      }
+      if canRemove {
+        components.MoreMenuButton([components.MenuItem(id: "remove", title: tr.trackRemoveFromQueue(), icon: "trash", destructive: true)]) {
+          palette: pal
+          iconColor: theme.hexColor(pal.onSurfaceVariant, .secondaryLabel)
+          on select(id) { if id == "remove" { emit remove } }
+        }
       }
     }
   }
@@ -118,6 +171,26 @@ component ListenAddSongsPill(fg: Color, primary: Color) {
   }
 }
 
+struct QueueListEntry {
+  key: string
+  kind: string
+  index: int
+  track: mygo_core.QueueTrack
+}
+
+fn buildQueueEntries(queue: [mygo_core.QueueTrack], queueIndex: int, shuffle: bool) -> [QueueListEntry] {
+  var out: [QueueListEntry] = []
+  for (i, item) in queue.enumerated() {
+    if queueIndex >= 0 && i == queueIndex {
+      out.push(QueueListEntry(key: "__hdr_now__", kind: "now", index: i, track: item))
+    } else if queueIndex >= 0 && !shuffle && i == queueIndex + 1 {
+      out.push(QueueListEntry(key: "__hdr_next__", kind: "next", index: i, track: item))
+    }
+    out.push(QueueListEntry(key: item.itemId, kind: "track", index: i, track: item))
+  }
+  return out
+}
+
 component QueuePage {
   event removeItem(item: mygo_core.QueueTrack, index: int)
   use app: stores.AppStore
@@ -125,7 +198,6 @@ component QueuePage {
   let p = player.playback
   let pal = player.albumPalette
   let listRef = Ref()
-  let removeLabel = tr.actionRemove()
   let readOnlyMsg = tr.listenReadOnlyToast()
   // While Now Playing still covers the screen: start the pick and switch to Search without
   // animation, then let the sheet sink to reveal it; the queue page resets once it is gone.
@@ -150,6 +222,7 @@ component QueuePage {
   let fg = theme.hexColor(pal.onSurface, .label)
   let primary = theme.hexColor(pal.primary, .accent)
   let canAdd = player.listenActive() && !player.listenReadOnly()
+  let entries = buildQueueEntries(player.queue, p.queueIndex, p.shuffle)
   Column {
     grow: 1
     if canAdd && !player.queue.isEmpty() && p.queueIndex < 0 {
@@ -168,19 +241,22 @@ component QueuePage {
     else { List {
       appearance: .bare
       ref: listRef; grow: 1
-      for (i, item) in player.queue.enumerated() key item.itemId {
-        Column {
-          swipeActions: if player.listenReadOnly() { [] } else { [.button(title: removeLabel, role: .destructive, run: () => { emit removeItem(item, i) })] }
-          if p.queueIndex >= 0 && (i == p.queueIndex || (!p.shuffle && i == p.queueIndex + 1)) {
-            Row {
-              padding: if canAdd && i == p.queueIndex { [18, 16, 12, 24] } else { [24, 24, 8, 24] }; gap: 12; align: .center
-              Text(if i == p.queueIndex { tr.queueNowPlaying() } else { tr.queueUpNext() }) { grow: 1; minWidth: 0; lines: 1; style: theme.pageSection; color: theme.hexColor(pal.onSurface, .label) }
-              if canAdd && i == p.queueIndex { ListenAddSongsPill(fg, primary) { height: 36; on activate { await openGlobalAddSongs() } } }
-            }
+      for entry in entries key entry.key {
+        if entry.kind == "now" {
+          Row {
+            padding: if canAdd { [18, 16, 12, 24] } else { [24, 24, 8, 24] }; gap: 12; align: .center
+            Text(tr.queueNowPlaying()) { grow: 1; minWidth: 0; lines: 1; style: theme.pageSection; color: fg }
+            if canAdd { ListenAddSongsPill(fg, primary) { height: 36; on activate { await openGlobalAddSongs() } } }
           }
-          QueueRow(item, i, item.itemId == p.currentItemId) {
-            on play { await playQueueItem(item.itemId) }
-            on remove { emit removeItem(item, i) }
+        } else if entry.kind == "next" {
+          Row {
+            padding: [24, 24, 8, 24]; gap: 12; align: .center
+            Text(tr.queueUpNext()) { grow: 1; minWidth: 0; lines: 1; style: theme.pageSection; color: fg }
+          }
+        } else {
+          QueueRow(entry.track, entry.index, entry.track.itemId == p.currentItemId) {
+            on play { await playQueueItem(entry.track.itemId) }
+            on remove { emit removeItem(entry.track, entry.index) }
           }
         }
       }

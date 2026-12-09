@@ -257,6 +257,12 @@ class UiComponentsLogicTest {
         assertEquals(56, WindowPolish.snackbarBottomMarginPx(56, coveredByModalOverlay = true, overlayUsableBottomPx = 2688, bottomNavTopPx = 2408))
         // Wide/tablet layout without BottomNavigationView -> base 16dp bottom margin.
         assertEquals(56, WindowPolish.snackbarBottomMarginPx(56, coveredByModalOverlay = false, overlayUsableBottomPx = 2688, bottomNavTopPx = null))
+        // Floating MiniPlayer visible above BottomNavigationView -> lifts 16dp above MiniPlayer top (2140px).
+        assertEquals(604, WindowPolish.snackbarBottomMarginPx(56, coveredByModalOverlay = false, overlayUsableBottomPx = 2688, bottomNavTopPx = 2408, miniPlayerTopPx = 2140))
+        // Wide/tablet layout with floating MiniPlayer (no BottomNavigationView) -> still lifts above MiniPlayer.
+        assertEquals(304, WindowPolish.snackbarBottomMarginPx(56, coveredByModalOverlay = false, overlayUsableBottomPx = 2688, bottomNavTopPx = null, miniPlayerTopPx = 2440))
+        // Modal overlay covers root tabs & MiniPlayer -> falls back to base 16dp margin.
+        assertEquals(56, WindowPolish.snackbarBottomMarginPx(56, coveredByModalOverlay = true, overlayUsableBottomPx = 2688, bottomNavTopPx = 2408, miniPlayerTopPx = 2140))
     }
 
     @Test

@@ -390,4 +390,23 @@ class LtRoomStateTest {
         assertFalse(mygo_core.listen.LtBridgeClient.isShortCode("https://jam.example.com/join"))
         assertFalse(mygo_core.listen.LtBridgeClient.isShortCode("   "))
     }
+
+    @Test
+    fun pausedPreparingSeedAllowsSeekBeforePlayWhileUnpausedPreparingIgnoresSeek() {
+        val seq = LtSequencer()
+        val seeded = seq.seedInitial(item("a", "host"), positionMs = 10_000L, paused = true, nowMonoMs = 100L)
+        assertEquals(LtPhase.PREPARING, seeded.phase)
+        val seeked = seq.commitSeek(seeded.playRev, targetPosMs = 45_000L, fromGuest = false, roomNowMs = 200L)
+        assertTrue(seeked.ok)
+        assertEquals(45_000L, seeked.snapshot!!.positionMs)
+        assertEquals(1L, seeked.snapshot!!.seekSeq)
+        // Playing then preserves the seeked position once source becomes ready.
+        val resumed = seq.commitPlay(seeded.playRev, fromGuest = false, roomNowMs = 250L).snapshot!!
+        assertFalse(resumed.paused)
+        // Unpaused PREPARING still ignores seek.
+        val ignored = seq.commitSeek(resumed.playRev, targetPosMs = 90_000L, fromGuest = false, roomNowMs = 260L).snapshot!!
+        assertEquals(45_000L, ignored.positionMs)
+        val ready = seq.onSourceReady("host", "a", resumed.playRev, LtBlobMeta("b_a", 1_000L, "audio/mpeg"), 300L)!!
+        assertEquals(45_000L, ready.positionMs)
+    }
 }

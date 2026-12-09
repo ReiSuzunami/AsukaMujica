@@ -88,23 +88,21 @@ object WindowPolish {
 
     /**
      * Target bottom margin for an overlay-hosted Snackbar:
-     * - When a modal AsukaOverlay (Settings, Now Playing, About dialog) covers the root tabs, or no
-     *   BottomNavigationView is visible, sit `baseBottomMarginPx` above the overlay's safe/IME padding.
-     * - On root tabs with an uncovered BottomNavigationView, add the exact clearance above the bar so
-     *   the Snackbar floats cleanly 16dp over the tab bar instead of covering it.
+     * - Modal AsukaOverlay covering root tabs -> sit `baseBottomMarginPx` above safe/IME padding.
+     * - Root tabs -> lift above the highest visible bottom chrome (`miniPlayerTopPx` if a MiniPlayer
+     *   is visible, else `bottomNavTopPx`), clamping to 0 when the IME already sits above it.
      */
     internal fun snackbarBottomMarginPx(
         baseBottomMarginPx: Int,
         coveredByModalOverlay: Boolean,
         overlayUsableBottomPx: Int,
         bottomNavTopPx: Int?,
+        miniPlayerTopPx: Int? = null,
     ): Int {
-        val clearance = if (coveredByModalOverlay || bottomNavTopPx == null) {
-            0
-        } else {
-            (overlayUsableBottomPx - bottomNavTopPx).coerceAtLeast(0)
-        }
-        return baseBottomMarginPx + clearance
+        if (coveredByModalOverlay) return baseBottomMarginPx
+        val anchorTop = listOfNotNull(bottomNavTopPx, miniPlayerTopPx).minOrNull()
+            ?: return baseBottomMarginPx
+        return baseBottomMarginPx + (overlayUsableBottomPx - anchorTop).coerceAtLeast(0)
     }
 
     private var installed = false
@@ -378,36 +376,41 @@ object WindowPolish {
         if (view.itemPaddingBottom != padBottom) view.itemPaddingBottom = padBottom
     }
 
-    /** True if any visible modal AsukaOverlay in [rootFrame] currently covers the root tabs. */
-    private fun hasCoveringModalOverlay(rootFrame: ViewGroup): Boolean {
-        for (i in 0 until rootFrame.childCount) {
+    /** Topmost visible modal AsukaOverlay in [rootFrame] currently covering the root tabs, or null. */
+    private fun topmostModalOverlay(rootFrame: ViewGroup): AsukaOverlay? {
+        for (i in rootFrame.childCount - 1 downTo 0) {
             val child = rootFrame.getChildAt(i)
-            if (child is AsukaOverlay && child.modal && child.visibility == View.VISIBLE && child.childCount > 0) {
-                return true
-            }
-        }
-        return false
-    }
-
-    /** Window Y of the highest visible BottomNavigationView under [root], or null if none is shown. */
-    private fun visibleBottomNavTopPx(root: View): Int? {
-        if (root.visibility != View.VISIBLE || root.alpha == 0f || !root.isShown) return null
-        if (root is BottomNavigationView) {
-            if (root.height <= 0) return null
-            val loc = IntArray(2)
-            root.getLocationInWindow(loc)
-            return loc[1]
-        }
-        if (root is AsukaOverlay) return null
-        if (root is ViewGroup) {
-            var best: Int? = null
-            for (i in 0 until root.childCount) {
-                val top = visibleBottomNavTopPx(root.getChildAt(i)) ?: continue
-                if (best == null || top < best) best = top
-            }
-            return best
+            if (child is AsukaOverlay && child.modal && child.visibility == View.VISIBLE && child.childCount > 0) return child
         }
         return null
+    }
+
+    /** Window Y of the highest visible bottom chrome (BottomNavigationView or 48dp MiniPlayer/CompactTransport). */
+    private fun visibleBottomChromeTopPx(root: View, skipOverlays: Boolean): Pair<Int?, Int?> {
+        var navTop: Int? = null
+        var miniTop: Int? = null
+        val loc = IntArray(2)
+        val maxCompactPlayPx = (56f * root.resources.displayMetrics.density).roundToInt()
+        fun visit(v: View) {
+            if (v.visibility != View.VISIBLE || v.alpha == 0f || !v.isShown || (skipOverlays && v is AsukaOverlay)) return
+            if (v is BottomNavigationView && v.height > 0) {
+                v.getLocationInWindow(loc)
+                if (navTop == null || loc[1] < navTop!!) navTop = loc[1]
+                return
+            }
+            if (v is PlayButtonView && v.height in 1..maxCompactPlayPx) {
+                // 48dp PlayButtonView belongs to root MiniPlayer or Queue/Comments CompactTransport (8dp top padding).
+                v.getLocationInWindow(loc)
+                val pillTop = loc[1] - (8f * v.resources.displayMetrics.density).roundToInt()
+                if (miniTop == null || pillTop < miniTop!!) miniTop = pillTop
+                return
+            }
+            if (v is ViewGroup) {
+                for (i in 0 until v.childCount) visit(v.getChildAt(i))
+            }
+        }
+        visit(root)
+        return navTop to miniTop
     }
 
     /** Styles every Material Snackbar into a floating 16dp rounded card harmonized with the live Monet theme. */
@@ -446,9 +449,9 @@ object WindowPolish {
                 val loc = IntArray(2)
                 overlay.getLocationInWindow(loc)
                 val usableBottom = loc[1] + overlay.height - overlay.paddingBottom
-                val covered = hasCoveringModalOverlay(rootFrame)
-                val navTop = if (covered) null else visibleBottomNavTopPx(rootFrame)
-                snackbarBottomMarginPx(baseBottomMargin, covered, usableBottom, navTop)
+                val topModal = topmostModalOverlay(rootFrame)
+                val (navTop, miniTop) = if (topModal != null) visibleBottomChromeTopPx(topModal, skipOverlays = false) else visibleBottomChromeTopPx(rootFrame, skipOverlays = true)
+                snackbarBottomMarginPx(baseBottomMargin, topModal != null && miniTop == null, usableBottom, navTop, miniTop)
             } else {
                 baseBottomMargin
             }

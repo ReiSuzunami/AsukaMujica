@@ -22,7 +22,8 @@ test "queue swipe and menu capture the duplicate entry by stable id and display 
     on removeItem(entry, i) { removedId = entry.itemId; removedIndex = i }
   }, provide: [app, player])
   ui.expect("Now Playing"); ui.expect("Up Next")
-  ui.swipe("Second entry", action: "Remove")
+  ui.nextTo("Second entry").tap("More")
+  ui.tap("Remove from Queue")
   expect(removedId == "second" && removedIndex == 1)
   ui.nextTo("First entry").tap("More")
   ui.tap("Remove from Queue")

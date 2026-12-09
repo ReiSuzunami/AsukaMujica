@@ -143,9 +143,8 @@ internal class PlaybackStreamResolver(
         var relay: Long? = null
         var handedOff = false
         try {
-            // stream() itself can't be interrupted; when this load is cancelled while
-            // it runs, the result is dropped, and its relay released in finally.
-            val stream = withContext(NonCancellable + Dispatchers.IO) {
+            // Reuse the warmed stream for this exact cacheKey when fresh; otherwise resolve via plugin.
+            val stream = svc.crossfade.warmer.takeWarmed(ctx.cacheKey) ?: withContext(NonCancellable + Dispatchers.IO) {
                 resolveStream(track, ctx).also { relay = it.relayInstanceId }
             }
             if (!stillLoading(ctx)) return
