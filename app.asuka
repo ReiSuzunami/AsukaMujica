@@ -288,6 +288,35 @@ component RootShell {
       }
     }
   }
+  // Overlays stay open until their content's exit has played (see the Overlays below).
+  let npOpen = player.nowPlayingOpen || player.sheetPullActive
+  state npMounted = peek(player.nowPlayingOpen || player.sheetPullActive)
+  task((npOpen, env.reduceMotion)) {
+    if npOpen || !npMounted { npMounted = npOpen || npMounted; return }
+    // Back stays captured until it closes: wait out sheetClose (fling is shorter), not cleared playback's longer tail.
+    let waitMs = models.scaledMotionWaitMs(theme.motionMs(theme.sheetClose, env.reduceMotion), app.animatorDurationScale(), false)
+    if waitMs > 0 { await sleep(waitMs * 1ms) }
+    if !(player.nowPlayingOpen || player.sheetPullActive) { npMounted = false }
+  }
+  let utilityOpen = !app.utilityPages.isEmpty()
+  state utilityMounted = peek(!app.utilityPages.isEmpty())
+  state utilityScrim = peek(!app.utilityPages.isEmpty())
+  task((utilityOpen, env.reduceMotion)) {
+    if utilityOpen {
+      // One frame at opacity 0, so the fade has a start to leave from.
+      let frame = if utilityMounted { 0 } else { models.scaledMotionWaitMs(16, app.animatorDurationScale(), env.reduceMotion) }
+      utilityMounted = true
+      if frame > 0 { await sleep(frame * 1ms) }
+      if !app.utilityPages.isEmpty() { animate(theme.motion(theme.pagePush, env.reduceMotion)) { utilityScrim = true } }
+      return
+    }
+    if !utilityMounted { return }
+    animate(theme.motion(theme.pagePop, env.reduceMotion)) { utilityScrim = false }
+    // The stack's own exit runs at pagePop whatever reduceMotion says (AppStore.popUtility).
+    let waitMs = models.scaledMotionWaitMs(theme.motionMs(theme.pagePop, false), app.animatorDurationScale(), false)
+    if waitMs > 0 { await sleep(waitMs * 1ms) }
+    if app.utilityPages.isEmpty() { utilityMounted = false }
+  }
   task("{app.activeTabIndex}|{env.keyboard > 0}") {
     if player.sheetPullActive { player.cancelSheetPull() }
   }
@@ -331,8 +360,11 @@ component RootShell {
         components.MiniPlayer()
       }
     }
+    // Closing an Overlay disposes its content's components before their parent starts its exit
+    // transition, so they vanish at once. Content therefore leaves through the `if` (view first,
+    // then its components) while the Overlay stays open, and the Overlay closes once it has gone.
     Overlay {
-      open: player.nowPlayingOpen || player.sheetPullActive
+      open: npOpen || npMounted; modal: npOpen
       on change(o) {
         if !o {
           if player.sheetPullActive {
@@ -353,25 +385,30 @@ component RootShell {
           else { animate(theme.motion(theme.sheetClose, env.reduceMotion)) { player.nowPlayingOpen = false } }
         }
       }
-      side: .center; offset: 0; edgeGap: 0; modal: true; dismissOn: [.escape, .back]
-      screens.NowPlayingOverlay {
-        on removeItem(item, i) { await removeQueueItem(item, i) }
-        on toggleLike { let r = await player.toggleLike(app); if !r.ok { snackbar(stores.formatError(r.code, r.message)) } }
+      side: .center; offset: 0; edgeGap: 0; dismissOn: [.escape, .back]
+      if npOpen {
+        screens.NowPlayingOverlay {
+          on removeItem(item, i) { await removeQueueItem(item, i) }
+          on toggleLike { let r = await player.toggleLike(app); if !r.ok { snackbar(stores.formatError(r.code, r.message)) } }
+        }
       }
     }
     // Settings stack above Now Playing: opening it from Now Playing or the Listen sheet leaves
     // Now Playing mounted underneath, so popping it simply reveals Now Playing again.
+    // The scrim's opacity is state, not a backdrop transition: the backdrop's fade never played and
+    // the scrim jumped to full strength in one frame. Same open/close split as above.
     Overlay {
-      open: !app.utilityPages.isEmpty(); side: .center; offset: 0; edgeGap: 0; modal: true; dismissOn: [.escape, .back]
+      open: utilityOpen || utilityMounted; modal: utilityOpen
+      side: .center; offset: 0; edgeGap: 0; dismissOn: [.escape, .back]
       on change(o) { if !o { app.popUtility() } }
       backdrop {
         View {
-          transition: Transition(fade: true)
           absolute: true; left: 0; right: 0; top: 0; bottom: 0
           background: if env.dark { #00000070 } else { #00000028 }
+          opacity: if utilityScrim { 1.0 } else { 0.0 }
         }
       }
-      UtilityStack()
+      if utilityOpen { UtilityStack() }
     }
     Sheet { detents: [.fit]; grabber: true; open: app.addSourceOpen; on dismiss { app.addSourceOpen = false }; screens.AddSourceSheet() }
     components.ListenTogetherSheet()

@@ -123,6 +123,8 @@ pub let effectsFast = Animation(duration: 110ms, curve: .spring, damping: 1.0)
 pub let effectsDefault = Animation(duration: 170ms, curve: .spring, damping: 1.0)
 pub let effectsSlow = Animation(duration: 245ms, curve: .spring, damping: 1.0)
 pub fn motion(anim: Animation, reduceMotion: bool) -> Animation = if reduceMotion { effectsDefault } else { anim }
+/// How long `motion(anim, reduceMotion)` runs, in ms: for waits that must outlast it.
+pub fn motionMs(anim: Animation, reduceMotion: bool) -> int = motion(anim, reduceMotion).duration.milliseconds()
 pub let tabularTimeFont = Font(size: 12, weight: .medium, monospacedDigits: true)
 
 pub style card { padding: 16; radius: 16; gap: 8; background: .secondaryBackground }
