@@ -96,10 +96,11 @@ internal class ListenController(private val svc: MyGoMediaSessionService) {
         return if (res.ok) res.copy(data = joinUrl) else res
     }
 
-    /** Host-only: the private track continues as the room's first item (position + paused kept). */
+    /** Host-only: the private queue becomes the room queue; its current track continues (position + paused kept). */
     private fun seedFromOrigin(origin: LtSeamlessHandoff.Origin) {
-        val seq = sequencer ?: return; val id = newRoomItemId(); privateTracks[id] = origin.track.copy(itemId = id)
-        broadcastAndApply(handoff.seed(seq, origin, id, localPeerId, roomNowMs().first), includeQueue = true)
+        val seeded = sequencer?.let { handoff.seed(it, origin, localPeerId, roomNowMs().first, ::newRoomItemId) } ?: return
+        for (e in seeded.entries) privateTracks[e.roomItemId] = e.track.copy(itemId = e.roomItemId)
+        broadcastAndApply(seeded.snapshot, includeQueue = true)
     }
 
     fun joinRoom(inviteUrl: String, signalUrlOverride: String = ""): CallResult =
@@ -143,9 +144,8 @@ internal class ListenController(private val svc: MyGoMediaSessionService) {
 
     private fun exitRoomRestore(endedError: String = "", userInitiated: Boolean = false) {
         val keepEntering = roomTransition == "entering"; roomTransition = "leaving"; emitUiState()
-        val exitPlan = handoff.planExit(userInitiated, endedError, appliedSnapshot, localMutedPause); handoff.beginExit()
-        cancelDriftCheck()
-        val leavingRoomId = roomId; NativeBridge.ltEventHandler = null
+        val exitPlan = handoff.planExit(userInitiated, endedError, appliedSnapshot, localMutedPause, privateTracks[appliedSnapshot.currentItemId]); handoff.beginExit()
+        cancelDriftCheck(); val leavingRoomId = roomId; NativeBridge.ltEventHandler = null
         LtBridgeClient.leaveRoom(leavingRoomId)
         transfer.cancelSource(leavingRoomId); transfer.cancelReceiver(leavingRoomId); extras.cancelAll(leavingRoomId); extras.setActiveRoomDir(null)
         pendingGuest.failAll("disconnected", "left room")

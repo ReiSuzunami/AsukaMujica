@@ -124,12 +124,37 @@ class LtSequencer(
      * Seeds a fresh host room with the track that was playing privately, keeping its
      * position and paused state so room entry continues the song instead of restarting it.
      */
-    fun seedInitial(item: LtWireItem, positionMs: Long, paused: Boolean, nowMonoMs: Long): LtWireSnapshot {
-        itemsById.clear(); itemsById[item.itemId] = item
-        pq.set(listOf(item.toDisplayQueueTrack()), 0)
-        pq.moveTo(item.itemId)
-        rev = 1L; playRev = 1L; phase = LtPhase.PREPARING; blob = null
-        this.positionMs = positionMs.coerceAtLeast(0L); this.paused = paused; positionAtMonoMs = nowMonoMs
+    fun seedInitial(item: LtWireItem, positionMs: Long, paused: Boolean, nowMonoMs: Long): LtWireSnapshot =
+        seedQueue(listOf(item), listOf(item.itemId), item.itemId, pq.repeatMode, pq.shuffle, positionMs, paused, nowMonoMs)
+
+    /**
+     * Seeds a fresh host room with the host's private queue: display order, play order, play
+     * mode and current entry kept (deduplicated and capped like an append), current entry at
+     * [positionMs] with [paused] kept. An empty seed leaves the room EMPTY.
+     */
+    fun seedQueue(
+        rawItems: List<LtWireItem>,
+        playOrder: List<String>,
+        currentItemId: String,
+        repeatMode: String,
+        shuffle: Boolean,
+        positionMs: Long,
+        paused: Boolean,
+        nowMonoMs: Long,
+    ): LtWireSnapshot {
+        itemsById.clear(); pq.set(emptyList(), 0)
+        val (items, _) = sanitizeBatch(rawItems)
+        for (item in items) itemsById[item.itemId] = item
+        pq.set(items.map { it.toDisplayQueueTrack() }, items.indexOfFirst { it.itemId == currentItemId }.coerceAtLeast(0))
+        pq.setRepeat(repeatMode); pq.setShuffle(shuffle)
+        val ids = items.mapTo(HashSet()) { it.itemId }
+        val order = playOrder.filter { it in ids }.distinct()
+        if (order.size == items.size) pq.restoreOrderForRoom(order)
+        rev = 1L; playRev = 1L; blob = null; positionAtMonoMs = nowMonoMs
+        if (items.isEmpty()) { phase = LtPhase.EMPTY; this.paused = true; this.positionMs = 0L; return snapshot() }
+        phase = LtPhase.PREPARING
+        this.positionMs = if (pq.currentItemId == currentItemId) positionMs.coerceAtLeast(0L) else 0L
+        this.paused = paused || pq.currentItemId != currentItemId
         return snapshot()
     }
 

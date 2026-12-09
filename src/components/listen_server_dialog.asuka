@@ -22,7 +22,6 @@ pub component ListenServerDialog(open: bool) {
   let scrimRef = Ref()
   let inputRef = Ref()
   let savedToast = tr.settingsListenServerSaved()
-  let resetToast = tr.settingsListenServerResetDone()
   let invalidMsg = tr.settingsListenServerInvalid()
 
   state mounted = peek(open)
@@ -71,7 +70,7 @@ pub component ListenServerDialog(open: bool) {
     draft = stored
     errorText = ""
     emit dismiss
-    snackbar(if stored.isEmpty() { resetToast } else { savedToast })
+    if !stored.isEmpty() { snackbar(savedToast) }
   }
 
   fn resetToDefault() {
@@ -81,7 +80,6 @@ pub component ListenServerDialog(open: bool) {
     draft = ""
     errorText = ""
     emit dismiss
-    snackbar(resetToast)
   }
 
   Overlay {

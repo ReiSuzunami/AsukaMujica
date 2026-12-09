@@ -206,7 +206,7 @@ func (r *RoomSession) establishOnce(ctx context.Context) (*PeerSession, error) {
 		_ = agent.Close()
 		return nil, tagConnErr(ReasonNetwork, err)
 	}
-	cands, err := gatherAllCandidates(agent, 5*time.Second)
+	cands, err := gatherAllCandidates(ctx, agent, 8*time.Second)
 	if err != nil {
 		_ = agent.Close()
 		return nil, tagConnErr(ReasonNetwork, err)
@@ -268,7 +268,7 @@ func (r *RoomSession) establishOnce(ctx context.Context) (*PeerSession, error) {
 				_ = agent.AddRemoteCandidate(c)
 			}
 		}
-		hsCtx, hsCancel := context.WithTimeout(ctx, 5*time.Second)
+		hsCtx, hsCancel := context.WithTimeout(ctx, 15*time.Second)
 		iceConn, err := agent.Accept(hsCtx, ans.Ufrag, ans.Pwd)
 		if err != nil {
 			hsCancel()
@@ -336,7 +336,7 @@ func (r *RoomSession) establishOnce(ctx context.Context) (*PeerSession, error) {
 			_ = agent.AddRemoteCandidate(c)
 		}
 	}
-	hsCtx, hsCancel := context.WithTimeout(ctx, 5*time.Second)
+	hsCtx, hsCancel := context.WithTimeout(ctx, 15*time.Second)
 	iceConn, err := agent.Dial(hsCtx, offer.Ufrag, offer.Pwd)
 	if err != nil {
 		hsCancel()
@@ -379,7 +379,7 @@ func parseICEURIs(rawURLs []string, user, pass string) ([]*stun.URI, error) {
 	return uris, nil
 }
 
-func gatherAllCandidates(agent *ice.Agent, timeout time.Duration) ([]string, error) {
+func gatherAllCandidates(ctx context.Context, agent *ice.Agent, timeout time.Duration) ([]string, error) {
 	var (
 		mu    sync.Mutex
 		cands []string
@@ -400,9 +400,13 @@ func gatherAllCandidates(agent *ice.Agent, timeout time.Duration) ([]string, err
 	if err := agent.GatherCandidates(); err != nil {
 		return nil, err
 	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
 	select {
 	case <-done:
-	case <-time.After(timeout):
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-timer.C:
 	}
 	mu.Lock()
 	defer mu.Unlock()

@@ -195,7 +195,8 @@ The room creator is the fixed **Sequencer** (protocol role only; equal UX permis
   2. `stopAll()` + cancel active `LtBlob` / loader jobs / crossfade decks / stale callbacks.
   3. Clear room state: `pq.set(emptyList(), 0)` + `status.resumeAt(0)` (prevents room tracks leaking if `mygo_queue_state.json` is unreadable/missing).
   4. Reset `hydrated = false` and call `ensureHydrated()` (restores private queue paused).
-  5. Open persistence gate and `publish()`.
+  5. Open persistence gate, keep the last shared track (below), and `publish()`.
+- **Last shared track on exit** (`LtQueueHandoff.planExit` / `findKept`, applied in `LtSeamlessHandoff.finishExit`): the room's last current item (any phase but `empty`) stays the private current entry when this device can play it. A track this device sourced is matched in the restored queue by its private identity, or inserted right before the restored current entry (`PlayQueue.insertAsCurrent`) so the private queue resumes after it. A track streamed from the other peer is never replayed from room blobs; it becomes current only when the same song (title + artist, duration within 2s) is already in the private queue, otherwise the private queue is restored unchanged. The kept track resumes at the live room position (`ended`: 0) and keeps playing only on a manual leave of an audibly playing room; host-ended exits leave it paused. The result is persisted once the gate is open.
 - **Process kill (`kill -9`)**: Cold start `onCreate()` naturally hydrates the untouched `mygo_queue_state.json`.
 
 ### 5.4 Global Add-Song UX, Etiquette, Clock & Host Policy

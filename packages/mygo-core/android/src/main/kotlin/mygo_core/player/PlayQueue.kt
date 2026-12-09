@@ -134,6 +134,23 @@ class PlayQueue(
         return added
     }
 
+    /**
+     * Inserts track right before the current entry (display order and [playOrder]) and makes it
+     * current, so the entry that was current plays next (Listen Together exit keeps the last
+     * shared track). Its itemId is kept when unique, else a new one.
+     */
+    fun insertAsCurrent(track: QueueTrack): QueueTrack {
+        val added = withIds(listOf(track), tracks.mapTo(HashSet()) { it.itemId }).single()
+        val at = currentIndex
+        tracks = tracks.toMutableList().apply { add(if (at < 0) size else at, added) }
+        val pos = orderPos(currentItemId)
+        playOrder = playOrder.toMutableList().apply { add(if (pos < 0) size else pos, added.itemId) }
+        currentItemId = added.itemId
+        resetErrors()
+        version++
+        return added
+    }
+
     /** Appends to the display order; with shuffle each lands at a random place after the current entry. */
     fun append(input: List<QueueTrack>): List<QueueTrack> {
         if (input.isEmpty()) return emptyList()

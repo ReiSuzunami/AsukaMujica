@@ -66,7 +66,6 @@
   "settingsListenServerHint": "留空使用默认公共节点，支持填写自建地址",
   "settingsListenServerPlaceholder": "https://jam.asuka-mujica.rei.ci",
   "settingsListenServerSaved": "一起听服务器已保存",
-  "settingsListenServerResetDone": "已恢复默认服务器",
   "settingsListenServerInvalid": "请输入有效的 http:// 或 https:// 服务器地址",
   "settingsAbout": "关于",
   "settingsLicense": "许可证",

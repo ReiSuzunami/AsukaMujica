@@ -317,4 +317,28 @@ class PlayQueueTest {
         assertEquals(q.tracks[1].itemId, q.afterReplayFailure())
         assertNull(q.afterReplayFailure()) // 3 in a row on 3 entries: stop, never a stall loop
     }
+
+    @Test
+    fun insertAsCurrentPlacesTrackBeforeCurrentSoItPlaysNext() {
+        val q = queue()
+        q.set(tracks("a", "b", "c"), 1)
+        val v = q.version
+        val added = q.insertAsCurrent(t("k"))
+        assertEquals(listOf("a", "k", "b", "c"), q.trackIds())
+        assertEquals(added.itemId, q.currentItemId)
+        assertEquals(listOf("a", "k", "b", "c"), q.orderTrackIds())
+        assertEquals("b", q.item(q.next(auto = true)!!)!!.trackId)
+        assertTrue(q.version > v)
+
+        q.setShuffle(true)
+        val cur = q.current()!!.trackId
+        val inserted = q.insertAsCurrent(t("z"))
+        assertEquals(inserted.itemId, q.currentItemId)
+        assertEquals(cur, q.item(q.next(auto = false)!!)!!.trackId)
+
+        val empty = queue()
+        val only = empty.insertAsCurrent(t("solo"))
+        assertEquals(only.itemId, empty.currentItemId)
+        assertEquals(listOf(only.itemId), empty.playOrder)
+    }
 }

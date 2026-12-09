@@ -66,7 +66,6 @@
   "settingsListenServerHint": "Leave blank for the default server, or enter a custom URL",
   "settingsListenServerPlaceholder": "https://jam.asuka-mujica.rei.ci",
   "settingsListenServerSaved": "Listen Together server saved",
-  "settingsListenServerResetDone": "Reset to default server",
   "settingsListenServerInvalid": "Enter a valid http:// or https:// server URL",
   "settingsAbout": "About",
   "settingsLicense": "License",

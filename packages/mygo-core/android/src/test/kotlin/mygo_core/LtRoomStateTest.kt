@@ -342,6 +342,47 @@ class LtRoomStateTest {
     }
 
     @Test
+    fun seedQueueCarriesWholeQueueOrderModeAndPosition() {
+        val seq = LtSequencer()
+        val items = listOf(item("a", "host"), item("b", "host"), item("c", "host"), item("d", "host"))
+        val snap = seq.seedQueue(items, listOf("c", "a", "d", "b"), "a", "all", true, 61_000L, false, 50L)
+        assertEquals(listOf("a", "b", "c", "d"), snap.items.map { it.itemId })
+        assertEquals(listOf("c", "a", "d", "b"), snap.playOrder)
+        assertEquals("a", snap.currentItemId)
+        assertEquals("all", snap.repeatMode)
+        assertTrue(snap.shuffle)
+        assertEquals(LtPhase.PREPARING, snap.phase)
+        assertEquals(61_000L, snap.positionMs)
+        assertFalse(snap.paused)
+        assertEquals(1L, snap.playRev)
+        // Guests mirror the same queue and continue in the host's play order.
+        assertEquals("d", seq.pq.next(auto = true))
+        val ready = seq.onSourceReady("host", "a", snap.playRev, LtBlobMeta("b_a", 1_000L, "audio/mpeg"), 900L)!!
+        assertEquals(61_000L, ready.positionMs)
+        assertEquals(LtPhase.PLAYING, ready.phase)
+    }
+
+    @Test
+    fun seedQueueDedupsCapsAndFallsBackWhenCurrentMissing() {
+        val seq = LtSequencer()
+        val bulk = (1..230).map { item("s$it", "host") } + item("s1", "host")
+        val snap = seq.seedQueue(bulk, bulk.map { it.itemId }, "s5", "off", false, 10_000L, false, 1L)
+        assertEquals(LtSequencer.MAX_QUEUE_SIZE, snap.items.size)
+        assertEquals(LtSequencer.MAX_QUEUE_SIZE, snap.items.map { it.itemId }.toSet().size)
+        assertEquals("s5", snap.currentItemId)
+
+        val missing = LtSequencer().seedQueue(listOf(item("x", "host")), listOf("x"), "gone", "off", false, 9_000L, false, 1L)
+        assertEquals("x", missing.currentItemId)
+        assertEquals(0L, missing.positionMs)
+        assertTrue(missing.paused)
+
+        val empty = LtSequencer().seedQueue(emptyList(), emptyList(), "", "off", false, 9_000L, false, 1L)
+        assertEquals(LtPhase.EMPTY, empty.phase)
+        assertTrue(empty.paused)
+        assertTrue(empty.items.isEmpty())
+    }
+
+    @Test
     fun shortCodesResolveBeforeJoiningWhileFullLinksGoStraightIn() {
         assertTrue(mygo_core.listen.LtBridgeClient.isShortCode("ABC-DEF"))
         assertTrue(mygo_core.listen.LtBridgeClient.isShortCode("abc def"))
