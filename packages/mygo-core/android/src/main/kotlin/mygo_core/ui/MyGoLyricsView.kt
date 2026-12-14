@@ -15,7 +15,6 @@ import androidx.core.view.isVisible
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import kotlin.math.max
-import mygo_core.MyGoLyricsView
 import mygo_core.MyGoLyricsViewEvents
 
 /**
@@ -25,10 +24,11 @@ import mygo_core.MyGoLyricsViewEvents
  * opacity at a constant row pitch: Spotify compact and crisp, Apple heroic
  * with (API 31+) blur and a transient cascade wave down the upcoming rows on
  * each advance.
- * Tapping lyric text seeks with an optimistic highlight; tapping any blank
- * space is [MyGoLyricsViewEvents.tapEmpty]. A "back to current" chip shows
- * while the user browses (every row sharp then), and breathing dots in
- * interludes.
+ * A pointer tap anywhere (text or blank space) is [MyGoLyricsViewEvents.tapEmpty].
+ * While the user browses (every row sharp then) a seek baseline lies across
+ * the focus: the row under it lit, its start time and a play button that
+ * seeks there, beside a "back to current" chip; breathing dots in interludes.
+ * TalkBack still seeks by clicking a row.
  * Fills the height Asuka gives it (grow: 1).
  */
 @SuppressLint("ViewConstructor")
@@ -52,6 +52,10 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
 
     private var shownActive = Int.MIN_VALUE
     private var followPaused = false
+    /** The row under the seek baseline while browsing, else -1. */
+    private var baselineIndex = -1
+    /** The host's focus anchor (px; 0 = this view's own height): see [LyricsController.focusBoxHeight]. */
+    private var focusAnchorPx = 0
     private var interlude = false
 
     private val layoutManager = LinearLayoutManager(context)
@@ -65,7 +69,8 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
     private val chip = LyricsBackChip(context, ::dp)
     private val empty = TextView(context)
     private val rowPainter = LyricsRowPainter(controller, ::dp)
-    private val dots = LyricsInterludeDots(this, list, layoutManager, ::dp, { shownActive }, { interlude })
+    private val dots = LyricsInterludeDots(this, list, layoutManager, ::dp, { shownActive }, { interlude }, ::focusBox)
+    private val baseline = LyricsSeekBaseline(context, ::dp, { list.invalidate() }, ::baselineTextEnd) { if (baselineIndex >= 0) onLineTap(baselineIndex) }
 
     private var windowVisible = true
     /** Timers, animators and smooth scrolls run only while this is true (an ancestor may hide it). */
@@ -73,7 +78,9 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
 
     private val tick = Runnable { refreshActive() }
     private val resumeFollow = Runnable { resumeFollowing() }
-    private val focus = LyricsFocusScroll(this, list, layoutManager, controller, ::dp, { live }, { followPaused }, { shownActive })
+    private val focus = LyricsFocusScroll(this, list, layoutManager, controller, ::dp, { live }, { followPaused }, { shownActive }, ::focusBox)
+
+    private fun focusBox(h: Int): Int = LyricsController.focusBoxHeight(h, focusAnchorPx)
 
     init {
         list.layoutManager = layoutManager
@@ -87,6 +94,7 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
         list.overScrollMode = OVER_SCROLL_NEVER
         list.addItemDecoration(dots.edgeSpace)
         list.addItemDecoration(dots.lane)
+        list.addItemDecoration(baseline.line)
         list.addOnItemTouchListener(
             LyricsEmptySpaceTapListener(context, list, chip, { controller.lines.isNotEmpty() }, { events.tapEmpty() }),
         )
@@ -97,11 +105,15 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
 
             override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
                 if (followPaused && dy != 0) scheduleResume()
+                if (followPaused) updateBaseline()
             }
         })
+        // A relayout (an interlude lane, a resize) can move another line under the baseline.
+        list.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> if (followPaused) updateBaseline() }
         addView(list, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         // The interlude's breathing dots: their own leaf view over the list, under the chip.
         addView(dots.view, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.LEFT))
+        addView(baseline.view, LayoutParams(LayoutParams.MATCH_PARENT, baseline.heightPx, Gravity.TOP))
 
         chip.view.setOnClickListener {
             HapticBridge.trigger(chip.view, "confirm")
@@ -135,6 +147,7 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
         followPaused = false
         removeCallbacks(resumeFollow)
         setChipVisible(false)
+        hideBaseline()
         updateEmpty()
         refreshActive(forceInstant = true)
     }
@@ -156,7 +169,17 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
 
     fun setCanSeek(v: Boolean) {
         canSeek = v
+        bindBaseline()
     }
+
+    fun setFocusAnchorDp(v: Float) {
+        val px = dp(v.coerceAtLeast(0f)).toInt()
+        if (px == focusAnchorPx) return
+        focusAnchorPx = px
+        onFocusBoxChanged()
+    }
+
+    fun setSeekHereLabel(v: String) = baseline.setLabel(v)
 
     fun setStyle(v: String) {
         val style = LyricsController.normalizeStyle(v)
@@ -187,6 +210,7 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
         followPaused = false
         removeCallbacks(resumeFollow)
         setChipVisible(false)
+        hideBaseline()
         shownActive = Int.MIN_VALUE
         refreshActive(forceInstant = true)
     }
@@ -215,6 +239,7 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
         val chipBg = ColorHex.parse(chipBgProp) ?: ThemePalette.color(ctx, ThemePalette.Role.SECONDARY_CONTAINER)
         val chipFg = ColorHex.parse(chipFgProp) ?: ThemePalette.color(ctx, ThemePalette.Role.ON_SECONDARY_CONTAINER)
         chip.setColors(bg = chipBg, fg = chipFg)
+        baseline.setColors(lineColor = (inactiveColor and 0x00FFFFFF) or 0x33000000, pillBg = chipBg, pillFg = chipFg)
         empty.setTextColor(ColorHex.parse(inactiveColorProp) ?: ThemePalette.color(ctx, ThemePalette.Role.ON_SURFACE_VARIANT))
         dots.setColor(activeColor)
         applyRowStates(animate = false)
@@ -289,7 +314,7 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
     }
 
     private fun applyRowState(holder: LyricRowHolder, animate: Boolean) =
-        rowPainter.apply(holder, shownActive, activeColor, inactiveColor, followPaused, reduceMotion, animate)
+        rowPainter.apply(holder, shownActive, activeColor, inactiveColor, followPaused, baselineIndex, reduceMotion, animate)
 
     /** Apple: the rows below the new active line ripple down one after another (visible rows only). */
     private fun startCascade(active: Int) = rowPainter.startCascade(list, active)
@@ -311,9 +336,43 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
         // Unsynced lyrics have nothing to follow: browsing them is free.
         if (controller.lines.isEmpty() || controller.isUnsynced) return
         cancelWaves()
+        events.browse()
         setFollowPaused(true)
         setChipVisible(true)
+        baseline.placeAt(LyricsController.focusOffset(focusBox(list.height)))
+        updateBaseline()
+        baseline.setVisible(true, instant = reduceMotion || !live)
         scheduleResume()
+    }
+
+    /** The row now under the baseline: lit, and its start shown beside the play button. */
+    private fun updateBaseline() {
+        val index = LyricsSeekBaseline.indexUnder(list, LyricsController.focusOffset(focusBox(list.height)))
+        if (index == baselineIndex) return
+        baselineIndex = index
+        applyRowStates(animate = false)
+        bindBaseline()
+    }
+
+    private fun baselineTextEnd(): Float? = LyricsSeekBaseline.textEnd(layoutManager.findViewByPosition(baselineIndex) as? LyricRowView)
+
+    private fun bindBaseline() {
+        val line = controller.lines.getOrNull(baselineIndex) ?: return
+        baseline.bind(line.startMs, canSeek)
+    }
+
+    private fun hideBaseline() {
+        baseline.setVisible(false, instant = reduceMotion || !live)
+        if (baselineIndex < 0) return
+        baselineIndex = -1
+        applyRowStates(animate = false)
+    }
+
+    /** A resize or new anchor ([h]: this view's height; the list lays out later): edge space and baseline follow, the focus re-centers only if its box moved. */
+    private fun onFocusBoxChanged(h: Int = height, oldh: Int = -1) {
+        list.invalidateItemDecorations()
+        if (oldh < 0 || focusBox(h) != focusBox(oldh)) focus.onHeightChanged()
+        baseline.placeAt(LyricsController.focusOffset(focusBox(h)))
     }
 
     private fun scheduleResume() {
@@ -326,6 +385,7 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
         val was = followPaused
         setFollowPaused(false)
         setChipVisible(false)
+        hideBaseline()
         if (was) focus.scrollToActive(smooth = !reduceMotion)
     }
 
@@ -350,6 +410,7 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
         removeCallbacks(resumeFollow)
         setFollowPaused(false)
         setChipVisible(false)
+        hideBaseline()
         refreshActive()
     }
 
@@ -375,9 +436,8 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
         super.onSizeChanged(w, h, oldw, oldh)
         if (h == oldh) return
         list.setFadingEdgeLength(LyricsController.fadingEdgePx(dp(LyricsController.FADING_EDGE_DP).toInt(), h))
-        // The edge space follows the height (the focus moves with it), then the active row is re-centered.
-        list.invalidateItemDecorations()
-        focus.onHeightChanged()
+        // The edge space follows the height (the focus moves with it unless anchored), then the active row is re-centered.
+        onFocusBoxChanged(h, oldh)
     }
 
     override fun onAttachedToWindow() {
@@ -396,6 +456,8 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
         cancelWaves()
         applyRowStates(animate = false)
         chip.hideNow()
+        baseline.hideNow()
+        baselineIndex = -1
         super.onDetachedFromWindow()
     }
 
@@ -426,30 +488,13 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
         focus.cancelFocusing()
         cancelWaves()
         applyRowStates(animate = false)
-        // The chip jumps to where its animation was headed.
+        // The chip and the baseline jump to where their animations were headed.
         chip.settle()
+        baseline.settle()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration?) {
         super.onConfigurationChanged(newConfig)
         refreshColors()
     }
-}
-
-internal class MyGoLyricsViewImpl(events: MyGoLyricsViewEvents) : MyGoLyricsView {
-    private val root = LyricsRootView(events.context, events)
-    override val view: View get() = root
-    override fun setLinesJson(value: String) = root.setLinesJson(value)
-    override fun setPositionMs(value: Long) = root.setPositionMs(value)
-    override fun setPlaying(value: Boolean) = root.setPlaying(value)
-    override fun setCanSeek(value: Boolean) = root.setCanSeek(value)
-    override fun setReduceMotion(value: Boolean) = root.setReduceMotion(value)
-    override fun setTrackKey(value: String) = root.setTrackKey(value)
-    override fun setActiveColor(value: String) = root.setColors(active = value)
-    override fun setInactiveColor(value: String) = root.setColors(inactive = value)
-    override fun setChipBgColor(value: String) = root.setColors(chipBg = value)
-    override fun setChipFgColor(value: String) = root.setColors(chipFg = value)
-    override fun setBackToCurrentLabel(value: String) = root.setBackToCurrentLabel(value)
-    override fun setEmptyLabel(value: String) = root.setEmptyLabel(value)
-    override fun setLyricsStyle(value: String) = root.setStyle(value)
 }

@@ -30,17 +30,18 @@ import kotlin.math.max
 /**
  * One lyric row: the main text (per [LyricsController.Style]: Spotify 28sp,
  * Apple 31sp; a credit header line 14sp Medium, compact) and an optional
- * translation (15sp Regular). Line breaks and height always come from the
+ * translation (Regular, 22sp / 25sp). Line breaks and height always come from the
  * tier-0 (Black) layout and the lighter tiers (SemiBold / Medium / Regular)
  * reuse them, so switching weight never reflows or changes height. It scales (never above 1) about its text's
  * leading edge and may blur on API 31+ (never a glow). Its alpha, scale and
  * translationY (a resting offset plus a cascade wave) are animated here, by
- * its own two animators only. Only a tap on the drawn text presses it
- * (ripple + click); a tap on its blank margin goes to [onBlankTap].
+ * its own two animators only. A pointer tap anywhere on it (text or margin)
+ * goes to [onBlankTap] with no press: seeking is the baseline's job. A
+ * non-pointer click (TalkBack, keyboard) still clicks (seeks to the line).
  */
 @SuppressLint("ViewConstructor")
 class LyricRowView(context: Context) : View(context) {
-    private val metrics: DisplayMetrics = resources.displayMetrics
+    private val metrics: DisplayMetrics get() = resources.displayMetrics
     private fun dp(v: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, metrics)
     private fun sp(v: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, v, metrics)
 
@@ -70,14 +71,13 @@ class LyricRowView(context: Context) : View(context) {
     private var stateAnimator: ValueAnimator? = null
     private var waveAnimator: ValueAnimator? = null
 
-    /** A pointer tap on the row's blank margin (not on its text): no ripple, no click. */
+    /** A pointer tap anywhere on the row: no ripple, no click. */
     var onBlankTap: (() -> Unit)? = null
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     /** Screen coordinates: a row moving under a still finger (a cascade wave) is not a drag. */
     private var downRawX = 0f
     private var downRawY = 0f
     private var tracking = false
-    private var downOnText = false
 
     init {
         updateTextSizes()
@@ -90,7 +90,7 @@ class LyricRowView(context: Context) : View(context) {
             paint.textSize = main
             paint.typeface = weight(LyricsController.fontWeight(tier, credit))
         }
-        translationPaint.textSize = sp(LyricsController.TRANSLATION_SP)
+        translationPaint.textSize = sp(LyricsController.translationSizeSp(style))
     }
 
     fun bind(text: String, translation: String, credit: Boolean = false, style: LyricsController.Style = this.style) {
@@ -273,12 +273,26 @@ class LyricRowView(context: Context) : View(context) {
         updatePivot()
     }
 
-    private fun layoutOf(s: CharSequence, paint: TextPaint, width: Int): StaticLayout =
-        StaticLayout.Builder.obtain(s, 0, s.length, paint, width)
+    /**
+     * Wrapped lines sit [LyricsLeading]'s height apart, measured as StaticLayout steps
+     * (descent − ascent, no font leading). A CJK line takes the primary font's metrics
+     * only, so its fallback never stretches it and mixed lyrics keep one rhythm; other
+     * scripts keep fallback spacing, so tall Thai / Vietnamese stacks are never cut.
+     */
+    private fun layoutOf(s: CharSequence, paint: TextPaint, width: Int): StaticLayout {
+        paint.getFontMetricsInt(fmi)
+        val cjk = LyricsLeading.hasCjk(s)
+        val extra = LyricsLeading.extraPx(paint.textSize, dp(1f), (fmi.descent - fmi.ascent).toFloat(), cjk)
+        val b = StaticLayout.Builder.obtain(s, 0, s.length, paint, width)
             .setAlignment(Layout.Alignment.ALIGN_NORMAL)
             .setIncludePad(false)
-            .setLineSpacing(0f, LyricsController.lineSpacing(style))
-            .build()
+            .setLineSpacing(extra, 1f)
+        // The builder defaults this to false: set it either way, so only CJK opts out.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) b.setUseLineSpacingFromFallbacks(!cjk)
+        return b.build()
+    }
+
+    private val fmi = Paint.FontMetricsInt()
 
     private fun build(width: Int) {
         if (width == builtWidth) return
@@ -374,68 +388,31 @@ class LyricRowView(context: Context) : View(context) {
         return out
     }
 
-    private fun isOnText(x: Float, y: Float): Boolean =
-        LyricsController.hitTextBoxes(x, y, textBoxes(), dp(LyricsController.TEXT_TOUCH_SLOP_DP))
-
     /**
-     * Pointer taps: on the text, the normal press (ripple) and click (seek);
-     * on the blank margin, no press at all, just [onBlankTap]. Moving past the
-     * touch slop (a drag, a horizontal swipe) drops either, and a parent that
-     * takes the gesture cancels it. Non-pointer clicks (TalkBack, keyboard)
-     * go through performClick untouched.
+     * Pointer taps: anywhere on the row, no press at all, just [onBlankTap].
+     * Moving past the touch slop (a drag, a horizontal swipe) or a second
+     * finger drops it, and a parent that takes the gesture cancels it.
+     * Non-pointer clicks (TalkBack, keyboard) go through performClick untouched.
      */
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (!isEnabled || !isClickable) return super.onTouchEvent(event)
+        if (!isEnabled) return super.onTouchEvent(event)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 downRawX = event.rawX
                 downRawY = event.rawY
                 tracking = true
-                downOnText = isOnText(event.x, event.y)
-                if (downOnText) super.onTouchEvent(event)
-                return true
             }
             MotionEvent.ACTION_MOVE -> {
-                if (tracking && (abs(event.rawX - downRawX) > touchSlop || abs(event.rawY - downRawY) > touchSlop)) {
-                    tracking = false
-                    if (downOnText) cancelPress(event)
-                }
-                if (tracking && downOnText) super.onTouchEvent(event)
-                return true
+                if (tracking && (abs(event.rawX - downRawX) > touchSlop || abs(event.rawY - downRawY) > touchSlop)) tracking = false
             }
             MotionEvent.ACTION_UP -> {
-                val wasTracking = tracking
+                if (tracking) onBlankTap?.invoke()
                 tracking = false
-                if (downOnText) {
-                    if (wasTracking) super.onTouchEvent(event)
-                } else if (wasTracking) {
-                    onBlankTap?.invoke()
-                }
-                return true
             }
-            MotionEvent.ACTION_POINTER_DOWN -> {
-                // A second finger (pinch, two-finger scroll) is never a tap: drop the press, no click, no blank tap.
-                if (tracking) {
-                    tracking = false
-                    if (downOnText) cancelPress(event)
-                }
-                return true
-            }
-            MotionEvent.ACTION_CANCEL -> {
-                if (tracking && downOnText) super.onTouchEvent(event)
-                tracking = false
-                return true
-            }
+            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> tracking = false
         }
-        return if (tracking && downOnText) super.onTouchEvent(event) else true
-    }
-
-    private fun cancelPress(source: MotionEvent) {
-        val cancel = MotionEvent.obtain(source)
-        cancel.action = MotionEvent.ACTION_CANCEL
-        super.onTouchEvent(cancel)
-        cancel.recycle()
+        return true
     }
 
     override fun onConfigurationChanged(newConfig: Configuration?) {

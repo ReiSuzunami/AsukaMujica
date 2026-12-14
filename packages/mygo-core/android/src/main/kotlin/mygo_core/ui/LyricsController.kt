@@ -64,17 +64,19 @@ class LyricsController {
         const val SPOTIFY_TEXT_SP = 28f
         const val APPLE_TEXT_SP = 31f
         const val CREDIT_TEXT_SP = 14f
-        const val TRANSLATION_SP = 15f
-        /** Line spacing multiplier of the main text and the translation. */
-        const val SPOTIFY_LINE_SPACING = 1.14f
-        const val APPLE_LINE_SPACING = 1.16f
+        /**
+         * A translation is 0.8 of its line, read along with it: QQ Music sets 16 under 20 (measured),
+         * YesPlayMusic 0.925em; Apple-likes go to 0.5 (AMLL), a footnote that read too small here.
+         */
+        const val SPOTIFY_TRANSLATION_SP = 22f
+        const val APPLE_TRANSLATION_SP = 25f
         /** A lyric row's vertical padding per side (dp): a constant pitch; credit header lines are compact. */
         const val SPOTIFY_PAD_V_DP = 5f
         const val APPLE_PAD_V_DP = 6f
         const val CREDIT_PAD_V_DP = 4f
-        /** The gap between a line and its translation (dp). */
-        const val SPOTIFY_TRANSLATION_GAP_DP = 4f
-        const val APPLE_TRANSLATION_GAP_DP = 6f
+        /** The gap between a line and its translation (dp): wider than a wrap's, so a wrap reads with its line. */
+        const val SPOTIFY_TRANSLATION_GAP_DP = 7f
+        const val APPLE_TRANSLATION_GAP_DP = 8f
         /**
          * Font weight by emphasis tier: Black (active), SemiBold (±1), Medium
          * (±2), Regular (±3 and beyond, unsynced); credits Medium always;
@@ -142,7 +144,7 @@ class LyricsController {
             else -> SPOTIFY_TEXT_SP
         }
 
-        fun lineSpacing(style: Style): Float = if (style == Style.APPLE) APPLE_LINE_SPACING else SPOTIFY_LINE_SPACING
+        fun translationSizeSp(style: Style): Float = if (style == Style.APPLE) APPLE_TRANSLATION_SP else SPOTIFY_TRANSLATION_SP
 
         fun translationGapDp(style: Style): Float = if (style == Style.APPLE) APPLE_TRANSLATION_GAP_DP else SPOTIFY_TRANSLATION_GAP_DP
 
@@ -227,6 +229,42 @@ class LyricsController {
         fun focusOffset(viewportHeight: Int): Int = (viewportHeight * FOCUS_FRACTION).toInt()
 
         /**
+         * The height the focus and the leading space are measured against: the host's anchor when
+         * set and shorter than the viewport (a view grown taller keeps its focus line where it was),
+         * else the viewport itself.
+         */
+        fun focusBoxHeight(viewportHeight: Int, anchorHeight: Int): Int =
+            if (anchorHeight in 1 until viewportHeight) anchorHeight else viewportHeight
+
+        /**
+         * The row under the seek baseline at [focusY]: the one whose [tops]..[bottoms] span holds it,
+         * else the one whose center is nearest; -1 with no rows. Rows are given in any order.
+         */
+        fun indexAtFocus(positions: IntArray, tops: IntArray, bottoms: IntArray, focusY: Int): Int {
+            var best = -1
+            var bestDist = Int.MAX_VALUE
+            for (i in positions.indices) {
+                if (positions[i] < 0) continue
+                if (focusY >= tops[i] && focusY < bottoms[i]) return positions[i]
+                val d = kotlin.math.abs((tops[i] + bottoms[i]) / 2 - focusY)
+                if (d < bestDist) {
+                    bestDist = d
+                    best = positions[i]
+                }
+            }
+            return best
+        }
+
+        /** A line's start for the seek baseline: m:ss (h:mm:ss past an hour). */
+        fun formatTimestamp(ms: Long): String {
+            val total = (ms.coerceAtLeast(0L) / 1000L)
+            val h = total / 3600L
+            val m = (total % 3600L) / 60L
+            val s = total % 60L
+            return if (h > 0) String.format(java.util.Locale.ROOT, "%d:%02d:%02d", h, m, s) else String.format(java.util.Locale.ROOT, "%d:%02d", m, s)
+        }
+
+        /**
          * The horizontal squeeze (textScaleX) that fits a tier's widest forced
          * line into the row: 1 when it already fits, else just under the ratio
          * (0.5% margin for subpixel shaping), never below 0.5.
@@ -296,9 +334,9 @@ class LyricsController {
          */
         fun introLaneHeight(leadingSpace: Int, desiredLane: Int): Int = min(desiredLane, leadingSpace).coerceAtLeast(0)
 
-        /** The space after the last row, so it can reach the focus too. */
-        fun trailingSpace(viewportHeight: Int, paddingBottom: Int): Int =
-            max(0, viewportHeight - focusOffset(viewportHeight) - paddingBottom)
+        /** The space after the last row, so it can reach the focus (measured in a [boxHeight] box) too. */
+        fun trailingSpace(viewportHeight: Int, paddingBottom: Int, boxHeight: Int = viewportHeight): Int =
+            max(0, viewportHeight - focusOffset(boxHeight) - paddingBottom)
 
         /** The scroll that puts a view's center at the focus of the box (a smooth scroller's dt). */
         fun focusDelta(viewStart: Int, viewEnd: Int, boxStart: Int, boxEnd: Int): Int {

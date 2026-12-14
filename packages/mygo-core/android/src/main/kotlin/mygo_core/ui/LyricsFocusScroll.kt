@@ -22,6 +22,8 @@ internal class LyricsFocusScroll(
     private val isLive: () -> Boolean,
     private val isFollowPaused: () -> Boolean,
     private val shownActive: () -> Int,
+    /** The list height → the height its focus is measured against ([LyricsController.focusBoxHeight]). */
+    private val focusBox: (Int) -> Int,
 ) {
     private var focusIndex = -1
     /** Centerings asked for (or cut short) while hidden, done on becoming visible. */
@@ -33,9 +35,10 @@ internal class LyricsFocusScroll(
         focusCorrectionPosted = false
         correctToFocus(focusIndex)
     }
+    /** A resize keeps an unsynced sheet where the reader left it (only new lyrics start it over). */
     private val refocus = Runnable {
         refocusPosted = false
-        if (!isFollowPaused()) scrollToActive(smooth = false)
+        if (!isFollowPaused() && !controller.isUnsynced) scrollToActive(smooth = false)
     }
     /**
      * A style change re-measured the rows: the active line is re-centered only
@@ -130,7 +133,7 @@ internal class LyricsFocusScroll(
         // Instant: lay it out near the focus, then correct to the exact center once measured.
         val estimate = layoutManager.findViewByPosition(index)?.height ?: dp(52f).toInt()
         list.stopScroll()
-        layoutManager.scrollToPositionWithOffset(index, LyricsController.focusOffset(list.height) - estimate / 2 - list.paddingTop)
+        layoutManager.scrollToPositionWithOffset(index, LyricsController.focusOffset(focusBox(list.height)) - estimate / 2 - list.paddingTop)
         focusIndex = index
         host.removeCallbacks(focusCorrection)
         focusCorrectionPosted = host.post(focusCorrection)
@@ -181,7 +184,7 @@ internal class LyricsFocusScroll(
     private fun correctToFocus(index: Int) {
         if (index < 0) return
         val v = layoutManager.findViewByPosition(index) ?: return
-        val dy = -LyricsController.focusDelta(v.top, v.bottom, 0, list.height)
+        val dy = -LyricsController.focusDelta(v.top, v.bottom, 0, focusBox(list.height))
         if (dy != 0) list.scrollBy(0, dy)
     }
 
@@ -189,7 +192,7 @@ internal class LyricsFocusScroll(
         // The row itself (not its decorated bounds: the first and last rows
         // carry the edge space) centered at the focus of the whole viewport.
         override fun calculateDyToMakeVisible(view: View, snapPreference: Int): Int =
-            LyricsController.focusDelta(view.top, view.bottom, 0, list.height)
+            LyricsController.focusDelta(view.top, view.bottom, 0, focusBox(list.height))
 
         override fun calculateSpeedPerPixel(displayMetrics: DisplayMetrics): Float = 90f / displayMetrics.densityDpi
     }

@@ -67,7 +67,7 @@ internal class LyricsAdapter(
 
 /**
  * A tap on the list's own empty space (the leading / trailing insets,
- * an interlude lane, below the last row): back to the cover. Rows
+ * an interlude lane, below the last row): [onTapEmpty], as a tap on a row is. Rows
  * handle their own blank margins; drags, flings and long presses never
  * count, nor does a tap that only stops a scroll under way.
  */
@@ -151,16 +151,18 @@ internal class LyricsEmptySpaceTapListener(
 internal class LyricsRowPainter(private val controller: LyricsController, private val dp: (Float) -> Float) {
     fun apply(
         holder: LyricRowHolder, shownActive: Int, activeColor: Int, inactiveColor: Int,
-        followPaused: Boolean, reduceMotion: Boolean, animate: Boolean,
+        followPaused: Boolean, baseline: Int, reduceMotion: Boolean, animate: Boolean,
     ) {
         val pos = holder.bindingAdapterPosition
         if (pos == RecyclerView.NO_POSITION) return
         val active = shownActive.coerceAtLeast(-1)
         val isActive = pos == active && !controller.isUnsynced
+        // Browsing: the row under the seek baseline is lit (full contrast), its size untouched.
+        val lit = followPaused && pos == baseline
         val credit = controller.isCredit(pos)
         val row = holder.row
         row.setWeightTier(controller.emphasisTier(pos, active))
-        row.setColors(if (isActive || controller.isUnsynced) activeColor else inactiveColor)
+        row.setColors(if (isActive || lit || controller.isUnsynced) activeColor else inactiveColor)
         row.setBlurPx(
             dp(
                 LyricsController.blurRadiusDp(
@@ -172,11 +174,11 @@ internal class LyricsRowPainter(private val controller: LyricsController, privat
         // The line becoming active is at full contrast from its first frame (never
         // fading up through the receding tiers); its scale and offset ease in.
         row.applyVisualState(
-            alpha = controller.rowAlpha(pos, active),
+            alpha = if (lit) 1f else controller.rowAlpha(pos, active),
             scale = controller.rowScale(pos, active),
             restingYPx = dp(controller.restingOffsetDp(pos, active)),
             animate = animate,
-            snapAlpha = isActive,
+            snapAlpha = isActive || lit,
             durationMs = LyricsController.rowAnimMs(controller.style),
             interpolator = if (apple) APPLE_EASE else SPOTIFY_EASE,
         )

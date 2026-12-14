@@ -423,8 +423,7 @@ pub platform component MyGoPlayButton {
   event press()
 }
 
-/// Synced lyrics focused just under a quarter of the viewport, with tap-to-seek.
-/// linesJson: [{id, startMs, text, translation}].
+/// Synced lyrics focused just under a quarter down; browsing shows a seek baseline. linesJson: [{id, startMs, text, translation}].
 pub platform component MyGoLyricsView {
   prop linesJson: string = "[]"
   prop positionMs: int = 0
@@ -440,9 +439,13 @@ pub platform component MyGoLyricsView {
   prop emptyLabel: string = ""
   /// "spotify" (crisp, flat) or "apple" (depth of field: blur + scale); anything else is "spotify".
   prop lyricsStyle: string = "spotify"
+  /// Focus box height (dp; 0 = own height), so the focus stays put as the view grows. browse: a drag began.
+  prop focusAnchorDp: float = 0
+  prop seekHereLabel: string = "Play from here"
   event seekTo(positionMs: int)
   event seekRejected()
-  /// Tap on the empty message, on blank space around the lyrics, or on unsynced lyrics (synced lyric text seeks instead).
+  event browse()
+  /// A tap anywhere on the lyrics or the empty message (seeking is the baseline's play button, or TalkBack's row click).
   event tapEmpty()
 }
 
