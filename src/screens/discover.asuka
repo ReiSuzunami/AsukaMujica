@@ -248,6 +248,12 @@ component SectionList(snap: models.PluginSnapshot, sections: [models.Section]) {
     if r.ok && player.listenActive() { snackbar(stores.listenPickAddedMessage(t.name)) } else { report(r) }
   }
   let rows = models.sectionRows(pid, sections, queueAll, carouselMode, showTrackActions)
+  // One isLiked batch per source for the hearts in this list, again after an account change.
+  task(sections, player.trackLikes.accountKey(app), player.trackLikes.staleTick) {
+    var byPid: [string: [string]] = [:]
+    for sec in sections { for t in sec.tracks { let p = rowPid(t.source); byPid[p] = (byPid[p] ?? []) + [t.id] } }
+    for p in byPid.keys() { await player.trackLikes.prefetchFor(app, p, byPid[p] ?? []) }
+  }
   List {
     refreshing: refreshing; on refresh { emit refreshRequested }
     appearance: .bare; grow: 1; opacity: contentOpacity

@@ -60,13 +60,13 @@ component OfflineTrackRow(item: mygo_core.DownloadItem, active: bool, sideInset:
       }
       Column {
         grow: 1; minWidth: 0; gap: 2
-        Text(title) { lines: 1; font: Font(style: .headline, weight: .medium); color: theme.hexColor(if active { t.primary } else { t.onSurface }, .label) }
+        Text(title) { lines: 1; font: theme.trackTitleFont; color: theme.hexColor(if active { t.primary } else { t.onSurface }, .label) }
         if !subtitle.isEmpty() {
-          Text(subtitle) { font: .footnote; lines: 1; color: theme.hexColor(t.onSurfaceVariant, .secondaryLabel) }
+          Text(subtitle) { font: theme.trackSubtitleFont; lines: 1; color: theme.hexColor(t.onSurfaceVariant, .secondaryLabel) }
         }
       }
       if item.durationMs > 0 {
-        Text(models.formatDuration(item.durationMs)) { minWidth: 44; textAlign: .end; shrink: 0; font: theme.tabularTimeFont; color: theme.hexColor(t.onSurfaceVariant, .secondaryLabel) }
+        Text(models.formatDuration(item.durationMs)) { minWidth: 36; textAlign: .end; shrink: 0; font: theme.tabularTimeFont; color: theme.hexColor(t.onSurfaceVariant, .secondaryLabel) }
       }
     }
     components.MoreMenuButton(items) {

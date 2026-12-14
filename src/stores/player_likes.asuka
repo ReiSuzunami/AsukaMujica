@@ -1,0 +1,115 @@
+import ../theme
+import mygo_core
+import std/json
+
+// The playing track's like state machine, kept out of player_store.asuka for its size. Each fn is
+// the body of the PlayerStore method of the same purpose, which calls it with itself.
+
+fn playerBindLikeTrack(p: PlayerStore, key: string) {
+  p.likeSeq += 1; p.likedTrackKey = key; p.likePending = false
+  p.liked = false; p.likedKnown = false; p.likedSignInTick = -1
+}
+
+async fn playerLoadLikedWith(
+  p: PlayerStore,
+  app: AppStore,
+  invoke: async fn(string, string, string) -> mygo_core.CallResult,
+  serviceWaitMs: int,
+) {
+  let key = p.trackKey()
+  if key.isEmpty() { playerBindLikeTrack(p, ""); return }
+  let pid = p.playback.pluginId; let tid = p.playback.trackId
+  let snap = app.pluginById(pid)
+  if pid != offlinePluginId() && snap.isNone() { if p.likedTrackKey != key { playerBindLikeTrack(p, "") }; return }
+  if pid == offlinePluginId() { if p.likedTrackKey != key { playerBindLikeTrack(p, key) }; return }
+  let needBindLike = p.likedTrackKey != key
+  if needBindLike { playerBindLikeTrack(p, key) }
+  // A list's write on this track decides it; toggleTrackLike hands its result over.
+  if p.trackLikes.isPending(pid, tid) { return }
+  // Adopt MediaSessionService's NotificationLikeController result when already known;
+  // if still unknown on initial bind, wait briefly for the service query before falling
+  // back to a UI-side isLiked() lookup so transient service failures never strand the heart.
+  // Not right after an account change: the service's status is still the old account's.
+  if p.playback.likeSupported && !p.likePending && p.likedSignInTick == -1 && !p.likeNeedsLookup {
+    if p.playback.likeKnown {
+      p.liked = p.playback.liked; p.likedKnown = true; p.likedSignInTick = app.signInSuccessTick
+      return
+    }
+    let waitSeq = p.likeSeq
+    if serviceWaitMs > 0 { await sleep(serviceWaitMs * 1ms) }
+    if p.trackKey() != key || p.likeSeq != waitSeq || p.likePending { return }
+    if p.playback.likeKnown {
+      p.liked = p.playback.liked; p.likedKnown = true; p.likedSignInTick = app.signInSuccessTick
+      return
+    }
+  }
+  let signInChanged = p.likedSignInTick != app.signInSuccessTick
+  let lookupLike = needBindLike || (!p.likePending && (!p.likedKnown || signInChanged))
+  if !lookupLike { return }
+  let querySeq = p.likeSeq
+  let queryTick = app.signInSuccessTick
+  if let s = snap, s.can("isLiked") {
+    let res = await invoke(pid, "isLiked", json.encode(IdsParam(ids: [tid])))
+    if p.trackKey() == key && p.likeSeq == querySeq && !p.trackLikes.isPending(pid, tid) && res.ok && !res.data.isEmpty() && res.data != "null" {
+      if let m = try? json.decode<[string: bool]>(res.data) {
+        p.liked = m[tid] ?? false; p.likedKnown = true; p.likedSignInTick = queryTick; p.likeNeedsLookup = false
+        playerSyncLikedState(pid, tid, p.liked, true)
+        p.trackLikes.record(pid, tid, p.liked)
+      }
+    }
+  } else {
+    p.likedSignInTick = queryTick
+  }
+}
+
+/// Keep the optimistic state and its rollback scoped to the track that started the write.
+async fn playerCommitLike(p: PlayerStore, app: AppStore, write: async fn(bool) -> mygo_core.CallResult) -> mygo_core.CallResult {
+  let pid = p.playback.pluginId
+  let tid = p.playback.trackId
+  if pid.isEmpty() || tid.isEmpty() { return failResult("notFound", "") }
+  let key = p.trackKey()
+  if p.likedTrackKey != key { playerBindLikeTrack(p, key) }
+  // Lists and the player share one write per track, whichever started it.
+  if p.likePending || !p.trackLikes.begin(pid, tid) { return failResult("busy", "") }
+  p.likePending = true
+  p.likeSeq += 1
+  let seq = p.likeSeq
+  // Before the service answers, a list's known status is what the heart showed.
+  var prev = p.liked
+  if !p.likedKnown { if let c = p.trackLikes.status(pid, tid) { prev = c } }
+  let known = p.likedKnown
+  let target = !prev
+  let gen = p.trackLikes.generation
+  animate(theme.effectsFast) { p.liked = target; p.likedKnown = true }
+  let res = await write(target)
+  // The originating track's list status follows a confirmed write even after a track switch.
+  p.trackLikes.settle(pid, tid, gen, if res.ok { target } else { none })
+  if p.likeSeq != seq || p.likedTrackKey != key { return res }
+  // Written under the previous account: neither its result nor its rollback means anything now.
+  if gen != p.trackLikes.generation { playerBindLikeTrack(p, key); return res }
+  p.likePending = false
+  if res.ok && p.trackKey() == key {
+    p.likedSignInTick = app.signInSuccessTick; p.likeNeedsLookup = false
+    playerSyncLikedState(pid, tid, target, true)
+  }
+  if !res.ok && p.trackKey() == key {
+    animate(theme.effectsFast) { p.liked = prev; p.likedKnown = known }
+    playerSyncLikedState(pid, tid, prev, known)
+    app.haptic("reject")
+  }
+  return res
+}
+
+/// After a list row's write on a track that is playing by now. `gen` is the account generation the
+/// write started under and `confirmed` the status it wrote, when it succeeded: only that may reach the
+/// heart and the service. A failed write leaves the service's answer that was held back meanwhile.
+fn playerAfterListLike(p: PlayerStore, app: AppStore, pluginId: string, trackId: string, gen: string, confirmed: bool?) {
+  let key = p.trackLikes.key(pluginId, trackId)
+  if gen != p.trackLikes.generation || p.trackKey() != key || p.likePending || p.trackLikes.isPending(pluginId, trackId) { return }
+  if let on = confirmed {
+    p.likedTrackKey = key; p.liked = on; p.likedKnown = true; p.likedSignInTick = app.signInSuccessTick; p.likeNeedsLookup = false
+    playerSyncLikedState(pluginId, trackId, on, true)
+  } else if p.playback.likeSupported && p.playback.likeKnown && !p.likeNeedsLookup {
+    p.likedTrackKey = key; p.liked = p.playback.liked; p.likedKnown = true
+  }
+}

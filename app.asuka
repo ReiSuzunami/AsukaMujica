@@ -88,69 +88,6 @@ component RootTopChrome {
     }
   }
 }
-component UtilityPage(page: string, isTop: bool, keepVisibleUnderPush: bool, slideDx: float) {
-  use app: stores.AppStore
-  let env = environment()
-  let pid = page.trimPrefix("plugin:")
-  let visible = isTop || keepVisibleUnderPush
-  let parallaxX = -slideDx * 0.22
-  Column {
-    absolute: true; left: 0; right: 0; top: 0; bottom: 0
-    hidden: !visible; a11yHidden: !isTop; disabled: !isTop
-    opacity: if isTop { 1.0 } else { 0.55 }
-    transform: Transform(x: if isTop || env.reduceMotion { 0.0 } else { parallaxX })
-    transition: if env.reduceMotion { Transition(fade: true) } else { Transition(x: slideDx) }
-    background: theme.hexColor(app.themeTokens.surface, .background)
-    Row { height: 64; padding: [0, 4, 0, 4]; align: .center
-      components.IconControl("arrow.backward", if isTop { tr.actionBack() } else { "" }) { on activate { if isTop { app.popUtility() } } }
-      Text(if page == "sources" { tr.sourcesTitle() } else if page == "settings" { tr.appSettingsTitle() } else if page == "downloads" { tr.downloadsTitle() } else { tr.settingsTitle(name: app.pluginById(pid)?.displayName() ?? pid) }) {
-        font: .title3; lines: 1; grow: 1
-      }
-      if page == "sources" {
-        components.IconControl("plus", if isTop { tr.sourcesAddSection() } else { "" }) { on activate { if isTop { app.pendingError = ""; app.addSourceOpen = true } } }
-      }
-    }
-    if page == "settings" { screens.AppSettingsBody() }
-    else if page == "sources" { screens.SourcesBody((q, n) => await app.searchCommunity(q, n), (q, n) => await app.refreshCommunity(q, n)) }
-    else if page == "downloads" { screens.DownloadsBody() }
-    else if page.hasPrefix("plugin:") { screens.PluginSettingsBody(pid) }
-  }
-}
-component UtilityStack {
-  use app: stores.AppStore
-  let env = environment()
-  let count = app.utilityPages.count()
-  let bottomSafe = max(env.safeBottom, env.keyboard)
-  let slideDx = max(env.width, 320.0)
-  // Keep the immediately previous page visible during the 320ms push transition so
-  // the incoming page slides smoothly over it with parallax, then hide it once settled
-  // to avoid steady-state overdraw while preserving mounted state.
-  task((count, app.utilityPushing, env.reduceMotion)) {
-    if !app.utilityPushing { return }
-    let waitMs = models.scaledMotionWaitMs(320, app.animatorDurationScale(), env.reduceMotion)
-    if waitMs > 0 { await sleep(waitMs * 1ms) }
-    app.utilityPushing = false
-  }
-  // Transition lives directly on Overlay's immediate child so Asuka's enter()/exit()
-  // animates both initial open ([] -> [page]) and final close ([page] -> []) cleanly.
-  View {
-    width: env.width - env.safeLeft - env.safeRight
-    height: env.height - env.safeTop - bottomSafe
-    transition: if env.reduceMotion { Transition(fade: true) } else { Transition(x: slideDx) }
-    View {
-      absolute: true; left: -env.safeLeft; right: -env.safeRight; top: -env.safeTop; bottom: -bottomSafe
-      background: theme.hexColor(app.themeTokens.surface, .background)
-      a11yHidden: true
-    }
-    View {
-      absolute: true; left: 0; right: 0; top: 0; bottom: 0
-      clip: true
-      for (i, page) in app.utilityPages.enumerated() key page {
-        UtilityPage(page, i == count - 1, i == count - 2 && app.utilityPushing && !env.reduceMotion, slideDx)
-      }
-    }
-  }
-}
 component RootShell {
   use app: stores.AppStore
   use player: stores.PlayerStore
@@ -257,6 +194,13 @@ component RootShell {
   task(extrasKey) { if isForeground { await player.loadLyrics(app) } }
   task(extrasKey) { if isForeground { await player.loadLiked(app) } }
   task(app.signInSuccessTick) { if !app.lastSucceededPluginId.isEmpty() { await app.refreshAccount(app.lastSucceededPluginId) } }
+  // One account generation for list hearts and the playing track's like writes: signing in, out or
+  // switching drops what was learned under the old one, and the playing track's heart asks again.
+  task(player.trackLikes.accountKey(app)) {
+    let before = player.trackLikes.generation
+    player.trackLikes.syncAccount(player.trackLikes.accountKey(app))
+    if !before.isEmpty() && isForeground { await player.reloadLikedForAccount(app) }
+  }
   task(app.themeMode) { app.applyThemeMode() }
   let env = environment()
   task(app.initialized) { if app.initialized { app.refreshThemeTokens(env.dark) } }
@@ -408,7 +352,7 @@ component RootShell {
           opacity: if utilityScrim { 1.0 } else { 0.0 }
         }
       }
-      if utilityOpen { UtilityStack() }
+      if utilityOpen { screens.UtilityStack() }
     }
     Sheet { detents: [.fit]; grabber: true; open: app.addSourceOpen; on dismiss { app.addSourceOpen = false }; screens.AddSourceSheet() }
     components.ListenTogetherSheet()

@@ -1,0 +1,412 @@
+import mygo_core
+import ./src/models
+import ./src/stores
+import ./src/components
+
+fn likePlugin(id: string, exports: [string]) -> models.PluginSnapshot = models.PluginSnapshot(
+  id: id,
+  info: models.PluginInfo(id: id, name: "Demo", version: "1.0.0", playback: "stream"),
+  exports: exports,
+)
+fn okData(data: string) -> mygo_core.CallResult = mygo_core.CallResult(ok: true, code: "", message: "", data: data)
+
+test "track likes prefetch asks only for unknown ids and keeps them per source" {
+  let likes = stores.TrackLikes()
+  likes.record("a", "t1", true)
+  var asked: [string] = []
+  await likes.prefetch("a", ["t1", "t2", "t3", "t2", ""], (pid, method, params) => {
+    asked.push("{pid}:{method}:{params}")
+    return okData("\{\"t2\":true\}")
+  })
+  expect(asked == ["a:isLiked:\{\"ids\":[\"t2\",\"t3\"]\}"])
+  expect(likes.status("a", "t1") == true && likes.status("a", "t2") == true && likes.status("a", "t3") == false)
+  expect(likes.status("b", "t2").isNone())
+  // Known ids cost no further call; a failed lookup leaves the rest unknown.
+  await likes.prefetch("a", ["t1", "t2"], (pid, method, params) => { asked.push("again"); return okData("\{\}") })
+  expect(asked.count() == 1)
+  await likes.prefetch("a", ["t9"], (pid, method, params) => stores.failResult("network", ""))
+  expect(likes.status("a", "t9").isNone())
+}
+
+test "track likes drop statuses, pending writes and late answers when the account changes" {
+  let app = stores.AppStore()
+  let likes = stores.TrackLikes()
+  likes.syncAccount(likes.accountKey(app))
+  likes.record("a", "t1", true)
+  likes.syncAccount(likes.accountKey(app))
+  expect(likes.status("a", "t1") == true)
+  // Signing out only removes the account; that alone must invalidate.
+  app.accounts["a"] = models.Account(id: "u1", name: "Me")
+  likes.syncAccount(likes.accountKey(app))
+  expect(likes.status("a", "t1").isNone())
+  // A write and a lookup that straddle the change leave the new account untouched.
+  let write = await likes.toggle("a", "t2", on => {
+    let _ = app.accounts.remove("a")
+    likes.syncAccount(likes.accountKey(app))
+    return okData("")
+  })
+  expect(write.ok && likes.status("a", "t2").isNone() && !likes.isPending("a", "t2"))
+  await likes.prefetch("a", ["t3"], (pid, method, params) => {
+    app.signInSuccessTick += 1
+    likes.syncAccount(likes.accountKey(app))
+    return okData("\{\"t3\":true\}")
+  })
+  expect(likes.status("a", "t3").isNone())
+}
+
+test "a late isLiked answer never overrides a tap that finished first" {
+  let likes = stores.TrackLikes()
+  await likes.prefetch("a", ["t1"], (pid, method, params) => {
+    let tap = await likes.toggle("a", "t1", on => okData(""))
+    expect(tap.ok && likes.status("a", "t1") == true)
+    return okData("\{\"t1\":false\}")
+  })
+  expect(likes.status("a", "t1") == true)
+}
+
+test "track like toggle is optimistic, rolls back on failure, and refuses a second tap while pending" {
+  let likes = stores.TrackLikes()
+  var writes: [bool] = []
+  let ok = await likes.toggle("a", "t1", on => { writes.push(on); return okData("") })
+  expect(ok.ok && likes.status("a", "t1") == true)
+  let bad = await likes.toggle("a", "t1", on => {
+    writes.push(on)
+    expect(likes.status("a", "t1") == false && likes.isPending("a", "t1"))
+    let again = await likes.toggle("a", "t1", on => { writes.push(on); return okData("") })
+    expect(again.code == "busy")
+    return stores.failResult("signIn", "")
+  })
+  expect(!bad.ok && likes.status("a", "t1") == true && !likes.isPending("a", "t1"))
+  expect(writes == [true, false])
+  // Unknown before a failed like goes back to unknown, not to a guessed false.
+  let fresh = await likes.toggle("a", "t2", on => stores.failResult("network", ""))
+  expect(!fresh.ok && likes.status("a", "t2").isNone())
+  expect((await likes.toggle("", "t1", on => okData(""))).code == "notFound")
+}
+
+test "now playing like reaches the list cache once confirmed" {
+  let app = stores.AppStore()
+  let player = stores.PlayerStore()
+  var st = player.playback
+  st.pluginId = "a"; st.trackId = "t1"
+  player.playback = st
+  let r = await player.commitLike(app, on => okData(""))
+  expect(r.ok && player.liked && player.trackLikes.status("a", "t1") == true)
+  let undo = await player.commitLike(app, on => stores.failResult("network", ""))
+  expect(!undo.ok && player.liked && player.trackLikes.status("a", "t1") == true)
+}
+
+test "the playing track's like starts from the list's status and shares its pending write" {
+  let app = stores.AppStore()
+  let player = stores.PlayerStore()
+  player.trackLikes.record("a", "t1", true)
+  var st = player.playback
+  st.pluginId = "a"; st.trackId = "t1"
+  player.playback = st
+  // The service has not answered yet; the list showed a filled heart, so the tap unlikes.
+  var sent: [bool] = []
+  let r = await player.commitLike(app, on => {
+    sent.push(on)
+    // Switching away mid-write must not open a second write for the same track from a list.
+    var next = player.playback
+    next.trackId = "t2"
+    player.playback = next
+    expect((await player.trackLikes.toggle("a", "t1", on => { sent.push(on); return okData("") })).code == "busy")
+    return okData("")
+  })
+  expect(r.ok && sent == [false])
+  // Confirmed after the track changed, the result still reaches the list.
+  expect(player.trackLikes.status("a", "t1") == false && !player.trackLikes.isPending("a", "t1"))
+}
+
+test "a rolled-back optimistic heart from the notification is forgotten by lists" {
+  let player = stores.PlayerStore()
+  player.trackLikes.record("a", "t1", true)
+  var st = player.playback
+  st.pluginId = "a"; st.trackId = "t1"; st.likeSupported = true; st.likeKnown = true; st.liked = true
+  player.applyPlaybackSnapshot(st)
+  expect(player.trackLikes.status("a", "t1") == true)
+  st.likeKnown = false; st.liked = false
+  player.applyPlaybackSnapshot(st)
+  expect(player.trackLikes.status("a", "t1").isNone() && !player.likedKnown)
+}
+
+test "track row shows a heart only when the source can like, labelled by its state" {
+  let track = models.Track(id: "t1", name: "Song", artists: [models.Artist(name: "Artist")], duration: 200000)
+  let app = stores.AppStore()
+  app.plugins = [likePlugin("demo", ["stream", "like", "isLiked"]), likePlugin("plain", ["stream"])]
+  let player = stores.PlayerStore()
+  let ui = mount(components.TrackRow("demo", track), provide: [app, player])
+  ui.expect("Like"); ui.expect("3:20")
+  player.trackLikes.record("demo", "t1", true)
+  await ui.idle()
+  ui.expect("Unlike"); ui.expectNo("Like")
+  let plain = mount(components.TrackRow("plain", track), provide: [app, stores.PlayerStore()])
+  plain.expect("Song"); plain.expectNo("Like"); plain.expectNo("Unlike")
+  let gone = mount(components.TrackRow("demo", models.Track(id: "t2", name: "Gone", unavailable: true)), provide: [app, stores.PlayerStore()])
+  gone.expectNo("Like")
+}
+
+test "the playing track's row heart follows Now Playing" {
+  let track = models.Track(id: "t1", name: "Song")
+  let app = stores.AppStore()
+  app.plugins = [likePlugin("demo", ["stream", "like"])]
+  let player = stores.PlayerStore()
+  player.trackLikes.record("demo", "t1", false)
+  var st = player.playback
+  st.pluginId = "demo"; st.trackId = "t1"; st.likeSupported = true; st.likeKnown = true; st.liked = true
+  player.applyPlaybackSnapshot(st)
+  let ui = mount(components.TrackRow("demo", track), provide: [app, player])
+  ui.expect("Unlike")
+  // The service's heart can be optimistic, so the list cache keeps its own answer.
+  expect(player.trackLikes.status("demo", "t1") == false)
+}
+
+struct RowFrame { label: string; x: float; y: float; w: float; h: float }
+
+/// The fake host's snapshot as absolute frames (label empty when the view has none).
+fn labelledFrames(snap: string) -> [RowFrame] {
+  var out: [RowFrame] = []
+  var origins: [[float]] = []
+  for raw in snap.lines() {
+    let body = raw.trimStart()
+    let parts = body.split(" ")
+    if parts.count() < 3 { continue }
+    let depth = (raw.count() - body.count()) / 2
+    let pos = parts[1].split(","); let size = parts[2].split("x")
+    if pos.count() != 2 || size.count() != 2 { continue }
+    while origins.count() > depth { let _ = origins.pop() }
+    let base = origins.last() ?? [0.0, 0.0]
+    let x = base[0] + (pos[0].toFloat() ?? 0.0); let y = base[1] + (pos[1].toFloat() ?? 0.0)
+    origins.push([x, y])
+    var label = ""
+    if let q = body.find("\"") {
+      let rest = body.byteSlice(q + 1)
+      if let e = rest.find("\"") { label = rest.byteSlice(0, e) }
+    }
+    out.push(RowFrame(label: label, x: x, y: y, w: size[0].toFloat() ?? 0.0, h: size[1].toFloat() ?? 0.0))
+  }
+  return out
+}
+
+// Where glyphs actually draw inside their boxes, measured on the emulator (dp): the heart is 17dp
+// wide in its 20dp box, the dots 13dp in theirs, the 18dp alert circle 16.5dp; text ink starts
+// about 0.8dp in and a right-aligned duration ends about 0.2dp short. Inset and gaps below are
+// between drawn edges, the way the eye reads them.
+let heartInk = 1.5
+let dotsInk = 3.4
+let alertInk = 0.75
+let textInk = 0.8
+let timeInk = 0.2
+
+test "track row on a 360dp phone: 10dp drawn insets both sides and an even 15dp rhythm on the right" {
+  let app = stores.AppStore()
+  app.plugins = [likePlugin("demo", ["stream", "like"]), likePlugin("plain", ["stream"])]
+  let name = "An Unreasonably Long Song Title"
+  let track = models.Track(id: "t1", name: name, artists: [models.Artist(name: "Mira")], duration: 361000)
+  let ui = mount(Column { width: 360.0; components.TrackRow("demo", track) }, provide: [app, stores.PlayerStore()])
+  await ui.idle()
+  let frames = labelledFrames(ui.snapshot())
+  // The row itself carries the title as its label too: first is the row, last the Text.
+  let row = frames.filter(f => f.label == name).first()!
+  let title = frames.filter(f => f.label == name).last()!
+  let cover = frames.filter(f => f.label == "MyGoArtworkFrame").first()!
+  let time = frames.filter(f => f.label == "6:01").first()!
+  let like = frames.filter(f => f.label == "Like").first()!
+  let more = frames.filter(f => f.label == "More").first()!
+  expect(title.w >= 128.0, "title {title.w}dp wide at 360dp")
+  expect(like.w == 48.0 && like.h == 48.0 && more.w == 48.0 && more.h == 48.0)
+  let left = cover.x - row.x
+  let right = row.x + row.w - (more.x + 34.0 - dotsInk)
+  expect(abs(left - 10.0) <= 1.0 && abs(right - 10.0) <= 1.0, "drawn insets left {left} right {right}")
+  let coverToTitle = title.x + textInk - (cover.x + cover.w)
+  let timeToHeart = like.x + 14.0 + heartInk - (time.x + time.w - timeInk)
+  let heartToMore = more.x + 14.0 + dotsInk - (like.x + 34.0 - heartInk)
+  expect(abs(timeToHeart - coverToTitle) <= 1.0 && abs(heartToMore - coverToTitle) <= 1.0,
+    "cover->title {coverToTitle}, duration->heart {timeToHeart}, heart->more {heartToMore}")
+  expect(title.x + title.w <= time.x, "title overlaps duration")
+  // More draws over the heart's trailing edge; the heart keeps most of its target.
+  expect(more.x - like.x >= 30.0, "heart keeps {more.x - like.x}dp")
+  // Without a heart, more keeps the same distance from the duration.
+  let plain = mount(Column { width: 360.0; components.TrackRow("plain", track) }, provide: [app, stores.PlayerStore()])
+  await plain.idle()
+  let pf = labelledFrames(plain.snapshot())
+  let pTime = pf.filter(f => f.label == "6:01").first()!
+  let pMore = pf.filter(f => f.label == "More").first()!
+  let pRow = pf.filter(f => f.label == name).first()!
+  let timeToMore = pMore.x + 14.0 + dotsInk - (pTime.x + pTime.w - timeInk)
+  expect(abs(timeToMore - coverToTitle) <= 1.0, "duration->more {timeToMore}")
+  expect(abs(pRow.x + pRow.w - (pMore.x + 34.0 - dotsInk) - 10.0) <= 1.0)
+}
+
+test "numbered track row starts its number at the 10dp inset, a fixed 24dp before the cover" {
+  let app = stores.AppStore()
+  let track = models.Track(id: "t1", name: "Song", artists: [models.Artist(name: "Mira")], duration: 200000)
+  // A long artist line must not squeeze the number column either.
+  let crowded = models.Track(id: "t2", name: "Song", artists: [models.Artist(name: "Mira & The Tidelines, Lumen Harbor and Friends")], duration: 200000)
+  var lefts: [float] = []
+  for (label, t) in [("2", track), ("12", track), ("3", crowded)] {
+    let ui = mount(Column { width: 360.0; components.TrackRow("demo", t) { indexLabel: label } }, provide: [app, stores.PlayerStore()])
+    await ui.idle()
+    let frames = labelledFrames(ui.snapshot())
+    let row = frames.filter(f => f.label == "Song").first()!
+    let index = frames.filter(f => f.label == label).first()!
+    let cover = frames.filter(f => f.label == "MyGoArtworkFrame").first()!
+    expect(abs(index.x + textInk - row.x - 10.0) <= 1.0, "number {label} starts {index.x + textInk - row.x}dp in")
+    expect(abs(cover.x - (index.x + textInk) - 24.0) <= 1.0, "number {label} -> cover {cover.x - index.x - textInk}dp")
+    lefts.push(cover.x)
+  }
+  // Covers line up whatever the number's width or the text beside it.
+  expect(lefts[0] == lefts[1] && lefts[1] == lefts[2], "cover lefts {lefts}")
+}
+
+test "unavailable track row ends its alert circle at the same 10dp inset" {
+  let app = stores.AppStore()
+  let track = models.Track(id: "t1", name: "Gone", duration: 200000, unavailable: true)
+  let ui = mount(Column { width: 360.0; components.TrackRow("demo", track) }, provide: [app, stores.PlayerStore()])
+  await ui.idle()
+  let frames = labelledFrames(ui.snapshot())
+  let row = frames.filter(f => f.label.hasPrefix("Gone")).first()!
+  let time = frames.filter(f => f.label == "3:20").first()!
+  let alert = frames.filter(f => f.label.isEmpty() && f.w == 48.0 && f.h == 48.0).last()!
+  let right = row.x + row.w - (alert.x + 33.0 - alertInk)
+  let gap = alert.x + 15.0 + alertInk - (time.x + time.w - timeInk)
+  expect(abs(right - 10.0) <= 1.0, "alert ends {right}dp from the edge")
+  expect(abs(gap - 14.8) <= 1.0, "duration->alert {gap}dp")
+}
+
+test "a like written under a previous account changes neither the player nor the list" {
+  let app = stores.AppStore()
+  let player = stores.PlayerStore()
+  player.trackLikes.syncAccount(player.trackLikes.accountKey(app)) // as the app root does on mount
+  var st = player.playback
+  st.pluginId = "a"; st.trackId = "t1"
+  player.playback = st
+  let r = await player.commitLike(app, on => {
+    // What the app root does when the accounts change.
+    app.signInSuccessTick += 1
+    player.trackLikes.syncAccount(player.trackLikes.accountKey(app))
+    return okData("")
+  })
+  expect(r.ok && !player.likedKnown && !player.likePending)
+  expect(player.trackLikes.status("a", "t1").isNone() && !player.trackLikes.isPending("a", "t1"))
+}
+
+test "a list like on a track that starts playing meanwhile wins over the service's older answer" {
+  let app = stores.AppStore()
+  let player = stores.PlayerStore()
+  var st = player.playback
+  st.pluginId = "a"; st.trackId = "t1"; st.likeSupported = true; st.likeKnown = true; st.liked = false
+  let r = await player.trackLikes.toggle("a", "t1", on => {
+    // A starts playing and the service reports its stale "not liked" while the write is in flight.
+    player.applyPlaybackSnapshot(st)
+    expect(!player.likedKnown || player.likedTrackKey != "a|t1")
+    return okData("")
+  })
+  expect(r.ok && player.trackLikes.status("a", "t1") == true)
+  // Through the row's path the confirmed result reaches the now-playing heart.
+  player.trackLikes.forget("a", "t1")
+  let r2 = await player.toggleTrackLikeWith(app, "a", "t1", on => {
+    player.applyPlaybackSnapshot(st)
+    return okData("")
+  })
+  expect(r2.ok && player.likedTrackKey == "a|t1" && player.likedKnown && player.liked)
+}
+
+test "the notification's heart never enters the list cache, and a disagreeing cache is dropped on leaving" {
+  let player = stores.PlayerStore()
+  player.trackLikes.record("a", "t1", false)
+  var st = player.playback
+  st.pluginId = "a"; st.trackId = "t1"; st.likeSupported = true; st.likeKnown = true; st.liked = true
+  player.applyPlaybackSnapshot(st)
+  expect(player.liked && player.trackLikes.status("a", "t1") == false)
+  let tick = player.trackLikes.staleTick
+  var next = st
+  next.trackId = "t2"; next.likeKnown = false; next.liked = false
+  player.applyPlaybackSnapshot(next)
+  expect(player.trackLikes.status("a", "t1").isNone() && player.trackLikes.staleTick == tick + 1)
+}
+
+test "three-digit numbers fit their column and the cover stays put" {
+  let app = stores.AppStore()
+  let track = models.Track(id: "t1", name: "Song", duration: 200000)
+  let ui = mount(Column { width: 360.0; components.TrackRow("demo", track) { indexLabel: "100" } }, provide: [app, stores.PlayerStore()])
+  await ui.idle()
+  let frames = labelledFrames(ui.snapshot())
+  let index = frames.filter(f => f.label == "100").first()!
+  let cover = frames.filter(f => f.label == "MyGoArtworkFrame").first()!
+  // The fake host draws 8dp per character: three digits need 24dp, and the box ends at the cover.
+  expect(index.w >= 24.0 && index.x + index.w <= cover.x, "{index} {cover}")
+}
+
+test "the app root drops list hearts and re-asks the playing heart when the accounts change" {
+  let app = stores.AppStore()
+  let player = stores.PlayerStore()
+  let ui = mount(RootShell(), provide: [app, player])
+  await ui.idle()
+  expect(player.trackLikes.generation == player.trackLikes.accountKey(app))
+  player.trackLikes.record("a", "t1", true)
+  var st = player.playback
+  st.pluginId = "a"; st.trackId = "t1"; st.likeSupported = true; st.likeKnown = true; st.liked = true
+  player.applyPlaybackSnapshot(st)
+  expect(player.likedKnown)
+  // Signing out only removes the account; that alone must invalidate both.
+  app.accounts["x"] = models.Account(id: "u1", name: "Me")
+  await ui.idle()
+  let _ = app.accounts.remove("x")
+  await ui.idle()
+  expect(player.trackLikes.generation == player.trackLikes.accountKey(app))
+  expect(player.trackLikes.status("a", "t1").isNone() && !player.likedKnown)
+}
+
+test "after an account change the playing heart waits for the new account's answer, not the service's old one" {
+  let app = stores.AppStore()
+  app.plugins = [likePlugin("a", ["stream", "like", "isLiked"])]
+  let player = stores.PlayerStore()
+  player.trackLikes.syncAccount(player.trackLikes.accountKey(app))
+  var st = player.playback
+  st.pluginId = "a"; st.trackId = "t1"; st.likeSupported = true; st.likeKnown = true; st.liked = true
+  player.applyPlaybackSnapshot(st)
+  expect(player.liked && player.likedKnown)
+  var asked = 0
+  await player.reloadLikedForAccountWith(app, (pid, method, params) => {
+    asked += 1
+    // The service repeats the old account's status before the new answer lands.
+    player.applyPlaybackSnapshot(st)
+    expect(!player.likedKnown)
+    return okData("\{\"t1\":false\}")
+  })
+  expect(asked == 1 && player.likedKnown && !player.liked)
+}
+
+test "a failed list like on the track now playing adopts the service status it held back" {
+  let app = stores.AppStore()
+  let player = stores.PlayerStore()
+  player.trackLikes.syncAccount(player.trackLikes.accountKey(app))
+  var st = player.playback
+  st.pluginId = "a"; st.trackId = "t1"; st.likeSupported = true; st.likeKnown = true; st.liked = true
+  let r = await player.toggleTrackLikeWith(app, "a", "t1", on => {
+    player.applyPlaybackSnapshot(st)
+    expect(!player.likedKnown)
+    return stores.failResult("network", "")
+  })
+  expect(!r.ok && player.likedKnown && player.liked)
+}
+
+test "a list like confirmed under the previous account never reaches the new account's playing heart" {
+  let app = stores.AppStore()
+  let player = stores.PlayerStore()
+  player.trackLikes.syncAccount(player.trackLikes.accountKey(app))
+  var st = player.playback
+  st.pluginId = "a"; st.trackId = "t1"
+  let r = await player.toggleTrackLikeWith(app, "a", "t1", on => {
+    app.signInSuccessTick += 1
+    player.trackLikes.syncAccount(player.trackLikes.accountKey(app))
+    // The new account has its own write on the same track in flight, and the track starts playing.
+    expect(player.trackLikes.begin("a", "t1"))
+    player.trackLikes.record("a", "t1", true)
+    player.playback = st
+    return okData("")
+  })
+  expect(r.ok && !player.likedKnown && player.likedTrackKey != "a|t1")
+}

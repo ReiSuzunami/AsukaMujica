@@ -3,6 +3,7 @@ import ../theme
 import ../models
 import ../stores
 import platform/device
+import std/json
 pub component TrackRow(pluginId: string, track: models.Track) {
   prop sideInset = 16.0
   prop remoteMode = false
@@ -89,6 +90,19 @@ pub component TrackRow(pluginId: string, track: models.Track) {
     }
   }
   let t = app.themeTokens
+  let env = environment()
+  let likeKey = player.trackLikes.key(pluginId, track.id)
+  let canLike = (snap?.can("like") ?? false) && !track.id.isEmpty() && !track.unavailable
+  // The playing track's heart belongs to PlayerStore, as on Now Playing.
+  let isCurrent = player.trackKey() == likeKey
+  // While a list write on it is in flight, the list's optimistic status is the one to show.
+  let playerOwns = isCurrent && player.likedTrackKey == likeKey && player.likedKnown && (player.likePending || !player.trackLikes.isPending(pluginId, track.id))
+  let liked = if playerOwns { player.liked } else { player.trackLikes.status(pluginId, track.id) ?? false }
+  async fn toggleLike() {
+    app.haptic("confirm")
+    let r = if isCurrent { await player.toggleLike(app) } else { await player.toggleTrackLike(app, pluginId, track.id) }
+    if !r.ok && r.code != "busy" { snackbar(stores.formatError(r.code, r.message)) }
+  }
   let rowRef = Ref()
   state menuOpen = false
   let isPressed = !track.unavailable && rowRef.pressed
@@ -104,23 +118,26 @@ pub component TrackRow(pluginId: string, track: models.Track) {
     track.name
   }
   Row {
-    minHeight: if hideCover { 60 } else { 68 }; margin: [0, sideInset - 8.0]; gap: 12; align: .center; radius: 12; clip: true
+    minHeight: if hideCover { 60 } else { 68 }; margin: [0, sideInset - 8.0]; gap: 0; align: .center; radius: 12; clip: true
     background: if active { theme.hexColor(t.secondaryContainer, .secondaryBackground).opacity(0.45) } else { #00000000 }
     opacity: if track.unavailable { 0.45 } else if isPressed { 0.72 } else { 1.0 }; disabled: track.unavailable
     label: rowLabel
     Row {
       ref: rowRef
-      minHeight: if hideCover { 60 } else { 68 }; padding: [6, 0, 6, 8]
+      minHeight: if hideCover { 60 } else { 68 }; padding: [6, 0, 6, 10]
       grow: 1; minWidth: 0; align: .center; gap: if hideCover { 12 } else { 14 }; radius: 12; disabled: track.unavailable
       on press { if !track.unavailable { emit play } }
       on longPress { if !track.unavailable { app.haptic("tick"); menuOpen = true } }
       if hideCover {
-        Row { width: 32; align: .center; justify: .center
+        // Numbers start at the row's 10dp inset like everything on the left.
+        Row { width: 24; align: .center; justify: .start
           if active { Symbol(if player.playback.playing { "waveform" } else { "pause.fill" }) { width: 18; height: 18; color: theme.hexColor(t.primary, .accent) } }
-          else { Text(indexLabel) { font: theme.tabularTimeFont; textAlign: .center; color: theme.hexColor(t.onSurfaceVariant, .secondaryLabel) } }
+          else { Text(indexLabel) { font: theme.tabularTimeFont; textAlign: .start; color: theme.hexColor(t.onSurfaceVariant, .secondaryLabel) } }
         }
       } else {
-        if !indexLabel.isEmpty() { Text(indexLabel) { minWidth: 20; textAlign: .center; color: theme.hexColor(t.onSurfaceVariant, .secondaryLabel); font: theme.tabularTimeFont } }
+        // Numbers start at the row's 10dp inset; from a number's left edge to the cover's is a fixed 24dp
+        // (more with larger text): wide enough for three digits, the box runs up to the cover's edge.
+        if !indexLabel.isEmpty() { Text(indexLabel) { width: 24.0 * max(1.0, env.fontScale); shrink: 0; lines: 1; margin: [0, -14, 0, 0]; textAlign: .start; color: theme.hexColor(t.onSurfaceVariant, .secondaryLabel); font: theme.tabularTimeFont } }
         View {
           width: 48; height: 48
           Artwork(pluginId, track.coverUrl()) { size: 48; cornerRadius: 8; seedKey: track.id; monogram: track.name.slice(0, 1) }
@@ -136,28 +153,50 @@ pub component TrackRow(pluginId: string, track: models.Track) {
       }
       Column {
         grow: 1; minWidth: 0; gap: 3
-        Text(track.name) { lines: 1; font: Font(style: .headline, weight: .medium); color: theme.hexColor(if active { t.primary } else { t.onSurface }, .label) }
+        Text(track.name) { lines: 1; font: theme.trackTitleFont; color: theme.hexColor(if active { t.primary } else { t.onSurface }, .label) }
         if showSourceIcon {
           Row { gap: 6; align: .center
             SourceBadge(pluginId, sourceName, 20.0)
-            Text(if !subtitle.isEmpty() { subtitle } else { sourceName }) { shrink: 1; minWidth: 0; font: .footnote; lines: 1; color: theme.hexColor(t.onSurfaceVariant, .secondaryLabel) }
+            Text(if !subtitle.isEmpty() { subtitle } else { sourceName }) { shrink: 1; minWidth: 0; font: theme.trackSubtitleFont; lines: 1; color: theme.hexColor(t.onSurfaceVariant, .secondaryLabel) }
           }
         } else if !subtitle.isEmpty() {
-          Text(subtitle) { font: .footnote; lines: 1; color: theme.hexColor(t.onSurfaceVariant, .secondaryLabel) }
+          Text(subtitle) { font: theme.trackSubtitleFont; lines: 1; color: theme.hexColor(t.onSurfaceVariant, .secondaryLabel) }
         }
       }
-      if track.duration > 0 { Text(models.formatDuration(track.duration)) { minWidth: 44; textAlign: .end; shrink: 0; font: theme.tabularTimeFont; color: theme.hexColor(t.onSurfaceVariant, .secondaryLabel) } }
+      if track.duration > 0 { Text(models.formatDuration(track.duration)) { minWidth: 36; textAlign: .end; shrink: 0; font: theme.tabularTimeFont; color: theme.hexColor(t.onSurfaceVariant, .secondaryLabel) } }
     }
     if track.unavailable {
       Row {
-        width: 48; height: 48; margin: [0, -4, 0, 0]; shrink: 0; align: .center; justify: .center; a11yHidden: true
+        // Optical: the 18dp glyph in a 48dp box ends 10dp from the row edge and 14dp after the duration.
+        // uiux-allow G3-GRID: optical offsets measured on device
+        width: 48; height: 48; margin: [0, -6, 0, -2]; shrink: 0; align: .center; justify: .center; a11yHidden: true
         Symbol("exclamationmark.circle") { width: 18; height: 18; color: theme.hexColor(t.onSurfaceVariant, .secondaryLabel) }
       }
     } else {
-      MoreMenuButton(menuItems()) {
-        marginEnd: -4.0; palette: palette; externalOpen: menuOpen
-        on externalOpenChange(o) { menuOpen = o }
-        on select(id) { await handleAction(id) }
+      // uiux-allow M1-TRANSITION: the source's like capability, fixed for the row's lifetime
+      if canLike {
+        // Optical, measured on device: the heart draws 17dp inside its 20dp box and the dots 13dp inside
+        // theirs, so More tucks 18dp over the heart's 48dp target and the heart 1dp toward the duration
+        // for drawn gaps of about 15dp (duration -> heart -> more), the same as cover -> title.
+        View {
+          // uiux-allow G3-GRID: optical offsets measured on device
+          margin: [0, -18, 0, -1]; shrink: 0
+          IconControl(if liked { "heart.fill" } else { "heart" }, if liked { tr.playerUnlike() } else { tr.playerLike() }) {
+            glyphSize: 20; fg: if liked { theme.likeHeartColor(env.dark) } else { theme.hexColor(t.onSurfaceVariant, .secondaryLabel) }
+            on activate { await toggleLike() }
+          }
+        }
+      }
+      // The dots end 10dp from the row edge, matching the left inset; without a heart they sit 15dp after the duration.
+      View {
+        // uiux-allow G3-GRID: optical offsets measured on device
+        margin: [0, 0, 0, if canLike { 0 } else { -3 }]; shrink: 0
+        MoreMenuButton(menuItems()) {
+          // uiux-allow G3-GRID: optical offsets measured on device
+          marginEnd: -7.0; palette: palette; externalOpen: menuOpen
+          on externalOpenChange(o) { menuOpen = o }
+          on select(id) { await handleAction(id) }
+        }
       }
     }
   }

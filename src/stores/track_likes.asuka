@@ -1,0 +1,112 @@
+import mygo_core
+import std/json
+import ../theme
+
+/// Liked status of individual list tracks, keyed `pluginId|trackId`. The playing track's heart
+/// stays owned by PlayerStore; it reports confirmed writes here so lists agree after it changes.
+pub store TrackLikes {
+  pub state liked: [string: bool] = [:]
+  pub state pending: [string] = []
+  /// The signed-in accounts these statuses belong to.
+  pub state generation = ""
+  /// Bumped when a known status is dropped, so mounted lists ask again.
+  pub state staleTick = 0
+
+  pub fn key(pluginId: string, trackId: string) -> string = "{pluginId}|{trackId}"
+  /// Known status, or none before the plugin answered.
+  pub fn status(pluginId: string, trackId: string) -> bool? = liked[key(pluginId, trackId)]
+  pub fn isPending(pluginId: string, trackId: string) -> bool = pending.contains(key(pluginId, trackId))
+  pub fn record(pluginId: string, trackId: string, on: bool) {
+    if pluginId.isEmpty() || trackId.isEmpty() { return }
+    let k = key(pluginId, trackId)
+    if liked[k] != on { liked[k] = on }
+  }
+
+  pub fn pendingKey(k: string) -> bool = pending.contains(k)
+  pub fn forget(pluginId: string, trackId: string) { forgetKey(key(pluginId, trackId)) }
+  fn forgetKey(k: string) {
+    if pending.contains(k) || liked[k].isNone() { return }
+    liked.remove(k); staleTick += 1
+  }
+  /// The player's last word on a track it is leaving: a cached status that disagrees is dropped and asked again.
+  pub fn reconcile(k: string, shown: bool) {
+    if pending.contains(k) || liked[k] == shown { return }
+    if liked[k].isNone() { staleTick += 1 } else { forgetKey(k) }
+  }
+
+  /// Statuses and writes from one account mean nothing under the next, signed in or out.
+  pub fn accountKey(app: AppStore) -> string = "{app.signInSuccessTick}|{app.accounts.keys().joined(separator: ",")}"
+  /// Adopts the current account generation, dropping everything learned under another; the app root
+  /// calls it whenever the accounts change.
+  pub fn syncAccount(gen: string) {
+    // The first account seen adopts what was learned before it was known.
+    if generation != gen { if !generation.isEmpty() { liked = [:]; pending = [] }; generation = gen }
+  }
+
+  /// A write elsewhere (PlayerStore) claims the track; false while another write holds it.
+  pub fn begin(pluginId: string, trackId: string) -> bool {
+    let k = key(pluginId, trackId)
+    if pending.contains(k) { return false }
+    pending.push(k)
+    return true
+  }
+  /// Ends a claimed write; a confirmed status is kept only under the account that wrote it.
+  pub fn settle(pluginId: string, trackId: string, gen: string, confirmed: bool?) {
+    if gen != generation { return }
+    let k = key(pluginId, trackId)
+    pending.removeWhere(p => p == k)
+    if let on = confirmed { record(pluginId, trackId, on) }
+  }
+
+  /// Asks the plugin once for every track whose status is not known yet, in batches.
+  pub async fn prefetch(pluginId: string, trackIds: [string], invoke: async fn(string, string, string) -> mygo_core.CallResult) {
+    let gen = generation
+    var missing: [string] = []
+    for id in trackIds {
+      if !id.isEmpty() && liked[key(pluginId, id)].isNone() && !missing.contains(id) { missing.push(id) }
+    }
+    var start = 0
+    while start < missing.count() {
+      let batch = missing.slice(start, start + 100)
+      start += 100
+      let res = await invoke(pluginId, "isLiked", json.encode(LikeIdsParam(ids: batch)))
+      if gen != generation { return }
+      if !res.ok || res.data.isEmpty() || res.data == "null" { continue }
+      if let m = try? json.decode<[string: bool]>(res.data) {
+        // A write that started or finished meanwhile holds the newer answer.
+        for id in batch { if status(pluginId, id).isNone() && !isPending(pluginId, id) { record(pluginId, id, m[id] ?? false) } }
+      }
+    }
+  }
+
+  /// Fetches unknown statuses for one plugin's list, when it can tell.
+  pub async fn prefetchFor(app: AppStore, pluginId: string, trackIds: [string]) {
+    syncAccount(accountKey(app))
+    let snap = app.pluginById(pluginId)
+    if !(snap?.can("like") ?? false) || !(snap?.can("isLiked") ?? false) { return }
+    await prefetch(pluginId, trackIds, (pid, method, params) => await app.callPlugin(pid, method, params))
+  }
+
+  /// Flips one track optimistically and rolls back if the plugin refuses.
+  pub async fn toggle(pluginId: string, trackId: string, write: async fn(bool) -> mygo_core.CallResult) -> mygo_core.CallResult {
+    if pluginId.isEmpty() || trackId.isEmpty() { return failResult("notFound", "") }
+    let k = key(pluginId, trackId)
+    if pending.contains(k) { return failResult("busy", "") }
+    let prev = liked[k]
+    let target = !(prev ?? false)
+    let gen = generation
+    pending.push(k)
+    animate(theme.effectsFast) { liked[k] = target }
+    let res = await write(target)
+    if gen != generation { return res }
+    pending.removeWhere(p => p == k)
+    if !res.ok && liked[k] == target {
+      animate(theme.effectsFast) {
+        if let p = prev { liked[k] = p } else { liked.remove(k) }
+      }
+    }
+    return res
+  }
+}
+
+struct LikeIdsParam { ids: [string] }
