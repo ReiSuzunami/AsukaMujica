@@ -225,6 +225,8 @@
   "playerQueue": "队列",
   "playerQueueCount": "播放队列 ({count})",
   "playerLyrics": "歌词",
+  "playerPlayFromHere": "从这里播放",
+  "playerShowControls": "显示播放控件",
   "playerCover": "封面",
   "playerComments": "评论",
   "playerCommentsCount": "评论 ({count})",

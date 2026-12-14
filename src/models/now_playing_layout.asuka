@@ -1,16 +1,11 @@
 /// Pure geometry and motion math for NowPlaying (portrait morph & compact landscape split).
 /// Kept free of view/store dependencies so layout invariants can be tested in milliseconds.
 
-/// Constant vertical shift (dp) applied to the Portrait controls wrapper in Lyrics mode.
-/// Because the optional error banner sits inside `metaWrapper` with fixed vertical spacing,
-/// this offset never changes when an error appears or clears mid-morph.
-pub let portraitControlsShift = 76.0
-
 /// Portrait transport row margins (dp): the play button sits optically centred between the
 /// seek row's pills (12 gap - 2 overlap above) and the action glyphs (12 gap + 12 slot inset
 /// + ~4.7 glyph inset below): 29 visual above, ~29.7 below. Their sum (20) equals the former
 /// 8dp spacer plus its extra 12dp gap, so the controls' total height and every row below
-/// stay put; lyrics mode subtracts the top inset from its transport shift to land unchanged.
+/// stay put.
 pub let portraitTransportTopInset = 19.0
 pub let portraitTransportBottomInset = 1.0
 
@@ -151,4 +146,14 @@ pub fn pullSheetY(height: float, pullDelta: float) -> float {
   let k = min(1.0, d / max(lead, 1.0))
   let catchUp = lead * (1.0 - (1.0 - k) * (1.0 - k))
   return max(0.0, h - (d + catchUp))
+}
+
+/// How long (ms) portrait lyrics play untouched before the controls fade out.
+pub let lyricsControlsIdleMs = 2000
+
+/// Whether portrait lyrics may fade the controls out: only on the static portrait stage, in
+/// lyrics, while playing, once the cover/lyrics morph has settled, and with lyrics to read
+/// (with none, or while they load, nothing would bring the controls back by a tap).
+pub fn lyricsControlsAutoHide(portraitMorph: bool, lyricsMode: bool, playing: bool, morphBusy: bool, hasLyrics: bool) -> bool {
+  return portraitMorph && lyricsMode && playing && !morphBusy && hasLyrics
 }

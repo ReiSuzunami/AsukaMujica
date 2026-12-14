@@ -38,7 +38,6 @@ test "NowPlaying cover, morph, pull-sheet, and motion wait math stay exact" {
   let visualLeftLyrics = 200.0 * 0.5 + txLyrics - (200.0 * 0.82) * 0.5
   expect(abs(visualLeftLyrics - 60.0) < 0.001)
 
-  expect(portraitControlsShift == 76.0)
   expect(nowPlayingStageStatic(354.0, 792.0, 1.0, false))
   expect(nowPlayingStageStatic(354.0, 792.0, 1.5, true))
   expect(!nowPlayingStageStatic(354.0, 410.0, 1.0, false))
@@ -62,6 +61,16 @@ test "portrait transport row sits optically centred without moving the rows arou
   expect(abs(above - below) <= 1.0)
   // Same total as the former 8dp spacer and its extra 12dp gap: the action row and stage budget stay put.
   expect(portraitTransportTopInset + portraitTransportBottomInset == 8.0 + 12.0)
-  // Lyrics mode lands the transport row where it always did (layout offset + transform shift).
-  expect(portraitTransportTopInset + (43.0 - portraitTransportTopInset - portraitControlsShift) == 43.0 - portraitControlsShift)
 }
+
+test "portrait lyrics fade the controls only while playing lyrics there are to read" {
+  expect(lyricsControlsIdleMs == 2000)
+  expect(lyricsControlsAutoHide(true, true, true, false, true))
+  // Paused, mid-morph, on the cover, without lyrics (or loading), or off the portrait stage: never.
+  expect(!lyricsControlsAutoHide(true, true, false, false, true))
+  expect(!lyricsControlsAutoHide(true, true, true, true, true))
+  expect(!lyricsControlsAutoHide(true, false, true, false, true))
+  expect(!lyricsControlsAutoHide(true, true, true, false, false))
+  expect(!lyricsControlsAutoHide(false, true, true, false, true))
+}
+

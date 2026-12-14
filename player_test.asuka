@@ -382,8 +382,6 @@ test "NowPlaying cover/text morph math stays exact at endpoints and preserves le
   let txLyrics = screens.morphTextTranslateX(200.0, 0.82, 60.0)
   let visualLeftLyrics = 200.0 * 0.5 + txLyrics - (200.0 * 0.82) * 0.5
   expect(abs(visualLeftLyrics - 60.0) < 0.001)
-  // Static portrait controls shift is constant (76dp) regardless of error banners.
-  expect(screens.portraitControlsShift == 76.0)
   // Usable-stage fallback triggers when cramped viewport or error banner + stacked actions squeeze Cover.
   expect(screens.nowPlayingStageStatic(354.0, 792.0, 1.0, false))
   expect(screens.nowPlayingStageStatic(354.0, 792.0, 1.5, true))

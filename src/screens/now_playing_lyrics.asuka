@@ -1,0 +1,51 @@
+import ../theme
+import ../stores
+import mygo_core
+
+component PageDots(isLyrics: bool, activeColor: Color) {
+  Row {
+    gap: 8; padding: [4, 0, 2, 0]; align: .center; justify: .center; a11yHidden: true
+    View { width: 6; height: 6; radius: 3; background: activeColor; opacity: if !isLyrics { 1.0 } else { 0.30 }; transform: Transform(scale: if !isLyrics { 1.25 } else { 1.0 }) }
+    View { width: 6; height: 6; radius: 3; background: activeColor; opacity: if isLyrics { 1.0 } else { 0.30 }; transform: Transform(scale: if isLyrics { 1.25 } else { 1.0 }) }
+  }
+}
+
+/// Leaf lyrics view isolating 1 Hz `player.positionMs` reactivity from NowPlayingOverlay.
+/// Freezes the last seen position while hidden so reopening lyrics never jumps back to line 0.
+component NowPlayingLyrics(live: bool, focusAnchor: float = 0.0) {
+  event tapEmpty
+  event seeked
+  event browsed
+  use app: stores.AppStore
+  use player: stores.PlayerStore
+  let env = environment()
+  let p = player.playback
+  let pal = player.albumPalette
+  state frozenMs = 0
+  let shownPos = if live { player.positionMs } else { frozenMs }
+  task((live, shownPos)) { if live { frozenMs = shownPos } }
+  task(player.trackKey()) { frozenMs = 0 }
+  if player.lyricsLoading {
+    Column {
+      grow: 1; align: .center; justify: .center
+      mygo_core.MyGoLoadingIndicator {
+        width: 48; height: 48; label: tr.playerLoading(); reduceMotion: env.reduceMotion
+        indicatorColor: pal.primary; containerColor: pal.surfaceContainer
+      }
+    }
+  } else {
+    mygo_core.MyGoLyricsView {
+      grow: 1; linesJson: player.lyricsJson
+      positionMs: shownPos
+      playing: p.playing; canSeek: p.canSeek
+      reduceMotion: env.reduceMotion; trackKey: player.trackKey(); lyricsStyle: app.lyricsStyle
+      activeColor: pal.onSurface; inactiveColor: pal.onSurface
+      chipBgColor: pal.primaryContainer; chipFgColor: pal.onPrimaryContainer
+      backToCurrentLabel: tr.playerBackToCurrent(); emptyLabel: tr.emptyLyrics()
+      focusAnchorDp: focusAnchor; seekHereLabel: tr.playerPlayFromHere()
+      on seekTo(ms) { player.seekTo(ms); emit seeked }
+      on tapEmpty { emit tapEmpty }
+      on browse { emit browsed }
+    }
+  }
+}

@@ -225,6 +225,8 @@
   "playerQueue": "Queue",
   "playerQueueCount": "Queue ({count})",
   "playerLyrics": "Lyrics",
+  "playerPlayFromHere": "Play from here",
+  "playerShowControls": "Show controls",
   "playerCover": "Cover",
   "playerComments": "Comments",
   "playerCommentsCount": "Comments ({count})",

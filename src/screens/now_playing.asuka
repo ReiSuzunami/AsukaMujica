@@ -6,56 +6,11 @@ import mygo_core
 import platform/device
 
 // Compatibility forwards to pure geometry helpers in `src/models/now_playing_layout.asuka`.
-pub let portraitControlsShift = models.portraitControlsShift
 pub fn portraitCoverFitScale(stageH: float, coverSize: float) -> float = models.portraitCoverFitScale(stageH, coverSize)
 pub fn morphTextTranslateX(boxW: float, scale: float, targetLeft: float) -> float = models.morphTextTranslateX(boxW, scale, targetLeft)
 pub fn nowPlayingStageStatic(availW: float, availH: float, fontScale: float, hasError: bool) -> bool = models.nowPlayingStageStatic(availW, availH, fontScale, hasError)
 pub fn scaledMotionWaitMs(baseMs: int, durationScale: float, reduceMotion: bool) -> int = models.scaledMotionWaitMs(baseMs, durationScale, reduceMotion)
 pub fn pullSheetY(height: float, pullDelta: float) -> float = models.pullSheetY(height, pullDelta)
-
-component PageDots(isLyrics: bool, activeColor: Color) {
-  Row {
-    gap: 8; padding: [4, 0, 2, 0]; align: .center; justify: .center; a11yHidden: true
-    View { width: 6; height: 6; radius: 3; background: activeColor; opacity: if !isLyrics { 1.0 } else { 0.30 }; transform: Transform(scale: if !isLyrics { 1.25 } else { 1.0 }) }
-    View { width: 6; height: 6; radius: 3; background: activeColor; opacity: if isLyrics { 1.0 } else { 0.30 }; transform: Transform(scale: if isLyrics { 1.25 } else { 1.0 }) }
-  }
-}
-
-/// Leaf lyrics view isolating 1 Hz `player.positionMs` reactivity from NowPlayingOverlay.
-/// Freezes the last seen position while hidden so reopening lyrics never jumps back to line 0.
-component NowPlayingLyrics(live: bool) {
-  event tapEmpty
-  use app: stores.AppStore
-  use player: stores.PlayerStore
-  let env = environment()
-  let p = player.playback
-  let pal = player.albumPalette
-  state frozenMs = 0
-  let shownPos = if live { player.positionMs } else { frozenMs }
-  task((live, shownPos)) { if live { frozenMs = shownPos } }
-  task(player.trackKey()) { frozenMs = 0 }
-  if player.lyricsLoading {
-    Column {
-      grow: 1; align: .center; justify: .center
-      mygo_core.MyGoLoadingIndicator {
-        width: 48; height: 48; label: tr.playerLoading(); reduceMotion: env.reduceMotion
-        indicatorColor: pal.primary; containerColor: pal.surfaceContainer
-      }
-    }
-  } else {
-    mygo_core.MyGoLyricsView {
-      grow: 1; linesJson: player.lyricsJson
-      positionMs: shownPos
-      playing: p.playing; canSeek: p.canSeek
-      reduceMotion: env.reduceMotion; trackKey: player.trackKey(); lyricsStyle: app.lyricsStyle
-      activeColor: pal.onSurface; inactiveColor: pal.onSurface
-      chipBgColor: pal.primaryContainer; chipFgColor: pal.onPrimaryContainer
-      backToCurrentLabel: tr.playerBackToCurrent(); emptyLabel: tr.emptyLyrics()
-      on seekTo(ms) { player.seekTo(ms) }
-      on tapEmpty { emit tapEmpty }
-    }
-  }
-}
 
 pub component NowPlayingOverlay {
   event removeItem(item: mygo_core.QueueTrack, index: int)
@@ -72,6 +27,7 @@ pub component NowPlayingOverlay {
   let snap = app.pluginById(p.pluginId)
   let directCopiedMsg = tr.trackDirectLinkCopied()
   let shareBtnRef = Ref()
+  let qualityBtnRef = Ref()
   state shareMenuOpen = false
   let sub = player.nowPlayingSubpage
   let lyricsMode = sub == "lyrics"
@@ -214,23 +170,60 @@ pub component NowPlayingOverlay {
       grabberTick += 1
     }
   }
-  fn swipeCoverLyrics(g: Gesture, toLyrics: bool) {
+  async fn swipeCoverLyrics(g: Gesture, toLyrics: bool) {
     if g.state == .ended {
       if toLyrics && (g.translationX < -56 || g.velocityX < -380) {
         switchPage("lyrics", true)
       } else if !toLyrics && (g.translationX > 56 || g.velocityX > 380) {
+        // Hidden controls come back in place: unparked before the morph, so they never ride it up.
+        await unparkControls()
         switchPage("cover", true)
       }
     }
   }
   let effectiveY = if player.sheetPullActive { models.pullSheetY(env.height, player.sheetPullDelta) } else { dragY }
   let showRounded = effectiveY > 1.0 || commitRounded
-  let shiftDelta = models.portraitControlsShift
   let estStageH = max(coverSize + 24.0, availH - 390.0 - fontExtra)
   let effectiveStageH = if stageH >= 0.0 { stageH } else { estStageH }
   let effectiveMorphStageH = if morphStageH >= 0.0 { morphStageH } else { estStageH }
   let coverFitScale = models.portraitCoverFitScale(effectiveStageH, coverSize)
   let coverHitSize = coverSize * coverFitScale
+  // Portrait lyrics while playing: after models.lyricsControlsIdleMs untouched the controls fade out as Lyrics grows into
+  // their room (its focus anchored, so no line moves). A tap on Lyrics or the header, a seek, a
+  // pause, a new track or any use of the controls during the fade brings them back; any use of
+  // them restarts the wait, and an open menu or sheet holds it. Once the fade has settled (at the
+  // system's animation scale) they are parked off-screen (a transform, so no relayout) so
+  // touches reach Lyrics there.
+  state controlsH = 0.0
+  state controlsHidden = false
+  state controlsParked = false
+  state qualityOpen = false
+  state scrubbing = false
+  state idleTick = 0
+  let held = qualityOpen || scrubbing || player.listenSheetOpen || playlistPickerOpen || shareMenuOpen
+  let autoHide = models.lyricsControlsAutoHide(usePortraitMorph, lyricsMode, p.playing, morphBusy, !player.lyrics.isEmpty()) && !held
+  // Unparked in a flush of its own (out of any animated flush that triggered it, e.g. Back's morph), so the move back never rides an animation.
+  async fn unparkControls() { if controlsParked { await sleep(1ms); controlsParked = false; await sleep(1ms) } }
+  async fn showControls() {
+    await unparkControls()
+    if controlsHidden { animate(theme.motion(theme.effectsDefault, env.reduceMotion)) { controlsHidden = false } }
+  }
+  async fn revealControls() { idleTick += 1; await showControls() }
+  async fn noteActivity() { if controlsHidden { await revealControls() } else { idleTick += 1 } }
+  task((autoHide, idleTick)) {
+    if !autoHide { await showControls(); return }
+    await sleep(models.lyricsControlsIdleMs * 1ms)
+    if !controlsHidden { animate(theme.motion(theme.effectsSlow, env.reduceMotion)) { controlsHidden = true } }
+  }
+  // Parks once the fade has run at Android's animator scale; keyed on both, so a reveal cut short mid-unpark re-parks.
+  task((controlsHidden, controlsParked)) {
+    if !controlsHidden || controlsParked { return }
+    let waitMs = models.scaledMotionWaitMs(theme.motionMs(theme.effectsSlow, env.reduceMotion), app.animatorDurationScale(), false)
+    if waitMs > 0 { await sleep(waitMs * 1ms) }
+    if controlsHidden { controlsParked = true }
+  }
+  task(player.trackKey()) { await revealControls() }
+  async fn lyricsTapEmpty() { if controlsHidden { await revealControls() } else { switchPage("cover", true) } }
   // Settings stacked on top: once its push settles, hide (not unmount) this sheet so the native
   // seekbar, lyrics and backdrop stop drawing; it shows again the moment Settings starts to pop.
   state coveredBySettings = false
@@ -284,6 +277,8 @@ pub component NowPlayingOverlay {
           }
           Column {
             grow: 1; minWidth: 0; align: .center; gap: 2
+            // Controls hidden: the header brings them back (TalkBack's way to them without seeking).
+            View { absolute: true; left: 0; right: 0; top: -10; bottom: -10; hidden: !controlsHidden; role: .button; label: tr.playerShowControls(); on press { await revealControls() } }
             components.FadeSwapText(if sub == "queue" { tr.playerQueueCount(count: "{player.queue.count()}") } else if sub == "comments" { if commentTotal > 0 { tr.playerCommentsCount(count: "{commentTotal}") } else { tr.playerComments() } } else if !player.hasTrack() { if player.listenActive() { tr.listenWaitingHeader() } else { tr.playerNotPlaying() } } else if player.listenActive() || p.pluginId == "lt" { tr.listenTitle() } else if p.pluginId == stores.offlinePluginId() { tr.offlineSourceBadge() } else if p.remoteMode { tr.playerRemoteBadge() } else { tr.playerPlayingFrom(source: snap?.displayName() ?? p.pluginId) }) {
               centered: true; font: Font(style: .footnote, weight: .medium); color: secondary
             }
@@ -322,7 +317,7 @@ pub component NowPlayingOverlay {
           // flips true because the visual Cover below has zero touch listeners).
           Column {
             absolute: true; left: 0; right: 0; top: 0; bottom: 0
-            panAxis: .horizontal; on pan(g) { swipeCoverLyrics(g, false) }
+            panAxis: .horizontal; on pan(g) { await swipeCoverLyrics(g, false) }
             hidden: !lyricsLayerVisible; a11yHidden: !lyricsMode
             opacity: if lyricsMode { 1.0 } else { 0.0 }
             NowPlayingLyrics(lyricsLayerVisible) { on tapEmpty { switchPage("cover", true) } }
@@ -347,13 +342,14 @@ pub component NowPlayingOverlay {
                 width: coverSize; height: coverSize
                 role: .button; label: tr.playerLyrics()
                 on press { switchPage("lyrics", true) }
-                panAxis: .horizontal; on pan(g) { swipeCoverLyrics(g, true) }
+                panAxis: .horizontal; on pan(g) { await swipeCoverLyrics(g, true) }
               }
             }
           }
         }
         Scroll { grow: 1; basis: 0; maxWidth: 400; maxHeight: max(realAvailH - 12.0, 200.0)
           CoverControls(true, lyricsMode, false, 0.0, 0.0, lyricsLayerVisible, morphBusy, true) {
+            qualityRef: qualityBtnRef; on openQuality { qualityOpen = !qualityOpen }
             on settings { openSettings() }
             on toggleLike { emit toggleLike }
             on showCover { switchPage("cover", true) }
@@ -366,15 +362,15 @@ pub component NowPlayingOverlay {
     } else if usePortraitMorph {
       Column {
         grow: 1; align: .center
-        // Layer 0: Persistent full-height Lyrics layer (`effectiveStageH + 76`). Height reads
-        // un-animated `stageH` so layout corrections never opt Lyrics into `animateFrame`.
+        // Layer 0: Persistent Lyrics layer filling the cover stage. Height reads un-animated
+        // `stageH` so layout corrections never opt Lyrics into `animateFrame`.
         Column {
-          absolute: true; left: 0; right: 0; top: 0; height: effectiveStageH + shiftDelta; padding: [0, subPad]
-          panAxis: .horizontal; on pan(g) { swipeCoverLyrics(g, false) }
+          absolute: true; left: 0; right: 0; top: 0; height: effectiveStageH + (if controlsHidden { controlsH } else { 0.0 }); padding: [0, subPad]
+          panAxis: .horizontal; on pan(g) { await swipeCoverLyrics(g, false) }
           hidden: !lyricsLayerVisible; a11yHidden: !lyricsMode
           opacity: if lyricsMode { 1.0 } else { 0.0 }
           transform: Transform(y: if lyricsMode { 0.0 } else { 20.0 })
-          NowPlayingLyrics(lyricsLayerVisible) { on tapEmpty { switchPage("cover", true) } }
+          NowPlayingLyrics(lyricsLayerVisible, effectiveStageH) { on tapEmpty { await lyricsTapEmpty() }; on seeked { if lyricsMode { await revealControls() } }; on browsed { if !controlsHidden { idleTick += 1 } } }
         }
         // Layer 1: Static-layout Cover stage (`stageH` never depends on `lyricsMode`, zero
         // feedback loop). Empty pass-through in Lyrics mode so touches go straight to Lyrics.
@@ -403,22 +399,25 @@ pub component NowPlayingOverlay {
                 width: coverHitSize; height: coverHitSize
                 role: .button; label: tr.playerLyrics()
                 on press { switchPage("lyrics", true) }
-                panAxis: .horizontal; on pan(g) { swipeCoverLyrics(g, true) }
+                panAxis: .horizontal; on pan(g) { await swipeCoverLyrics(g, true) }
               }
             }
           }
         }
         // Layer 2: Controls wrapper (painted above Lyrics so persistent Cover Artwork glides
-        // over Lyrics). Constant `shiftDelta = 76dp` ensures live error banners never change
-        // the wrapper's VPA target mid-morph.
+        // over Lyrics); it stays put in both modes.
         Column {
           width: availW; align: .center
           panAxis: .vertical; on pan(g) { pan(g) }
-          transform: Transform(y: if lyricsMode { shiftDelta } else { 0.0 })
+          a11yHidden: controlsHidden
+          transform: Transform(y: if controlsParked { env.height } else { 0.0 })
+          on layout(frame) { if abs(frame.height - controlsH) > 0.5 { controlsH = frame.height } }
           CoverControls(false, lyricsMode, true, coverSize, effectiveMorphStageH, lyricsLayerVisible, morphBusy, true) {
+            qualityRef: qualityBtnRef; on openQuality { qualityOpen = !qualityOpen }; faded: controlsHidden; on scrub(a) { scrubbing = a }
             width: availW; maxWidth: max(coverSize + 48.0, availW)
+            on activity { if lyricsMode { await noteActivity() } }
             on settings { openSettings() }
-            on toggleLike { emit toggleLike }
+            on toggleLike { await noteActivity(); emit toggleLike }
             on showCover { switchPage("cover", true) }
             on openComments { switchPage("comments") }
             on addToPlaylist { playlistPickerOpen = true }
@@ -435,7 +434,7 @@ pub component NowPlayingOverlay {
           if lyricsMode {
             Column {
               width: availW; height: max(180.0, availH - 180.0); padding: [0, subPad]
-              panAxis: .horizontal; on pan(g) { swipeCoverLyrics(g, false) }
+              panAxis: .horizontal; on pan(g) { await swipeCoverLyrics(g, false) }
               NowPlayingLyrics(true) { on tapEmpty { switchPage("cover", true) } }
             }
           } else {
@@ -451,6 +450,7 @@ pub component NowPlayingOverlay {
             View { grow: 1; minHeight: 16; maxHeight: 32 }
           }
           CoverControls(false, lyricsMode, false, 0.0, 0.0, lyricsMode, false, false) {
+            qualityRef: qualityBtnRef; on openQuality { qualityOpen = !qualityOpen }
             grow: 1; width: availW; maxWidth: max(coverSize + 48.0, availW)
             on settings { openSettings() }
             on toggleLike { emit toggleLike }
@@ -484,6 +484,7 @@ pub component NowPlayingOverlay {
         if id == "copyDirect" { copyDirectLink() } else { shareCrossSource() }
       }
     }
+    QualityMenu(qualityOpen, qualityBtnRef) { on dismiss { qualityOpen = false }; on chose { if lyricsMode { await noteActivity() } } }
     Sheet {
       open: playlistPickerOpen; detents: [.fit]; grabber: true; on dismiss { playlistPickerOpen = false }
       if playlistPickerOpen && !p.pluginId.isEmpty() && !p.trackId.isEmpty() {
