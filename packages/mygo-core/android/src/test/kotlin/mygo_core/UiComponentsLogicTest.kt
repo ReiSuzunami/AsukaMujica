@@ -266,6 +266,18 @@ class UiComponentsLogicTest {
     }
 
     @Test
+    fun sheetSnackbarSitsAboveTheSheetNotOnItsButtons() {
+        // 2400px window, a fit sheet from 1010px down, a 168px toast: its bottom edge is 16dp (42px) above the sheet.
+        val margin = WindowPolish.sheetSnackbarBottomMarginPx(42, 2400, 1010, 168, 63)
+        assertEquals(1010 - 42, 2400 - margin)
+        // A sheet up to the status bar: the toast stays on screen, over the sheet's top and far from its buttons.
+        val tall = WindowPolish.sheetSnackbarBottomMarginPx(42, 2400, 63, 168, 63)
+        assertEquals(63 + 42, 2400 - tall - 168)
+        // A sheet sliding out, below the window: the plain margin.
+        assertEquals(42, WindowPolish.sheetSnackbarBottomMarginPx(42, 2400, 2500, 168, 63))
+    }
+
+    @Test
     fun stackMotionMathIsSymmetricalForLtrAndRtl() {
         assertEquals(1000f, StackMotionMath.pushEnterStartX(1000f, rtl = false), 0.01f)
         assertEquals(-1000f, StackMotionMath.pushEnterStartX(1000f, rtl = true), 0.01f)

@@ -7,35 +7,31 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.view.animation.PathInterpolator
-import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
-import android.widget.TextView
-import androidx.core.graphics.ColorUtils
 import androidx.core.view.WindowCompat
 import com.google.android.material.bottomnavigation.BottomNavigationView
+import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.color.DynamicColors
-import com.google.android.material.color.MaterialColors
 import com.google.android.material.navigation.NavigationBarView
-import com.google.android.material.snackbar.Snackbar
 import dev.asuka.AsukaModules
-import dev.asuka.AsukaOverlay
+import dev.asuka.AsukaRuntime
 import dev.asuka.AsukaStack
 import dev.asuka.AsukaTabs
-import mygo_core.R
 import java.util.WeakHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
+import mygo_core.R
 
 /**
  * Window-level polish Asuka's activity doesn't do itself:
@@ -105,6 +101,23 @@ object WindowPolish {
         return baseBottomMarginPx + (overlayUsableBottomPx - anchorTop).coerceAtLeast(0)
     }
 
+    /**
+     * Target bottom margin for a Snackbar hosted by a bottom sheet's window: [baseBottomMarginPx] above
+     * the sheet's top edge, so it never lands on the buttons at the sheet's bottom. A sheet too tall for
+     * that keeps it just under the status bar, over the sheet's top.
+     */
+    internal fun sheetSnackbarBottomMarginPx(
+        baseBottomMarginPx: Int,
+        hostUsableBottomPx: Int,
+        sheetTopPx: Int,
+        snackbarHeightPx: Int,
+        statusBarPx: Int,
+    ): Int {
+        val aboveSheet = baseBottomMarginPx + hostUsableBottomPx - sheetTopPx
+        val highest = hostUsableBottomPx - snackbarHeightPx - statusBarPx - baseBottomMarginPx
+        return minOf(aboveSheet, highest).coerceAtLeast(baseBottomMarginPx)
+    }
+
     private var installed = false
     private val main by lazy { Handler(Looper.getMainLooper()) }
     private const val THEME_FADE_TAG = "mygo_theme_fade_overlay"
@@ -113,6 +126,8 @@ object WindowPolish {
     private val emphasizedDecelerate by lazy { PathInterpolator(0.2f, 0f, 0f, 1f) }
     /** The activities whose decor is guarded (main thread only; weak keys, removed on destroy). */
     private val guarded = WeakHashMap<Activity, Boolean>()
+    /** The bottom sheets' decors guarded (main thread only; weak keys). */
+    private val guardedSheets = WeakHashMap<View, Boolean>()
 
     /**
      * Shared by every guarded container: it holds no reference (no activity
@@ -317,9 +332,28 @@ object WindowPolish {
         val decor = activity.window?.peekDecorView() ?: return
         guarded[activity] = true
         guardSubtree(decor)
+        decor.viewTreeObserver.addOnWindowFocusChangeListener(sheetWindowGuard)
+    }
+
+    /**
+     * A bottom sheet is a window of its own, outside the activity's decor, and takes its focus: it is
+     * guarded then, so a Snackbar shown in it is styled and placed as any other. A sheet over a sheet too.
+     */
+    private val sheetWindowGuard = ViewTreeObserver.OnWindowFocusChangeListener { focused -> if (!focused) guardSheetWindows() }
+
+    private fun guardSheetWindows() {
+        val runtime = runCatching { AsukaRuntime.get(AsukaModules.context) }.getOrNull() ?: return
+        for (node in runtime.nodes.values) {
+            val sheet = (node.dialog as? BottomSheetDialog)?.takeIf { it.isShowing } ?: continue
+            val decor = sheet.window?.peekDecorView() ?: continue
+            if (guardedSheets.put(decor, true) != null) continue
+            guardSubtree(decor)
+            decor.viewTreeObserver.addOnWindowFocusChangeListener(sheetWindowGuard)
+        }
     }
 
     private fun detachScrollbarGuard(activity: Activity) {
+        activity.window?.peekDecorView()?.viewTreeObserver?.removeOnWindowFocusChangeListener(sheetWindowGuard)
         guarded.remove(activity)
     }
 
@@ -333,7 +367,7 @@ object WindowPolish {
     private fun guardSubtree(view: View) {
         hideHorizontalScrollbar(view)
         polishBottomNav(view)
-        polishSnackbar(view)
+        SnackbarPolish.apply(view)
         // Bar taps slide between tabs; a restyled / adapted tabs' new bar is re-hooked as it's added.
         if (view is AsukaStack) StackMotion.attach(view)
         if (view is AsukaTabs) TabPager.attachToTabs(view)
@@ -374,120 +408,5 @@ object WindowPolish {
         if (view.minimumHeight != minH) view.minimumHeight = minH
         if (view.itemPaddingTop != padTop) view.itemPaddingTop = padTop
         if (view.itemPaddingBottom != padBottom) view.itemPaddingBottom = padBottom
-    }
-
-    /** Topmost visible modal AsukaOverlay in [rootFrame] currently covering the root tabs, or null. */
-    private fun topmostModalOverlay(rootFrame: ViewGroup): AsukaOverlay? {
-        for (i in rootFrame.childCount - 1 downTo 0) {
-            val child = rootFrame.getChildAt(i)
-            if (child is AsukaOverlay && child.modal && child.visibility == View.VISIBLE && child.childCount > 0) return child
-        }
-        return null
-    }
-
-    /** Window Y of the highest visible bottom chrome (BottomNavigationView or 48dp MiniPlayer/CompactTransport). */
-    private fun visibleBottomChromeTopPx(root: View, skipOverlays: Boolean): Pair<Int?, Int?> {
-        var navTop: Int? = null
-        var miniTop: Int? = null
-        val loc = IntArray(2)
-        val maxCompactPlayPx = (56f * root.resources.displayMetrics.density).roundToInt()
-        fun visit(v: View) {
-            if (v.visibility != View.VISIBLE || v.alpha == 0f || !v.isShown || (skipOverlays && v is AsukaOverlay)) return
-            if (v is BottomNavigationView && v.height > 0) {
-                v.getLocationInWindow(loc)
-                if (navTop == null || loc[1] < navTop!!) navTop = loc[1]
-                return
-            }
-            if (v is PlayButtonView && v.height in 1..maxCompactPlayPx) {
-                // 48dp PlayButtonView belongs to root MiniPlayer or Queue/Comments CompactTransport (8dp top padding).
-                v.getLocationInWindow(loc)
-                val pillTop = loc[1] - (8f * v.resources.displayMetrics.density).roundToInt()
-                if (miniTop == null || pillTop < miniTop!!) miniTop = pillTop
-                return
-            }
-            if (v is ViewGroup) {
-                for (i in 0 until v.childCount) visit(v.getChildAt(i))
-            }
-        }
-        visit(root)
-        return navTop to miniTop
-    }
-
-    /** Styles every Material Snackbar into a floating 16dp rounded card harmonized with the live Monet theme. */
-    @Suppress("RestrictedApi")
-    private fun polishSnackbar(view: View) {
-        if (view !is Snackbar.SnackbarLayout) return
-        val ctx = ThemePalette.themedFor(view)
-        val dark = ThemePalette.isDark(ctx)
-        val styleKey = if (dark) 2 else 1
-        val prevTag = view.getTag(R.id.mygo_snackbar_styled_tag)
-        if (prevTag == styleKey) return
-        view.setTag(R.id.mygo_snackbar_styled_tag, styleKey)
-
-        val d = maxOf(0.5f, view.resources.displayMetrics.density)
-        val (radiusPx, sideMargin, baseBottomMargin) = snackbarMetricsPx(d)
-        val bg: Int
-        val fg: Int
-        val actionColor: Int
-        val strokeColor: Int
-        if (dark) {
-            bg = ThemePalette.color(ctx, ThemePalette.Role.SC_HIGHEST)
-            fg = ThemePalette.color(ctx, ThemePalette.Role.ON_SURFACE)
-            actionColor = ThemePalette.color(ctx, ThemePalette.Role.PRIMARY)
-            strokeColor = ColorUtils.setAlphaComponent(ThemePalette.color(ctx, ThemePalette.Role.OUTLINE_VARIANT), 115)
-        } else {
-            bg = MaterialColors.getColor(ctx, com.google.android.material.R.attr.colorSurfaceInverse, 0xFF2B2930.toInt())
-            fg = MaterialColors.getColor(ctx, com.google.android.material.R.attr.colorOnSurfaceInverse, 0xFFF5EFF7.toInt())
-            actionColor = MaterialColors.getColor(ctx, com.google.android.material.R.attr.colorPrimaryInverse, 0xFFD0BCFF.toInt())
-            strokeColor = 0
-        }
-        fun pinMargins() {
-            val lp = view.layoutParams as? ViewGroup.MarginLayoutParams ?: return
-            val overlay = view.parent as? ViewGroup
-            val rootFrame = overlay?.parent as? ViewGroup
-            val targetBottom = if (overlay != null && rootFrame != null && overlay.tag == "asuka.snackbar") {
-                val loc = IntArray(2)
-                overlay.getLocationInWindow(loc)
-                val usableBottom = loc[1] + overlay.height - overlay.paddingBottom
-                val topModal = topmostModalOverlay(rootFrame)
-                val (navTop, miniTop) = if (topModal != null) visibleBottomChromeTopPx(topModal, skipOverlays = false) else visibleBottomChromeTopPx(rootFrame, skipOverlays = true)
-                snackbarBottomMarginPx(baseBottomMargin, topModal != null && miniTop == null, usableBottom, navTop, miniTop)
-            } else {
-                baseBottomMargin
-            }
-            if (lp.leftMargin != sideMargin || lp.rightMargin != sideMargin || lp.bottomMargin != targetBottom) {
-                // Mutate in place (never setLayoutParams) so Material's SnackbarBaseLayout does not
-                // capture an anchor-inflated margin into originalMargins and double-count it.
-                lp.leftMargin = sideMargin
-                lp.rightMargin = sideMargin
-                lp.bottomMargin = targetBottom
-                view.requestLayout()
-            }
-        }
-        fun applyVisuals() {
-            view.backgroundTintList = null
-            view.background = GradientDrawable().apply {
-                cornerRadius = radiusPx
-                setColor(bg)
-                if (strokeColor != 0) setStroke((0.8f * d).roundToInt().coerceAtLeast(1), strokeColor)
-            }
-            view.clipToOutline = true
-            view.elevation = 8f * d
-            view.findViewById<TextView>(com.google.android.material.R.id.snackbar_text)?.apply {
-                setTextColor(fg)
-                textSize = 14f
-                maxLines = 3
-            }
-            view.findViewById<Button>(com.google.android.material.R.id.snackbar_action)?.apply {
-                setTextColor(actionColor)
-                textSize = 14f
-            }
-            pinMargins()
-        }
-        applyVisuals()
-        if (prevTag == null) {
-            view.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> pinMargins() }
-        }
-        view.post { if (view.isAttachedToWindow) applyVisuals() }
     }
 }

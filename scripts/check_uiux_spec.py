@@ -15,6 +15,8 @@ import re
 import sys
 from pathlib import Path
 
+from uiux_toasts import toast_issues
+
 ROOT = Path(__file__).resolve().parent.parent
 
 FORBIDDEN_VISIBLE_BRANDS = ("Spotify", "Apple Music")
@@ -450,12 +452,22 @@ def audit_now_playing_palette(audit: Audit) -> None:
     )
 
 
+def audit_toasts(audit: Audit) -> None:
+    issues = toast_issues(ROOT)
+    audit.check(
+        "UX-TOAST-01",
+        not issues,
+        "Toasts share one style in every window and stay off a sheet's buttons" + ("" if not issues else f" ({'; '.join(issues)})"),
+    )
+
+
 def main() -> int:
     audit = Audit()
     audit_brand_and_docs(audit)
     audit_copy_and_changelogs(audit)
     audit_color_layout_and_motion(audit)
     audit_now_playing_palette(audit)
+    audit_toasts(audit)
     audit_player_updater_and_modularity(audit)
     audit_geometry_invariants(audit)
 
