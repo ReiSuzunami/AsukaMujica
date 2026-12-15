@@ -18,13 +18,10 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import android.util.DisplayMetrics
 import android.util.TypedValue
-import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
-import android.view.ViewConfiguration
 import android.view.animation.LinearInterpolator
 import androidx.annotation.RequiresApi
-import kotlin.math.abs
 import kotlin.math.max
 
 /**
@@ -37,8 +34,8 @@ import kotlin.math.max
  * translationY (a resting offset plus a cascade wave) are animated here, by
  * its own two animators only. A pointer tap anywhere on it (text or margin)
  * goes to [onBlankTap] with no press: seeking is the baseline's job; a long
- * press to [onLongPress] (picking lines to share). A
- * non-pointer click (TalkBack, keyboard) still clicks (seeks to the line).
+ * press to [onLongPress] (picking lines to share: the weights stay, the unpicked
+ * texts recede by opacity alone). A non-pointer click (TalkBack, keyboard) still clicks (seeks to the line).
  */
 @SuppressLint("ViewConstructor")
 class LyricRowView(context: Context) : View(context) {
@@ -65,7 +62,18 @@ class LyricRowView(context: Context) : View(context) {
     /** Above and below the row's texts, and between them; roomier while picking, for a wash around each. */
     private val padV get() = dp(if (picking) LyricsSelection.MARGIN_DP + LyricsSelection.PAD_DP else LyricsController.verticalPaddingDp(style, credit))
     private val gap get() = dp(if (picking) 2 * LyricsSelection.PAD_DP else LyricsController.translationGapDp(style))
-    private var blurPx = 0f
+    private var blurTarget = 0f
+    private var blurPx = 0f // as drawn: on its way to blurTarget only while easesBlur
+    private var blurAnimator: ValueAnimator? = null
+    /** Picking starts or ends: the blur eases away, or in once the texts have settled (its layer would cut them). */
+    var easesBlur = false
+    /** The line's and its translation's own opacity, over the row's: they part only while picking. */
+    private var lineAlpha = 1f
+    private var translationAlpha = 1f
+    /** How far the texts are still drawn from their new padding / gap, after picking changed them; eased to 0. */
+    private var padShift = 0f
+    private var gapShift = 0f
+    private var heldY: Float? = null // where the line's top was drawn, by holdPlace
 
     /** translationY = restingY + waveY, each owned by one animator. */
     private var restingY = 0f
@@ -73,32 +81,15 @@ class LyricRowView(context: Context) : View(context) {
     private var stateAnimator: ValueAnimator? = null
     private var waveAnimator: ValueAnimator? = null
 
-    /** A pointer tap anywhere on the row (whether on its translation): no ripple, no click. */
-    var onBlankTap: ((translation: Boolean) -> Unit)? = null
-    /** A pointer long press (held still): true when it was taken (a haptic, and the tap is dropped). */
-    var onLongPress: ((translation: Boolean) -> Boolean)? = null
-    private val longPress = Runnable {
-        if (tracking && onLongPress?.invoke(downOnTranslation) == true) {
-            tracking = false
-            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-        }
-    }
-    /** The line / its translation picked to share: a soft rounded wash behind them in the text's color, one with a picked neighbor row's. */
+    private val taps = LyricRowTaps(this) { splitY }
+    var onBlankTap by taps::onTap
+    var onLongPress by taps::onLongPress
+    /** Picking lines to share: the frame behind the picked texts, in their color. */
     private var picking = false
-    private var picked = false
-    private var pickedTranslation = false
-    private var joinsAbove = false
-    private var joinsBelow = false
-    private val pickPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
-    /** Screen coordinates: a row moving under a still finger (a cascade wave) is not a drag. */
-    private var downRawX = 0f
-    private var downRawY = 0f
-    private var tracking = false
-    private var downOnTranslation = false
+    private val wash = LyricRowWash(this) { dp(LyricsController.ROW_RIPPLE_CORNER_DP) }
     /** Where the line's part of the row ends and its translation's begins (the row's end without one). */
     private val splitY: Float
-        get() = if (translationLayout == null) height.toFloat() else padV + (tierLayouts[0]?.height ?: 0) + gap / 2f
+        get() = if (translationLayout == null) height.toFloat() else padV + padShift + (tierLayouts[0]?.height ?: 0) + (gap + gapShift) / 2f
 
     init {
         updateTextSizes()
@@ -143,6 +134,7 @@ class LyricRowView(context: Context) : View(context) {
      * Alpha, scale and the resting offset, eased together by one animator (or
      * set at once). snapAlpha puts alpha at its target from the first frame
      * (the line becoming active is never faded up through the receding tiers).
+     * line and translation are the two texts' own opacities on top of alpha.
      */
     fun applyVisualState(
         alpha: Float,
@@ -152,21 +144,30 @@ class LyricRowView(context: Context) : View(context) {
         snapAlpha: Boolean,
         durationMs: Long,
         interpolator: TimeInterpolator,
+        line: Float = 1f,
+        translation: Float = 1f,
     ) {
         stateAnimator?.cancel()
         stateAnimator = null
         if (snapAlpha) this.alpha = alpha
-        if (!animate || (this.alpha == alpha && scaleX == scale && scaleY == scale && restingY == restingYPx)) {
+        val settled = this.alpha == alpha && scaleX == scale && scaleY == scale && restingY == restingYPx &&
+            lineAlpha == line && translationAlpha == translation && padShift == 0f && gapShift == 0f
+        if (!animate || settled) {
             this.alpha = alpha
             scaleX = scale
             scaleY = scale
             restingY = restingYPx
+            setTextState(line, translation, 0f, 0f)
             updateTranslation()
             return
         }
         val a0 = this.alpha
         val s0 = scaleX
         val y0 = restingY
+        val line0 = lineAlpha
+        val translation0 = translationAlpha
+        val pad0 = padShift
+        val gap0 = gapShift
         stateAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = durationMs
             this.interpolator = interpolator
@@ -177,10 +178,40 @@ class LyricRowView(context: Context) : View(context) {
                 scaleX = s
                 scaleY = s
                 restingY = y0 + (restingYPx - y0) * f
+                setTextState(
+                    LyricsSelection.partAlpha(a0, alpha, line0, line, f), LyricsSelection.partAlpha(a0, alpha, translation0, translation, f),
+                    pad0 * (1f - f), gap0 * (1f - f),
+                )
                 updateTranslation()
             }
             start()
         }
+    }
+
+    private fun setTextState(line: Float, translation: Float, pad: Float, gap: Float) {
+        if (lineAlpha == line && translationAlpha == translation && padShift == pad && gapShift == gap) return
+        lineAlpha = line
+        translationAlpha = translation
+        padShift = pad
+        gapShift = gap
+        invalidate()
+    }
+
+    /** The line's top as drawn, in the list's coordinates. */
+    private fun drawnTextY(): Float = top + translationY + pivotY + scaleY * (padV + padShift - pivotY)
+
+    /** Notes where the row is drawn, before a relayout ([LyricsPickTransition]). */
+    fun holdPlace() {
+        heldY = drawnTextY()
+    }
+
+    /** How far the relayout moved the row from there (null: it was not held). */
+    fun releasePlace(): Float? = heldY?.let { it - drawnTextY() }.also { heldY = null }
+
+    /** Moves the resting offset; the next [applyVisualState] eases it back. */
+    fun shiftBy(px: Float) {
+        restingY += px
+        updateTranslation()
     }
 
     /** Apple's cascade: an elastic dip after delayMs, back to exactly 0 (see [LyricsController.cascadeOffsetDp]). */
@@ -238,6 +269,10 @@ class LyricRowView(context: Context) : View(context) {
     fun cancelAnimations() {
         stateAnimator?.cancel()
         stateAnimator = null
+        wash.finish()
+        easesBlur = false
+        heldY = null // a row pushed off screen comes back as another line, elsewhere
+        blurAnimator?.end()
         cancelWave()
     }
 
@@ -246,7 +281,7 @@ class LyricRowView(context: Context) : View(context) {
     }
 
     override fun onDetachedFromWindow() {
-        removeCallbacks(longPress)
+        taps.cancelLongPress()
         cancelAnimations()
         super.onDetachedFromWindow()
     }
@@ -259,22 +294,19 @@ class LyricRowView(context: Context) : View(context) {
         invalidate()
     }
 
-    /** Picking lines to share: the row makes room for the washes (a relayout when it changes). */
+    /** Picking lines to share: the row makes room for the frames (a relayout; its texts ease there from where they are). */
     fun setPicking(v: Boolean) {
         if (picking == v) return
+        val pad = padV
+        val between = gap
         picking = v
+        padShift += pad - padV
+        gapShift += between - gap
         requestLayout()
         invalidate()
     }
 
-    fun setPicked(line: Boolean, translation: Boolean, joinsAbove: Boolean, joinsBelow: Boolean) {
-        if (picked == line && pickedTranslation == translation && this.joinsAbove == joinsAbove && this.joinsBelow == joinsBelow) return
-        this.joinsAbove = joinsAbove
-        this.joinsBelow = joinsBelow
-        picked = line
-        pickedTranslation = translation
-        invalidate()
-    }
+    internal fun setPicked(span: LyricRowWash.Span, animate: Boolean, durationMs: Long, ease: TimeInterpolator) = wash.set(span, animate, durationMs, ease)
 
     fun setColors(main: Int) {
         if (tierPaints[0].color == main) return
@@ -285,15 +317,27 @@ class LyricRowView(context: Context) : View(context) {
         invalidate()
     }
 
-    /** API 31+ depth-of-field blur (px; 0 clears it at once). A no-op before Android 12. */
+    /** API 31+ depth-of-field blur (px; 0 clears it), at once unless [easesBlur]. A no-op before Android 12. */
     fun setBlurPx(px: Float) {
-        if (Build.VERSION.SDK_INT < 31 || px == blurPx) return
-        blurPx = px
-        applyBlur(px)
+        if (Build.VERSION.SDK_INT < 31 || px == blurTarget) return
+        blurTarget = px
+        blurAnimator?.cancel()
+        blurAnimator = null
+        if (!easesBlur) {
+            applyBlur(px)
+            return
+        }
+        blurAnimator = ValueAnimator.ofFloat(blurPx, px).apply {
+            duration = LyricsController.SPOTIFY_ROW_ANIM_MS
+            if (px > blurPx) startDelay = LyricsController.APPLE_ROW_ANIM_MS
+            addUpdateListener { applyBlur(it.animatedValue as Float) }
+            start()
+        }
     }
 
     @RequiresApi(31)
     private fun applyBlur(px: Float) {
+        blurPx = px
         setRenderEffect(if (px <= 0f) null else RenderEffect.createBlurEffect(px, px, Shader.TileMode.CLAMP))
     }
 
@@ -382,40 +426,26 @@ class LyricRowView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         val main = layoutForTier(weightTier) ?: return
-        // With one of the two picked the row is at full alpha: the other recedes by itself.
-        val one = picked != pickedTranslation && translationLayout != null
         val mainH = tierLayouts[0]?.height ?: main.height
-        val translationTop = padV + mainH + gap
-        if (picked || pickedTranslation) {
-            val pad = dp(LyricsSelection.PAD_DP)
-            val endsAtTranslation = pickedTranslation && translationLayout != null
-            drawWash(
-                canvas, (if (picked) padV else translationTop) - pad,
-                (if (endsAtTranslation) translationTop + (translationLayout?.height ?: 0) else padV + mainH) + pad,
-            )
-        }
-        drawPart(canvas, main, padV, dim = one && !picked)
-        translationLayout?.let {
-            drawPart(canvas, it, translationTop, dim = one && picked)
-        }
+        val top = padV + padShift
+        val translationTop = top + mainH + gap + gapShift
+        val geometry = LyricRowWash.Geometry(
+            top, top + mainH, translationTop, translationTop + (translationLayout?.height ?: 0),
+            height.toFloat(), dp(LyricsSelection.PAD_DP), dp(LyricsController.ROW_RIPPLE_CORNER_DP),
+        )
+        wash.draw(canvas, tierPaints[0].color, geometry, padH / 2f, width - padH / 2f)
+        drawPart(canvas, main, top, lineAlpha)
+        translationLayout?.let { drawPart(canvas, it, translationTop, translationAlpha) }
     }
 
-    /** The wash from top to bottom; where it runs on into a neighbor row it reaches the row's edge, uncurved. */
-    private fun drawWash(canvas: Canvas, top: Float, bottom: Float) {
-        pickPaint.color = (tierPaints[0].color and 0x00FFFFFF) or 0x1F000000
-        val r = dp(LyricsController.ROW_RIPPLE_CORNER_DP)
+    private fun drawPart(canvas: Canvas, part: Layout, y: Float, alpha: Float) {
+        val own = part.paint.alpha
+        part.paint.alpha = (own * alpha).toInt()
         canvas.save()
-        canvas.clipRect(0, 0, width, height)
-        canvas.drawRoundRect(padH / 2f, if (joinsAbove) -r else top, width - padH / 2f, if (joinsBelow) height + r else bottom, r, r, pickPaint)
-        canvas.restore()
-    }
-
-    private fun drawPart(canvas: Canvas, part: Layout, y: Float, dim: Boolean) {
-        val saved = canvas.save()
-        if (dim) canvas.saveLayerAlpha(0f, 0f, width.toFloat(), height.toFloat(), (LyricsSelection.UNPICKED_ALPHA * 255).toInt())
         canvas.translate(padH, y)
         part.draw(canvas)
-        canvas.restoreToCount(saved)
+        canvas.restore()
+        part.paint.alpha = own
     }
 
     override fun hasOverlappingRendering(): Boolean = false
@@ -439,40 +469,11 @@ class LyricRowView(context: Context) : View(context) {
         return out
     }
 
-    /**
-     * Pointer taps: anywhere on the row, no press at all, just [onBlankTap].
-     * Moving past the touch slop (a drag, a horizontal swipe) or a second
-     * finger drops it, and a parent that takes the gesture cancels it.
-     * Non-pointer clicks (TalkBack, keyboard) go through performClick untouched.
-     */
+    /** Pointer taps ([LyricRowTaps]); non-pointer clicks (TalkBack, keyboard) go through performClick untouched. */
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (!isEnabled) return super.onTouchEvent(event)
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                downRawX = event.rawX
-                downRawY = event.rawY
-                downOnTranslation = event.y >= splitY
-                tracking = true
-                removeCallbacks(longPress)
-                if (onLongPress != null) postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
-            }
-            MotionEvent.ACTION_MOVE -> {
-                if (tracking && (abs(event.rawX - downRawX) > touchSlop || abs(event.rawY - downRawY) > touchSlop)) {
-                    tracking = false
-                    removeCallbacks(longPress)
-                }
-            }
-            MotionEvent.ACTION_UP -> {
-                removeCallbacks(longPress)
-                if (tracking) onBlankTap?.invoke(downOnTranslation)
-                tracking = false
-            }
-            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> {
-                tracking = false
-                removeCallbacks(longPress)
-            }
-        }
+        taps.onTouch(event)
         return true
     }
 

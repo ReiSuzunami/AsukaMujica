@@ -91,6 +91,13 @@ internal class LyricsInterludeDots(
         dots.invalidate()
     }
 
+    /** Back after lines were picked: in once the rows have opened their lane again. */
+    fun fadeIn() {
+        dots.animate().cancel()
+        dots.alpha = 0f
+        dots.animate().alpha(1f).setStartDelay(160L).setDuration(160L).start()
+    }
+
     /**
      * Puts the dots over the interlude's lane (in RTL from the right), clipped
      * to the list as its own drawing was; hidden outside an interlude or with

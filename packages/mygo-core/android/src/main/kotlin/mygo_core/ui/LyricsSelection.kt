@@ -18,6 +18,8 @@ internal class LyricsSelection(
     var active = false
         private set
     private var ids: Set<String> = emptySet()
+    /** The active line when picking started: rows keep the weight they had then, while playback goes on. */
+    private var heldActive = UNSET
     /** The row whose long press started picking, or -1. */
     private var pressed = -1
 
@@ -25,9 +27,17 @@ internal class LyricsSelection(
     fun setActive(v: Boolean): Boolean {
         if (active == v) return false
         active = v
+        heldActive = UNSET
         if (v) layout.findViewByPosition(pressed)?.let { layout.scrollToPositionWithOffset(pressed, layout.getDecoratedTop(it) - layout.paddingTop) }
         pressed = -1
         return true
+    }
+
+    /** The active line to weigh rows by: shown, held from the first one seen while picking. */
+    fun weightActive(shown: Int): Int {
+        if (!active) return shown
+        if (heldActive == UNSET) heldActive = shown
+        return if (heldActive == UNSET) -1 else heldActive
     }
 
     /** Whether raw (newline-separated ids) changed the picked lines. */
@@ -74,8 +84,21 @@ internal class LyricsSelection(
     }
 
     companion object {
-        /** Unpicked rows while picking: readable, clearly behind the picked ones. */
-        const val UNPICKED_ALPHA = 0.55f
+        /** [LyricsRootView]'s active line before it has one. */
+        private const val UNSET = Int.MIN_VALUE
+
+        /** Unpicked texts while picking: readable, and (opacity is all that tells them apart) clearly behind the picked ones. */
+        const val UNPICKED_ALPHA = 0.45f
+
+        /**
+         * A text's own opacity f into an animation of the row's (row0 to row1) and its own (part0 to part1):
+         * what shows, their product, runs straight from start to end and never dips or flares on the way.
+         */
+        fun partAlpha(row0: Float, row1: Float, part0: Float, part1: Float, f: Float): Float {
+            val row = row0 + (row1 - row0) * f
+            val start = row0 * part0
+            return if (row <= 0f) part1 else ((start + (row1 * part1 - start) * f) / row).coerceIn(0f, 1f)
+        }
 
         /**
          * While picking (dp): the space a wash keeps around its texts (twice it between a line and its

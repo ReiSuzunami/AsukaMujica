@@ -87,12 +87,40 @@ test "the share sheet offers Save and Share Image only" {
   let player = lyricsPlayer()
   player.beginLyricsSelection("0-1000")
   player.lyricsShareOpen = true
-  let ui = mount(screens.LyricsShareSheet(390.0, 780.0), provide: [app, player])
+  let ui = mount(screens.LyricsShareSheet("", false, 390.0, 780.0), provide: [app, player])
   await ui.idle()
   ui.expectNo("Translation")
   ui.expect("Share Image")
   ui.expectNo("Share Text")
   ui.expectNo("Colors")
+}
+
+test "the share sheet waits for its card rather than coming up empty, but never for long" {
+  let app = stores.AppStore()
+  let player = lyricsPlayer()
+  player.beginLyricsSelection("0-1000")
+  let ui = mount(screens.LyricsShareFlow(true, 390.0, 780.0), provide: [app, player])
+  await ui.idle()
+  ui.expectNo("Share Image")
+  player.lyricsShareOpen = true
+  await ui.idle()
+  await sleep(700ms)
+  await ui.idle()
+  ui.expect("Share Image")
+}
+
+test "unpicking the last line while the sheet waits for its card calls the sheet off" {
+  let app = stores.AppStore()
+  let player = lyricsPlayer()
+  player.beginLyricsSelection("0-1000")
+  let ui = mount(screens.LyricsShareFlow(true, 390.0, 780.0), provide: [app, player])
+  player.lyricsShareOpen = true
+  expect(player.toggleLyricsLine("0-1000"))
+  await ui.idle()
+  await sleep(700ms)
+  await ui.idle()
+  ui.expectNo("Share Image")
+  expect(!player.lyricsShareOpen)
 }
 
 test "the selection bar asks for lyrics once nothing is picked" {

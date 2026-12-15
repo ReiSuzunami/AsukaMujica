@@ -206,15 +206,18 @@ internal class LyricsRowPainter(private val controller: LyricsController, privat
         val picked = line || translation
         holder.row.isSelected = picked
         holder.row.setPicking(selection.active)
-        holder.row.setPicked(line, translation, joinsAbove = selection.joinsNext(pos - 1), joinsBelow = selection.joinsNext(pos))
+        val ease = if (apple) APPLE_EASE else SPOTIFY_EASE
+        val animMs = LyricsController.rowAnimMs(controller.style)
+        val span = LyricRowWash.Span(line, translation, above = selection.joinsNext(pos - 1), below = selection.joinsNext(pos))
+        holder.row.setPicked(span, animate, animMs, ease)
+        holder.row.setWeightTier(controller.emphasisTier(pos, selection.weightActive(shownActive).coerceAtLeast(-1)))
         if (selection.active) {
-            // Picking lines: every row flat and sharp at one fixed opacity, the picked ones bold and marked.
-            holder.row.setWeightTier(if (line) 0 else LyricsController.MAX_TIER)
+            // Picking lines: every row flat, sharp and in the weight it had; the picked texts framed, the others receding by opacity.
             holder.row.setColors(activeColor)
             holder.row.setBlurPx(0f)
             holder.row.applyVisualState(
-                alpha = if (picked) 1f else LyricsSelection.UNPICKED_ALPHA, scale = 1f, restingYPx = 0f, animate = animate,
-                snapAlpha = false, durationMs = LyricsController.rowAnimMs(controller.style), interpolator = if (apple) APPLE_EASE else SPOTIFY_EASE,
+                alpha = 1f, scale = 1f, restingYPx = 0f, animate = animate, snapAlpha = false, durationMs = animMs, interpolator = ease,
+                line = if (line) 1f else LyricsSelection.UNPICKED_ALPHA, translation = if (translation) 1f else LyricsSelection.UNPICKED_ALPHA,
             )
             return
         }
@@ -223,7 +226,6 @@ internal class LyricsRowPainter(private val controller: LyricsController, privat
         val lit = followPaused && pos == baseline
         val credit = controller.isCredit(pos)
         val row = holder.row
-        row.setWeightTier(controller.emphasisTier(pos, active))
         row.setColors(if (isActive || lit || controller.isUnsynced) activeColor else inactiveColor)
         row.setBlurPx(
             dp(
@@ -240,8 +242,8 @@ internal class LyricsRowPainter(private val controller: LyricsController, privat
             restingYPx = dp(controller.restingOffsetDp(pos, active)),
             animate = animate,
             snapAlpha = isActive || lit,
-            durationMs = LyricsController.rowAnimMs(controller.style),
-            interpolator = if (apple) APPLE_EASE else SPOTIFY_EASE,
+            durationMs = animMs,
+            interpolator = ease,
         )
     }
 

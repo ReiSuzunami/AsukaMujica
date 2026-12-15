@@ -459,10 +459,7 @@ pub component NowPlayingOverlay {
     if selecting { LyricsSelectBar() { absolute: true; left: 0; right: 0; top: 0 } }
     NowPlayingShareMenu(shareMenuOpen, shareBtnRef, lyricsMode) { on dismiss { shareMenuOpen = false } }
     QualityMenu(qualityOpen, qualityBtnRef) { on dismiss { qualityOpen = false }; on chose { if lyricsMode { await noteActivity() } } }
-    Sheet {
-      open: player.lyricsShareOpen && selecting; detents: [.fit]; grabber: true; on dismiss { player.lyricsShareOpen = false }
-      if player.lyricsShareOpen && selecting { LyricsShareSheet(env.width, env.height - env.safeTop - env.safeBottom) }
-    }
+    LyricsShareFlow(selecting, env.width, env.height - env.safeTop - env.safeBottom)
     Sheet {
       open: playlistPickerOpen; detents: [.fit]; grabber: true; on dismiss { playlistPickerOpen = false }
       if playlistPickerOpen && !p.pluginId.isEmpty() && !p.trackId.isEmpty() {

@@ -75,9 +75,10 @@ pub component LyricsSelectBar {
   }
 }
 
-/// The share sheet: the card's preview, then Save and Share Image.
-/// screenW and screenH: the window's (screenH within its safe areas); inside a sheet the environment has the sheet's own.
-pub component LyricsShareSheet(screenW: float, screenH: float) {
+/// The picked lines' card and its sheet. The card is drawn while lines are being picked, so the sheet comes up
+/// with it already there; only a card that takes longer than a moment brings the sheet up with a spinner.
+/// screenW and screenH: see LyricsShareSheet.
+pub component LyricsShareFlow(selecting: bool, screenW: float, screenH: float) {
   use app: stores.AppStore
   use player: stores.PlayerStore
   let env = environment()
@@ -85,24 +86,24 @@ pub component LyricsShareSheet(screenW: float, screenH: float) {
   let pal = player.albumPalette
   let picked = models.pickedLyrics(player.lyrics, player.lyricsSelection)
   let art = player.effectiveArtworkPath()
-  let savedGallery = tr.lyricsShareSavedGallery()
-  let savedDocument = tr.lyricsShareSavedDocument()
-  let shareRef = Ref()
   state path = ""
   state failed = false
-  state busy = false
   state renderSeq = 0
-  state documentExport = false
-  task { if let info = try? await device.info(), info.system == "Android" { documentExport = (info.systemVersion.split(".").first()?.toInt() ?? 10) < 10 } }
-  let ids = player.lyricsSelection.joined(separator: "\n")
+  state up = false
+  let ids = if selecting { player.lyricsSelection.joined(separator: "\n") } else { "" }
   // The card's QR code opens the song's cross-source share page (none without a title), through
   // a short alphanumeric link so the code stays coarse enough to scan once a chat app shrinks it.
   let qrLink = models.buildShareQrUrl(p.title, p.artist, p.durationMs, app.shareServiceUrl)
-  let qr = if qrLink.isEmpty() { none } else { try? qrcode.encode(qrLink, correction: .low) }
   task((ids, art, pal.bgTop, pal.onSurface, p.title, p.artist, qrLink)) {
     // The old card never goes out once its settings changed: only this request's image is shareable.
     renderSeq += 1; path = ""; failed = false
     let mine = renderSeq
+    // Nothing picked any more: a sheet still waiting for its card is off too.
+    if ids.isEmpty() { player.lyricsShareOpen = false; return }
+    // Quick taps settle first: one card for the lot.
+    if !player.lyricsShareOpen { await sleep(160ms) }
+    if mine != renderSeq { return }
+    let qr = if qrLink.isEmpty() { none } else { try? qrcode.encode(qrLink, correction: .low) }
     let r = await renderLyricsCard(mygo_core.LyricsCard(
       lines: picked.map(l => l.text), translations: picked.map(l => l.translation),
       title: p.title, artist: p.artist, artworkPath: art,
@@ -112,6 +113,28 @@ pub component LyricsShareSheet(screenW: float, screenH: float) {
     if mine != renderSeq { return }
     if r.ok { path = r.data; failed = false } else { failed = true }
   }
+  let asked = player.lyricsShareOpen && !ids.isEmpty()
+  let ready = !path.isEmpty() || failed
+  task((asked, ready)) {
+    if !asked { up = false; return }
+    if !ready && !up { await sleep(600ms) }
+    up = true
+  }
+  Sheet {
+    open: asked && up; detents: [.fit]; grabber: true; on dismiss { player.lyricsShareOpen = false }
+    if asked && up { LyricsShareSheet(path, failed, screenW, screenH) }
+  }
+}
+
+/// The share sheet: the card's preview (path: the drawn card, "" until it is), then Save and Share Image.
+/// screenW and screenH: the window's (screenH within its safe areas); inside a sheet the environment has the sheet's own.
+pub component LyricsShareSheet(path: string, failed: bool, screenW: float, screenH: float) {
+  let savedGallery = tr.lyricsShareSavedGallery()
+  let savedDocument = tr.lyricsShareSavedDocument()
+  let shareRef = Ref()
+  state busy = false
+  state documentExport = false
+  task { if let info = try? await device.info(), info.system == "Android" { documentExport = (info.systemVersion.split(".").first()?.toInt() ?? 10) < 10 } }
   async fn shareImage() {
     busy = true
     do { try await device.shareFiles([path], mime: "image/png", from: shareRef) } catch e { snackbar(e.message) }
@@ -145,19 +168,29 @@ pub component LyricsShareSheet(screenW: float, screenH: float) {
   }
 }
 
-/// The drawn card in a 4:5 frame, as wide as the frame; a taller one scrolls inside it. While a new card is
-/// drawn the last one stays, dimmed, until its replacement has loaded.
+/// The drawn card in a 4:5 frame, as wide as the frame; a taller one scrolls inside it. A card fades in once it
+/// has loaded, over the last one if there was one.
 component LyricsCardPreview(path: string, failed: bool, frameW: float, frameH: float) {
   use player: stores.PlayerStore
   let env = environment()
   let pal = player.albumPalette
+  // shown is fully in; top is the card fading in over it.
   state shown = ""
+  state top = ""
+  state topAlpha = 0.0
   state ratio = 0.8
   state offset = 0.0
   let cardH = max(frameW / ratio, frameH)
   let layers = [shown, path].filter(l => !l.isEmpty())
   let cards = if shown == path { layers.slice(0, min(layers.count(), 1)) } else { layers }
-  let more = !failed && !shown.isEmpty() && offset + frameH < cardH - 8.0
+  let more = !failed && !top.isEmpty() && offset + frameH < cardH - 8.0
+  async fn fadeIn(card: string, w: float, h: float) {
+    if card != path || card == top { return }
+    if w > 0.0 && h > 0.0 { ratio = min(w / h, 0.8) }
+    topAlpha = 0.0; top = card
+    await animate(theme.motion(theme.effectsDefault, env.reduceMotion)) { topAlpha = 1.0 }
+    if top == card { shown = card }
+  }
   View {
     width: frameW; height: frameH; shrink: 0; radius: 16
     background: theme.hexColor(pal.surfaceContainer, .secondaryBackground)
@@ -175,8 +208,8 @@ component LyricsCardPreview(path: string, failed: bool, frameW: float, frameH: f
           for card in cards key card {
             Image(card) {
               absolute: true; left: 0; right: 0; top: 0; bottom: 0; a11yHidden: true
-              opacity: if failed || card != shown { 0.0 } else if card == path { 1.0 } else { 0.72 }
-              on loaded(w, h) { if card == path { if w > 0.0 && h > 0.0 { ratio = min(w / h, 0.8) }; shown = card } }
+              opacity: if failed { 0.0 } else if card == shown { 1.0 } else if card == top { topAlpha } else { 0.0 }
+              on loaded(w, h) { await fadeIn(card, w, h) }
             }
           }
         }
@@ -187,7 +220,7 @@ component LyricsCardPreview(path: string, failed: bool, frameW: float, frameH: f
         gradient: Gradient(stops: [Stop(color: #00000000, at: 0.0), Stop(color: #00000020, at: 1.0)], startX: 0, startY: 0, endX: 0, endY: 1); opacity: if more { 1.0 } else { 0.0 }
       }
       if failed { Column { absolute: true; left: 0; right: 0; top: 0; bottom: 0; align: .center; justify: .center; padding: 16; Text(tr.lyricsShareCardFailed()) { color: theme.hexColor(pal.onSurfaceVariant, .secondaryLabel) } } }
-      else if shown.isEmpty() { Column { absolute: true; left: 0; right: 0; top: 0; bottom: 0; align: .center; justify: .center; components.Busy(36) } }
+      else if path.isEmpty() && shown.isEmpty() { Column { transition: Transition(fade: true); absolute: true; left: 0; right: 0; top: 0; bottom: 0; align: .center; justify: .center; components.Busy(36) } }
     }
   }
 }

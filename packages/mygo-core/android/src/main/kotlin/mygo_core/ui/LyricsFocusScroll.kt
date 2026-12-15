@@ -123,10 +123,7 @@ internal class LyricsFocusScroll(
             return
         }
         val index = shownActive().coerceAtLeast(0)
-        val first = layoutManager.findFirstVisibleItemPosition()
-        val last = layoutManager.findLastVisibleItemPosition()
-        val near = first != RecyclerView.NO_POSITION && index >= first - 8 && index <= last + 8
-        if (smooth && near && list.height > 0) {
+        if (smooth && activeLineNear() && list.height > 0) {
             if (afterLayout) queueLaneScroll() else startFocusScroll(index)
             return
         }
@@ -179,6 +176,22 @@ internal class LyricsFocusScroll(
     private fun startFocusScroll(index: Int) {
         // (a SmoothScroller instance is single-use)
         layoutManager.startSmoothScroll(FocusScroller(host.context).also { it.targetPosition = index })
+    }
+
+    /** Near enough to scroll to; from further the list jumps. */
+    fun activeLineNear(): Boolean {
+        val index = shownActive().coerceAtLeast(0)
+        val first = layoutManager.findFirstVisibleItemPosition()
+        return first != RecyclerView.NO_POSITION && index >= first - 8 && index <= layoutManager.findLastVisibleItemPosition() + 8
+    }
+
+    fun activeLineLaidOut(): Boolean = layoutManager.findViewByPosition(shownActive().coerceAtLeast(0)) != null
+
+    /** The exact-center correction an instant scroll posted, now (the rows are laid out). */
+    fun correctNow() {
+        host.removeCallbacks(focusCorrection)
+        focusCorrectionPosted = false
+        correctToFocus(shownActive().coerceAtLeast(0))
     }
 
     private fun correctToFocus(index: Int) {

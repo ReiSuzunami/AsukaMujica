@@ -65,6 +65,7 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
     private val chip = LyricsBackChip(context, ::dp)
     private val empty = lyricsEmptyLabel(context, ::dp) { events.tapEmpty() }
     private val rowPainter = LyricsRowPainter(controller, ::dp)
+    private val pickTransition = LyricsPickTransition(list) { applyRowStates(animate = live && !reduceMotion) }
     private val dots = LyricsInterludeDots(this, list, layoutManager, ::dp, { shownActive }, { interlude }, ::focusBox)
     private val baseline = LyricsSeekBaseline(context, ::dp, { list.invalidate() }, ::baselineTextEnd) { if (baselineIndex >= 0) onLineTap(baselineIndex) }
 
@@ -171,14 +172,15 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
 
     fun setShareLineLabel(v: String) { adapter.shareLabel = v }
 
-    fun setSelection(v: String) { if (selection.setIds(v)) applyRowStates(animate = selection.active && live && !reduceMotion) }
+    fun setSelection(v: String) { if (selection.setIds(v)) applyRowStates(animate = live && !reduceMotion) }
 
     /** Picking lines to share: following, browsing and waves stop; leaving it re-centers the active line. */
     fun setSelecting(v: Boolean) {
+        val animate = live && !reduceMotion
+        if (animate && selection.active != v) pickTransition.begin()
         if (!selection.setActive(v)) return
         placeOwed = v && !isAttachedToWindow
         if (placeOwed) return
-        val animate = live && !reduceMotion
         removeCallbacks(resumeFollow)
         focus.cancelFocusing()
         cancelWaves()
@@ -187,7 +189,8 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
         hideBaseline()
         applyRowStates(animate = animate)
         refreshActive(forceInstant = true) // the interlude's lane and dots stand down while picking
-        if (!v && !controller.isUnsynced) focus.scrollToActive(smooth = animate)
+        if (!v && interlude && animate) dots.fadeIn()
+        if (!v && !controller.isUnsynced) pickTransition.recenter(focus, animate)
     }
 
     fun setStyle(v: String) {
@@ -297,7 +300,7 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
             if (controller.style == LyricsController.Style.APPLE && animate && !followPaused && !selection.active && !reduceMotion && live &&
                 controller.lockIndex < 0 && oldActive >= 0 && active > oldActive && active - oldActive <= 2
             ) {
-                startCascade(active)
+                rowPainter.startCascade(list, active)
             }
             if (!followPaused && (!selection.active || placeOwed)) focus.scrollToActive(smooth = animate, afterLayout = laneChanged)
         }
@@ -321,9 +324,6 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
         rowPainter.apply(holder, shownActive, activeColor, inactiveColor, followPaused, baselineIndex, reduceMotion, animate, selection)
         adapter.syncShareAction(holder, offer = !selection.active)
     }
-
-    /** Apple: the rows below the new active line ripple down one after another (visible rows only). */
-    private fun startCascade(active: Int) = rowPainter.startCascade(list, active)
 
     private fun cancelWaves() {
         for (i in 0 until list.childCount) (list.getChildAt(i) as? LyricRowView)?.cancelWave()

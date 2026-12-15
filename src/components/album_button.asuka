@@ -13,12 +13,15 @@ pub component AlbumButton(title: string, icon: string) {
   let pal = player.albumPalette
   let ink = if filled { theme.hexColor(pal.onPrimary, .label) } else { theme.hexColor(pal.onPrimaryContainer, .label) }
   let ref = Ref()
+  // Eased, so a button coming alive never pops.
+  state enabledAlpha = if disabled { 0.38 } else { 1.0 }
+  task(disabled) { animate(theme.motion(theme.effectsFast, env.reduceMotion)) { enabledAlpha = if disabled { 0.38 } else { 1.0 } } }
   Row {
     ref: ref
     minHeight: minHeight; padding: [0, 20, 0, 16]; gap: 8; radius: 999; clip: true; align: .center; justify: .center
     role: .button; label: title; disabled: disabled
     background: if filled { theme.hexColor(pal.primary, .accent) } else { theme.hexColor(pal.primaryContainer, .accent) }
-    opacity: if disabled { 0.38 } else if ref.pressed { 0.85 } else { 1.0 }
+    opacity: if ref.pressed && !disabled { 0.85 } else { enabledAlpha }
     transform: Transform(scale: if ref.pressed && !disabled && !env.reduceMotion { 0.97 } else { 1.0 })
     on press { if !disabled { emit activate } }
     Symbol(icon) { width: 18; height: 18; shrink: 0; color: ink; a11yHidden: true }
