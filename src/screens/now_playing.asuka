@@ -25,7 +25,6 @@ pub component NowPlayingOverlay {
   let secondary = theme.hexColor(pal.onSurfaceVariant, .secondaryLabel)
   let topBtnBg = fg.opacity(if env.dark { 0.11 } else { 0.07 })
   let snap = app.pluginById(p.pluginId)
-  let directCopiedMsg = tr.trackDirectLinkCopied()
   let shareBtnRef = Ref()
   let qualityBtnRef = Ref()
   state shareMenuOpen = false
@@ -56,7 +55,7 @@ pub component NowPlayingOverlay {
   state grabberTick = 0
   state commentTotal = 0
   state playlistPickerOpen = false
-  task(player.trackKey()) { commentTotal = 0; playlistPickerOpen = false }
+  task(player.trackKey()) { commentTotal = 0; playlistPickerOpen = false; shareMenuOpen = false }
   // Without the static morph (compact or cramped stage) the cover <-> lyrics swap dips the stage
   // and fades it back, the same for taps, swipes and Back.
   state stageDip = 1.0
@@ -137,25 +136,9 @@ pub component NowPlayingOverlay {
     }
   }
   fn openSettings() { app.requestPluginSettings(p.pluginId) }
-  fn shareCrossSource() {
-    let text = player.currentShareText(app.shareServiceUrl, "cross")
-    if !text.isEmpty() { device.share(text); app.queueShareGuideAfterShare() }
-  }
-  fn copyDirectLink() {
-    let u = player.currentTrackUrl()
-    if !u.isEmpty() { device.copy(u); snackbar(directCopiedMsg) }
-  }
-  fn shareTrack() {
-    if app.shareMode == "ask" && !player.currentTrackUrl().isEmpty() && !p.title.isEmpty() {
-      shareMenuOpen = true
-      return
-    }
-    let text = player.currentShareText(app.shareServiceUrl, app.shareMode)
-    if !text.isEmpty() {
-      device.share(text)
-      if app.shareMode != "direct" { app.queueShareGuideAfterShare() }
-    }
-  }
+  let selecting = player.lyricsSelectionLive()
+  // Leaving the lyrics page (or its lyrics changing) ends picking lines, so nothing stale comes back.
+  task(selecting) { if !selecting && player.lyricsSelecting { player.endLyricsSelection() } }
   fn pan(g: Gesture) {
     if g.state == .began || g.state == .changed {
       let next = max(g.translationY, 0.0)
@@ -171,7 +154,7 @@ pub component NowPlayingOverlay {
     }
   }
   async fn swipeCoverLyrics(g: Gesture, toLyrics: bool) {
-    if g.state == .ended {
+    if g.state == .ended && !selecting {
       if toLyrics && (g.translationX < -56 || g.velocityX < -380) {
         switchPage("lyrics", true)
       } else if !toLyrics && (g.translationX > 56 || g.velocityX > 380) {
@@ -200,7 +183,7 @@ pub component NowPlayingOverlay {
   state qualityOpen = false
   state scrubbing = false
   state idleTick = 0
-  let held = qualityOpen || scrubbing || player.listenSheetOpen || playlistPickerOpen || shareMenuOpen
+  let held = qualityOpen || scrubbing || player.listenSheetOpen || playlistPickerOpen || shareMenuOpen || selecting
   let autoHide = models.lyricsControlsAutoHide(usePortraitMorph, lyricsMode, p.playing, morphBusy, !player.lyrics.isEmpty()) && !held
   // Unparked in a flush of its own (out of any animated flush that triggered it, e.g. Back's morph), so the move back never rides an animation.
   async fn unparkControls() { if controlsParked { await sleep(1ms); controlsParked = false; await sleep(1ms) } }
@@ -256,7 +239,7 @@ pub component NowPlayingOverlay {
     }
     if !compact || !onStage {
       Column {
-        panAxis: .vertical; on pan(g) { pan(g) }
+        panAxis: .vertical; a11yHidden: selecting; on pan(g) { pan(g) }
         if onStage {
           Row {
             justify: .center
@@ -290,7 +273,7 @@ pub component NowPlayingOverlay {
             ref: shareBtnRef
             components.IconControl("square.and.arrow.up", tr.trackShare()) {
               innerBgSize: 40; bg: topBtnBg; fg: fg; glyphSize: 20; glyphOffsetX: -1.0; dim: !player.hasTrack()
-              on activate { if player.hasTrack() { shareTrack() } }
+              on activate { if player.hasTrack() { shareMenuOpen = true } }
             }
           }
         }
@@ -465,26 +448,21 @@ pub component NowPlayingOverlay {
     }
     if compact && onStage {
       Row {
-        absolute: true; left: 0; right: 0; top: 0; padding: [4, 16]; justify: .spaceBetween; align: .center
+        absolute: true; left: 0; right: 0; top: 0; padding: [4, 16]; justify: .spaceBetween; align: .center; a11yHidden: selecting
         components.IconControl("chevron.down", tr.actionClose()) { innerBgSize: 40; bg: topBtnBg; fg: fg; glyphSize: 26; glyphOffsetY: 1.0; on activate { close() } }
         View {
           ref: shareBtnRef
-          components.IconControl("square.and.arrow.up", tr.trackShare()) { innerBgSize: 40; bg: topBtnBg; fg: fg; glyphSize: 20; glyphOffsetX: -1.0; dim: !player.hasTrack(); on activate { if player.hasTrack() { shareTrack() } } }
+          components.IconControl("square.and.arrow.up", tr.trackShare()) { innerBgSize: 40; bg: topBtnBg; fg: fg; glyphSize: 20; glyphOffsetX: -1.0; dim: !player.hasTrack(); on activate { if player.hasTrack() { shareMenuOpen = true } } }
         }
       }
     }
-    components.ActionMenuOverlay(shareMenuOpen, shareBtnRef, [
-      components.MenuItem(id: "cross", title: tr.trackShareCrossLink(), icon: "square.and.arrow.up"),
-      components.MenuItem(id: "copyDirect", title: tr.trackCopyDirectLink(), icon: "doc.on.doc"),
-    ]) {
-      palette: pal
-      on dismiss { shareMenuOpen = false }
-      on select(id) {
-        shareMenuOpen = false
-        if id == "copyDirect" { copyDirectLink() } else { shareCrossSource() }
-      }
-    }
+    if selecting { LyricsSelectBar() { absolute: true; left: 0; right: 0; top: 0 } }
+    NowPlayingShareMenu(shareMenuOpen, shareBtnRef, lyricsMode) { on dismiss { shareMenuOpen = false } }
     QualityMenu(qualityOpen, qualityBtnRef) { on dismiss { qualityOpen = false }; on chose { if lyricsMode { await noteActivity() } } }
+    Sheet {
+      open: player.lyricsShareOpen && selecting; detents: [.fit]; grabber: true; on dismiss { player.lyricsShareOpen = false }
+      if player.lyricsShareOpen && selecting { LyricsShareSheet(env.width, env.height - env.safeTop - env.safeBottom) }
+    }
     Sheet {
       open: playlistPickerOpen; detents: [.fit]; grabber: true; on dismiss { playlistPickerOpen = false }
       if playlistPickerOpen && !p.pluginId.isEmpty() && !p.trackId.isEmpty() {

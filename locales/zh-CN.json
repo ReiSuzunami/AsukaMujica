@@ -128,6 +128,7 @@
   "shareDialogExactHint": "歌名、歌手、专辑与时长均一致。",
   "shareDialogCandidateTitle": "可能是这首分享曲目",
   "shareDialogCandidateAlbumHint": "专辑信息略有差异，请确认是否为同一首。",
+  "shareDialogCandidateNoAlbumHint": "分享链接不含专辑信息，请确认是否为同一首。",
   "shareDialogCandidateDurationHint": "曲目时长略有差异，请确认是否为同一首。",
   "shareDialogCandidateMetaHint": "部分元信息未完全一致，请确认是否为同一首。",
   "shareDialogNoMatchTitle": "未找到完全匹配",
@@ -483,5 +484,17 @@
   "listenQueueFull": "房间队列已满",
   "listenRoomEnded": "房主已结束一起听房间",
   "listenDisconnected": "尚未连接到对方",
-  "listenTimeout": "对方响应超时"
+  "listenTimeout": "对方响应超时",
+  "trackShareSong": "分享歌曲",
+  "lyricsShare": "分享歌词",
+  "lyricsShareLine": "分享这句歌词",
+  "lyricsSelectedCount": "已选 {count} 行",
+  "lyricsSelectPrompt": "选择歌词",
+  "lyricsSharePreview": "歌词卡片预览",
+  "lyricsShareImage": "分享图片",
+  "lyricsShareSaveGallery": "保存到相册",
+  "lyricsShareSaveDocument": "另存为 PNG 图片",
+  "lyricsShareSavedGallery": "已保存到相册",
+  "lyricsShareSavedDocument": "图片已保存",
+  "lyricsShareCardFailed": "图片生成失败"
 }

@@ -1,0 +1,193 @@
+import ../theme
+import ../models
+import ../stores
+import ../components
+import mygo_core
+import platform/device
+import std/qrcode
+
+async fn renderLyricsCard(card: mygo_core.LyricsCard) -> mygo_core.CallResult {
+  do { let s = try mygo_core.MyGoLyricsShare(); return try await s.renderCard(card) }
+  catch e { return mygo_core.CallResult(ok: false, code: "internalError", message: e.message, data: "") }
+}
+
+async fn saveLyricsCard(path: string) -> mygo_core.CallResult {
+  do { let s = try mygo_core.MyGoLyricsShare(); return try await s.saveToGallery(path) }
+  catch e { return mygo_core.CallResult(ok: false, code: "internalError", message: e.message, data: "") }
+}
+
+/// Now Playing's share button. With the "ask" preference and a direct link it offers the cross-source link or
+/// the direct one; on the lyrics page it also offers the lyrics. With nothing to choose it shares at once.
+pub component NowPlayingShareMenu(open: bool, anchor: Ref, lyricsMode: bool) {
+  event dismiss
+  use app: stores.AppStore
+  use player: stores.PlayerStore
+  let p = player.playback
+  let directCopiedMsg = tr.trackDirectLinkCopied()
+  let ask = app.shareMode == "ask" && !player.currentTrackUrl().isEmpty() && !p.title.isEmpty()
+  let lyricsItem = lyricsMode && !player.lyricsLoading && player.lyrics.any(l => models.lyricSelectable(l))
+  let songItems = if ask {
+    [components.MenuItem(id: "cross", title: tr.trackShareCrossLink(), icon: "square.and.arrow.up"), components.MenuItem(id: "copyDirect", title: tr.trackCopyDirectLink(), icon: "doc.on.doc")]
+  } else { [components.MenuItem(id: "song", title: tr.trackShareSong(), icon: "square.and.arrow.up")] }
+  let items = if lyricsItem { songItems + [components.MenuItem(id: "lyrics", title: tr.lyricsShare(), icon: "music.note.list")] } else { songItems }
+  let needsMenu = ask || lyricsItem
+  fn shareSong(mode: string) {
+    let text = player.currentShareText(app.shareServiceUrl, mode)
+    if !text.isEmpty() {
+      device.share(text)
+      if mode != "direct" { app.queueShareGuideAfterShare() }
+    }
+  }
+  fn choose(id: string) {
+    if id == "lyrics" { player.beginLyricsSelection(models.defaultLyricId(player.lyrics, player.positionMs)) }
+    else if id == "copyDirect" { let u = player.currentTrackUrl(); if !u.isEmpty() { device.copy(u); snackbar(directCopiedMsg) } }
+    else if id == "cross" { shareSong("cross") }
+    else { shareSong(app.shareMode) }
+  }
+  task(open) { if open && !needsMenu { emit dismiss; shareSong(app.shareMode) } }
+  components.ActionMenuOverlay(open && needsMenu, anchor, items) {
+    palette: player.albumPalette
+    on dismiss { emit dismiss }
+    on select(id) { emit dismiss; choose(id) }
+  }
+}
+
+/// Picking lyric lines: over the header, Cancel, how many are picked, and Share (once one is).
+pub component LyricsSelectBar {
+  use player: stores.PlayerStore
+  let env = environment()
+  let pal = player.albumPalette
+  let fg = theme.hexColor(pal.onSurface, .label)
+  let count = player.lyricsSelection.count()
+  Row {
+    padding: [8, 16]; gap: 12; align: .center; minHeight: 60
+    background: theme.hexColor(pal.surfaceContainer, .secondaryBackground)
+    transition: if env.reduceMotion { Transition(fade: true) } else { Transition(fade: true, y: -8) }
+    components.IconControl("xmark", tr.actionCancel()) {
+      innerBgSize: 40; bg: fg.opacity(if env.dark { 0.11 } else { 0.07 }); fg: fg; glyphSize: 22
+      on activate { player.endLyricsSelection() }
+    }
+    Text(if count == 0 { tr.lyricsSelectPrompt() } else { tr.lyricsSelectedCount(count: "{count}") }) { grow: 1; minWidth: 0; lines: 1; font: Font(style: .headline, weight: .semibold); color: fg }
+    components.AlbumButton(tr.trackShare(), "square.and.arrow.up") {
+      filled: true; minHeight: 44; shrink: 0; disabled: count == 0
+      on activate { player.lyricsShareOpen = true }
+    }
+  }
+}
+
+/// The share sheet: the card's preview, then Save and Share Image.
+/// screenW and screenH: the window's (screenH within its safe areas); inside a sheet the environment has the sheet's own.
+pub component LyricsShareSheet(screenW: float, screenH: float) {
+  use app: stores.AppStore
+  use player: stores.PlayerStore
+  let env = environment()
+  let p = player.playback
+  let pal = player.albumPalette
+  let picked = models.pickedLyrics(player.lyrics, player.lyricsSelection)
+  let art = player.effectiveArtworkPath()
+  let savedGallery = tr.lyricsShareSavedGallery()
+  let savedDocument = tr.lyricsShareSavedDocument()
+  let shareRef = Ref()
+  state path = ""
+  state failed = false
+  state busy = false
+  state renderSeq = 0
+  state documentExport = false
+  task { if let info = try? await device.info(), info.system == "Android" { documentExport = (info.systemVersion.split(".").first()?.toInt() ?? 10) < 10 } }
+  let ids = player.lyricsSelection.joined(separator: "\n")
+  // The card's QR code opens the song's cross-source share page (none without a title), through
+  // a short alphanumeric link so the code stays coarse enough to scan once a chat app shrinks it.
+  let qrLink = models.buildShareQrUrl(p.title, p.artist, p.durationMs, app.shareServiceUrl)
+  let qr = if qrLink.isEmpty() { none } else { try? qrcode.encode(qrLink, correction: .low) }
+  task((ids, art, pal.bgTop, pal.onSurface, p.title, p.artist, qrLink)) {
+    // The old card never goes out once its settings changed: only this request's image is shareable.
+    renderSeq += 1; path = ""; failed = false
+    let mine = renderSeq
+    let r = await renderLyricsCard(mygo_core.LyricsCard(
+      lines: picked.map(l => l.text), translations: picked.map(l => l.translation),
+      title: p.title, artist: p.artist, artworkPath: art,
+      bgTop: pal.bgTop, bgBottom: pal.bgBottom, onSurface: pal.onSurface, onSurfaceVariant: pal.onSurfaceVariant, seedKey: player.trackKey(), dark: env.dark,
+      qrSize: qr?.size ?? 0, qrModules: qr?.modules ?? [],
+    ))
+    if mine != renderSeq { return }
+    if r.ok { path = r.data; failed = false } else { failed = true }
+  }
+  async fn shareImage() {
+    busy = true
+    do { try await device.shareFiles([path], mime: "image/png", from: shareRef) } catch e { snackbar(e.message) }
+    busy = false
+  }
+  async fn save() {
+    busy = true
+    let r = await saveLyricsCard(path)
+    busy = false
+    if r.ok { snackbar(if r.data == "document" { savedDocument } else { savedGallery }) } else if r.code != "cancelled" { snackbar(stores.formatError(r.code, r.message)) }
+  }
+  let idle = path.isEmpty() || busy
+  let box = models.lyricsShareLayout(screenW, screenH)
+  let buttonW = if box.wide { box.controlsW } else { (box.controlsW - 8.0) / 2.0 }
+  View {
+    direction: if box.wide { .row } else { .column }
+    padding: [8, 16, 16, 16]; gap: if box.wide { 24 } else { 28 }; align: .center; justify: .center
+    LyricsCardPreview(path, failed, box.frameW, box.frameH)
+    // Side by side under the card; stacked beside it, where two labels don't fit a row.
+    View {
+      width: box.controlsW; direction: if box.wide { .column } else { .row }; gap: if box.wide { 12 } else { 8 }
+      View {
+        width: buttonW
+        components.AlbumButton(if documentExport { tr.lyricsShareSaveDocument() } else { tr.lyricsShareSaveGallery() }, "square.and.arrow.down") { disabled: idle; on activate { await save() } }
+      }
+      View {
+        ref: shareRef; width: buttonW
+        components.AlbumButton(tr.lyricsShareImage(), "square.and.arrow.up") { filled: true; disabled: idle; on activate { await shareImage() } }
+      }
+    }
+  }
+}
+
+/// The drawn card in a 4:5 frame, as wide as the frame; a taller one scrolls inside it. While a new card is
+/// drawn the last one stays, dimmed, until its replacement has loaded.
+component LyricsCardPreview(path: string, failed: bool, frameW: float, frameH: float) {
+  use player: stores.PlayerStore
+  let env = environment()
+  let pal = player.albumPalette
+  state shown = ""
+  state ratio = 0.8
+  state offset = 0.0
+  let cardH = max(frameW / ratio, frameH)
+  let layers = [shown, path].filter(l => !l.isEmpty())
+  let cards = if shown == path { layers.slice(0, min(layers.count(), 1)) } else { layers }
+  let more = !failed && !shown.isEmpty() && offset + frameH < cardH - 8.0
+  View {
+    width: frameW; height: frameH; shrink: 0; radius: 16
+    background: theme.hexColor(pal.surfaceContainer, .secondaryBackground)
+    shadow: Shadow(color: if env.dark { #00000066 } else { #00000029 }, radius: 20, x: 0, y: 8) // uiux-allow K1-HEX: a neutral shadow
+    View {
+      absolute: true; left: 0; right: 0; top: 0; bottom: 0; radius: 16; clip: true
+      background: theme.hexColor(pal.surfaceContainer, .secondaryBackground)
+      role: .image; label: tr.lyricsSharePreview()
+      border: 0.5; borderColor: theme.hexColor(pal.onSurface, .separator).opacity(0.16)
+      Scroll {
+        absolute: true; left: 0; right: 0; top: 0; bottom: 0
+        on scroll(x, y) { offset = y }
+        View {
+          width: frameW; height: cardH
+          for card in cards key card {
+            Image(card) {
+              absolute: true; left: 0; right: 0; top: 0; bottom: 0; a11yHidden: true
+              opacity: if failed || card != shown { 0.0 } else if card == path { 1.0 } else { 0.72 }
+              on loaded(w, h) { if card == path { if w > 0.0 && h > 0.0 { ratio = min(w / h, 0.8) }; shown = card } }
+            }
+          }
+        }
+      }
+      View {
+        absolute: true; left: 0; right: 0; bottom: 0; height: 28; a11yHidden: true
+        // uiux-allow K1-HEX: a neutral shade over the card image, whatever its colors
+        gradient: Gradient(stops: [Stop(color: #00000000, at: 0.0), Stop(color: #00000020, at: 1.0)], startX: 0, startY: 0, endX: 0, endY: 1); opacity: if more { 1.0 } else { 0.0 }
+      }
+      if failed { Column { absolute: true; left: 0; right: 0; top: 0; bottom: 0; align: .center; justify: .center; padding: 16; Text(tr.lyricsShareCardFailed()) { color: theme.hexColor(pal.onSurfaceVariant, .secondaryLabel) } } }
+      else if shown.isEmpty() { Column { absolute: true; left: 0; right: 0; top: 0; bottom: 0; align: .center; justify: .center; components.Busy(36) } }
+    }
+  }
+}

@@ -302,7 +302,7 @@ test "third-party share service settings save, format outgoing share, reset clea
   var p = stores.idlePlaybackState()
   p.title = "春日影"; p.artist = "MyGO!!!!!"; p.durationMs = 309000
   player.playback = p
-  expect(player.currentShareText(app.shareServiceUrl) == "春日影 — MyGO!!!!!\nhttps://share.community.example/music/s?title=%E6%98%A5%E6%97%A5%E5%BD%B1&artist=MyGO%21%21%21%21%21&duration=309")
+  expect(player.currentShareText(app.shareServiceUrl) == "春日影 — MyGO!!!!!\nhttps://share.community.example/music/s/42mklzuxuxs33mi7jv4uotzbeeqscii7gmyds")
 
   // Entering the built-in default URL collapses back to default empty override.
   expect(app.setShareServiceUrl(models.defaultShareServiceBase()))
@@ -370,7 +370,7 @@ test "third-party share service settings save, format outgoing share, reset clea
     ok: true, code: "", message: "",
     data: r#"{"tracks":[{"id":"t1","name":"Lemon","artists":[{"name":"Kenshi Yonezu"}],"duration":255000}]}"#,
   )), provide: [app, player])
-  searchUi.type("https://share.thirdparty.org/s?title=Lemon&artist=Kenshi%20Yonezu&duration=255", into: "Search music…")
+  searchUi.type("https://share.thirdparty.org/s/jrsw233od5fwk3ttnbusawlpnzsxu5i7gi2tk", into: "Search music…")
   searchUi.submit("Search music…")
   await searchUi.idle()
   expect(app.sharedSearchTarget.isSome() && app.sharedSearchTarget!.title == "Lemon")

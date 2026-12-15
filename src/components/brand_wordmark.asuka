@@ -1,6 +1,11 @@
 import ../stores
 import ../theme
 
+/// "Mujica"'s size beside "Asuka" at size. Their fonts' capitals are 0.752em (the Mincho's A)
+/// and 0.701em (the blackletter's M) tall: this makes them one height, so the words share top
+/// and baseline (as in the lyric share card's footer, LyricsShareLayout.kt).
+pub fn wordmarkMujicaSize(size: float) -> float = size * 0.752 / 0.701
+
 /// Artistic brand wordmark for Asuka Mujica ("Style C"):
 /// - "Asuka" in Shippori Mincho B1 ExtraBold (matching asuka.egoist.dev's EVA-inspired display serif)
 /// - Crimson accent separator dot (harmonized with semantic like-heart red & Ave Mujica motif)
@@ -10,7 +15,7 @@ pub component BrandWordmark(size: float = 18.5, a11y: bool = true) {
   let env = environment()
   let ink = theme.hexColor(app.themeTokens.onSurface, .label)
   let dot = theme.likeHeartColor(env.dark)
-  let mujicaSize = size * 1.2
+  let mujicaSize = wordmarkMujicaSize(size)
   let dotSize = max(4.0, size * 0.21)
   Row {
     align: .center; gap: max(5.0, size * 0.28); label: if a11y { "Asuka Mujica" } else { "" }; a11yHidden: !a11y
@@ -25,7 +30,8 @@ pub component BrandWordmark(size: float = 18.5, a11y: bool = true) {
     Text("Mujica") {
       lines: 1; color: ink; a11yHidden: true
       font: Font(size: mujicaSize, family: "UnifrakturMaguntia")
-      transform: Transform(y: 1.0)
+      // Centered line boxes leave its baseline this much above the Mincho's.
+      transform: Transform(y: size * 0.054)
     }
   }
 }

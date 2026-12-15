@@ -177,7 +177,7 @@ pub fn assessSharedTrackMatch(target: ShareTrackRef, tracks: [Track], preferredP
   let targetAlbum = searchNorm(target.album)
   let candAlbum = searchNorm(best.track.albumName())
   let durMismatch = target.durationSec > 0 && (best.track.duration <= 0 || best.durDiffMs > 3000)
-  let albumMismatch = targetAlbum.isEmpty() || candAlbum != targetAlbum
-  let reason = if durMismatch { "duration" } else if albumMismatch { "album" } else { "metadata" }
+  // A QR code's link leaves the album out: nothing differs then, the link just can't confirm it.
+  let reason = if durMismatch { "duration" } else if targetAlbum.isEmpty() { "noAlbum" } else if candAlbum != targetAlbum { "album" } else { "metadata" }
   return ShareMatchOutcome(kind: "candidate", track: best.track, reason: reason)
 }

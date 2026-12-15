@@ -15,6 +15,8 @@ import mygo_core.runtime.LocalImport
 import mygo_core.runtime.ShareAppLinks
 import mygo_core.runtime.TrackDownloader
 import mygo_core.ui.HapticBridge
+import mygo_core.ui.ImageGallerySave
+import mygo_core.ui.LyricsShareCard
 import mygo_core.ui.MyGoAmbientBackdropImpl
 import mygo_core.ui.MyGoArtworkFrameImpl
 import mygo_core.ui.MyGoIconImpl
@@ -244,6 +246,13 @@ private class KotlinMyGoListen : MyGoListen {
 }
 
 fun makeMyGoListen(): MyGoListen = KotlinMyGoListen()
+
+private class KotlinMyGoLyricsShare : MyGoLyricsShare {
+    override suspend fun renderCard(card: LyricsCard): CallResult = LyricsShareCard.render(card)
+    override suspend fun saveToGallery(path: String): CallResult = ImageGallerySave.save(path)
+}
+
+fun makeMyGoLyricsShare(): MyGoLyricsShare = KotlinMyGoLyricsShare()
 
 fun makeMyGoWavySeekbar(events: MyGoWavySeekbarEvents): MyGoWavySeekbar = MyGoWavySeekbarImpl(events)
 

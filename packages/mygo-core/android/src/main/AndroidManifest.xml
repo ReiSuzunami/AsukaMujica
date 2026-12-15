@@ -71,6 +71,7 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="asuka-mujica" />
             </intent-filter>
+            <!-- Share pages are /s/<code>; QR codes write them in capitals (/S/<CODE>), and paths match by case. -->
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -78,11 +79,11 @@
                 <data
                     android:scheme="https"
                     android:host="share.asuka-mujica.rei.ci"
-                    android:path="/s" />
+                    android:pathPrefix="/s/" />
                 <data
                     android:scheme="https"
                     android:host="share.asuka-mujica.rei.ci"
-                    android:path="/s/" />
+                    android:pathPrefix="/S/" />
             </intent-filter>
         </activity>
 

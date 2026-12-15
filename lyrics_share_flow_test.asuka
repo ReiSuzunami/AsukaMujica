@@ -1,0 +1,105 @@
+import mygo_core
+import ./src/models
+import ./src/stores
+import ./src/screens
+
+fn shareLyrics() -> [models.TimedLine] = [
+  models.TimedLine(id: "0-1000", startMs: 1000, text: "春日影", translation: "Haruhikage"),
+  models.TimedLine(id: "1-4000", startMs: 4000, text: " "),
+  models.TimedLine(id: "2-6000", startMs: 6000, text: "悴んだ心"),
+  models.TimedLine(id: "3-9000", startMs: 9000, text: "世界で僕は"),
+  models.TimedLine(id: "4-12000", startMs: 12000, text: "ひとりぼっち"),
+  models.TimedLine(id: "5-15000", startMs: 15000, text: "散る春"),
+]
+
+fn lyricsPlayer() -> stores.PlayerStore {
+  let player = stores.PlayerStore()
+  var p = stores.idlePlaybackState()
+  p.pluginId = "netease"; p.trackId = "t1"; p.title = "春日影"; p.artist = "MyGO!!!!!"; p.durationMs = 309000
+  player.playback = p
+  player.lyrics = shareLyrics(); player.lyricsJson = "[lyrics]"
+  player.nowPlayingOpen = true; player.nowPlayingSubpage = "lyrics"
+  return player
+}
+
+test "picking lyric lines lives only on the lyrics page, for the lyrics it began on" {
+  let player = lyricsPlayer()
+  player.beginLyricsSelection("2-6000")
+  expect(player.lyricsSelectionLive() && player.lyricsSelection == ["2-6000"])
+  // Lyric order, a blank gap refused, no cap.
+  expect(player.toggleLyricsLine("0-1000") && player.lyricsSelection == ["0-1000", "2-6000"])
+  expect(!player.toggleLyricsLine("1-4000"))
+  expect(player.toggleLyricsLine("4-12000") && player.toggleLyricsLine("3-9000"))
+  expect(player.toggleLyricsLine("5-15000") && player.lyricsSelection.count() == 5)
+  // Leaving the lyrics page, closing Now Playing, or new lyrics: no longer live.
+  player.nowPlayingSubpage = "queue"
+  expect(!player.lyricsSelectionLive())
+  player.nowPlayingSubpage = "lyrics"
+  expect(player.lyricsSelectionLive())
+  player.nowPlayingOpen = false
+  expect(!player.lyricsSelectionLive())
+  player.nowPlayingOpen = true
+  player.lyricsJson = "[other lyrics]"
+  expect(!player.lyricsSelectionLive())
+  // Another track with the same lyrics text: not live either.
+  player.lyricsJson = "[lyrics]"
+  expect(player.lyricsSelectionLive())
+  var other = player.playback
+  other.trackId = "t2"
+  player.playback = other
+  expect(!player.lyricsSelectionLive())
+  player.endLyricsSelection()
+  expect(!player.lyricsSelecting && player.lyricsSelection.isEmpty() && !player.lyricsShareOpen)
+  // Unpicking the last line keeps picking on (Share just has nothing to send yet).
+  player.beginLyricsSelection("3-9000")
+  expect(player.toggleLyricsLine("3-9000") && player.lyricsSelection.isEmpty() && player.lyricsSelectionLive())
+}
+
+test "the selection bar counts picked lines, shares once one is picked and cancels" {
+  let app = stores.AppStore()
+  let player = lyricsPlayer()
+  player.beginLyricsSelection("0-1000")
+  let ui = mount(screens.LyricsSelectBar(), provide: [app, player])
+  await ui.idle()
+  ui.expect("1 selected")
+  ui.tap("Share")
+  expect(player.lyricsShareOpen)
+  ui.tap("Cancel")
+  expect(!player.lyricsSelecting && !player.lyricsShareOpen)
+}
+
+test "the share menu offers lyrics only on the lyrics page" {
+  let app = stores.AppStore()
+  app.shareMode = "cross"
+  let player = lyricsPlayer()
+  let anchor = Ref()
+  let ui = mount(screens.NowPlayingShareMenu(true, anchor, true), provide: [app, player])
+  await ui.idle()
+  ui.expect("Share Song")
+  ui.expect("Share Lyrics")
+  ui.tap("Share Lyrics")
+  await ui.idle()
+  expect(player.lyricsSelecting && player.lyricsSelection.count() == 1)
+}
+
+test "the share sheet offers Save and Share Image only" {
+  let app = stores.AppStore()
+  let player = lyricsPlayer()
+  player.beginLyricsSelection("0-1000")
+  player.lyricsShareOpen = true
+  let ui = mount(screens.LyricsShareSheet(390.0, 780.0), provide: [app, player])
+  await ui.idle()
+  ui.expectNo("Translation")
+  ui.expect("Share Image")
+  ui.expectNo("Share Text")
+  ui.expectNo("Colors")
+}
+
+test "the selection bar asks for lyrics once nothing is picked" {
+  let player = lyricsPlayer()
+  player.beginLyricsSelection("0-1000")
+  expect(player.toggleLyricsLine("0-1000"))
+  let ui = mount(screens.LyricsSelectBar(), provide: [stores.AppStore(), player])
+  await ui.idle()
+  ui.expect("Select lyrics")
+}

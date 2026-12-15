@@ -1,0 +1,66 @@
+fn shareLines() -> [TimedLine] = [
+  TimedLine(id: "0-0", startMs: 0, text: "作词：某人"),
+  TimedLine(id: "1-1000", startMs: 1000, text: "春日影", translation: "Haruhikage"),
+  TimedLine(id: "2-4000", startMs: 4000, text: "   "),
+  TimedLine(id: "3-6000", startMs: 6000, text: "悴んだ心ふるえる眼差し"),
+  TimedLine(id: "4-9000", startMs: 9000, text: "世界で僕は", translation: "In this world I"),
+  TimedLine(id: "5-12000", startMs: 12000, text: "ひとりぼっちだった"),
+  TimedLine(id: "6-15000", startMs: 15000, text: "散ることしか知らない春は"),
+]
+
+test "lyric picks stay in lyric order, skip blank lines and have no cap" {
+  let lines = shareLines()
+  expect(orderedLyricIds(lines, ["4-9000", "1-1000", "2-4000", "nope", "1-1000"]) == ["1-1000", "4-9000"])
+  // The credit line can be picked; a blank gap can't.
+  expect(toggleLyricId(lines, [], "0-0") == ["0-0"])
+  expect(toggleLyricId(lines, [], "2-4000").isNone())
+  expect(toggleLyricId(lines, [], "missing").isNone())
+  // Toggling off, then as many as there are.
+  expect(toggleLyricId(lines, ["1-1000", "3-6000"], "1-1000") == ["3-6000"])
+  let four = ["6-15000", "1-1000", "3-6000", "4-9000"]
+  expect(toggleLyricId(lines, four, "5-12000") == ["1-1000", "3-6000", "4-9000", "5-12000", "6-15000"])
+  expect(toggleLyricId(lines, four, "4-9000") == ["1-1000", "3-6000", "6-15000"])
+  expect(toggleLyricId(lines, ["5-12000"], "1-1000") == ["1-1000", "5-12000"])
+}
+
+test "the share menu starts with the line playing, else the first with text" {
+  let lines = shareLines()
+  expect(defaultLyricId(lines, 9500) == "4-9000")
+  // On a blank gap or before the first timed line: the first line with text.
+  expect(defaultLyricId(lines, 4500) == "0-0")
+  let unsynced = [TimedLine(id: "a", startMs: 0, text: " "), TimedLine(id: "b", startMs: 0, text: "Hello")]
+  expect(lyricsUnsynced(unsynced))
+  expect(defaultLyricId(unsynced, 99999) == "b")
+  expect(defaultLyricId([], 0) == "")
+  expect(!lyricsUnsynced(lines))
+}
+
+test "a line and its translation are picked apart" {
+  let lines = shareLines()
+  let tr = lyricTranslationId("1-1000")
+  expect(toggleLyricId(lines, ["1-1000"], tr) == ["1-1000", tr])
+  expect(toggleLyricId(lines, ["1-1000", tr], "1-1000") == [tr])
+  // No translation there to pick.
+  expect(toggleLyricId(lines, [], lyricTranslationId("3-6000")).isNone())
+  let picked = pickedLyrics(lines, [lyricTranslationId("4-9000"), "5-12000", tr, "1-1000"])
+  expect(picked.count() == 3)
+  expect(picked[0].text == "春日影" && picked[0].translation == "Haruhikage")
+  // Alone, a translation is a line of its own.
+  expect(picked[1].text == "In this world I" && picked[1].translation == "")
+  expect(picked[2].text == "ひとりぼっちだった" && picked[2].translation == "")
+  expect(pickedLyrics(lines, ["1-1000"])[0].translation == "")
+}
+
+test "the share sheet fits its screen with a readable 4:5 frame" {
+  // Width, and height without safe areas.
+  for (w, h) in [(390.0, 780.0), (360.0, 616.0), (320.0, 520.0), (412.0, 860.0), (800.0, 1200.0)] {
+    let b = lyricsShareLayout(w, h)
+    expect(!b.wide && b.frameH + 176.0 <= h)
+    expect(b.frameW <= b.controlsW * 0.75 + 0.01 && b.controlsW <= w - 32.0 && abs(b.frameW - b.frameH * 0.8) < 0.01)
+  }
+  for (w, h) in [(844.0, 369.0), (640.0, 336.0), (915.0, 388.0)] {
+    let b = lyricsShareLayout(w, h)
+    expect(b.wide && b.frameH + 72.0 <= h)
+    expect(b.frameW + 24.0 + b.controlsW <= min(w, 640.0) - 32.0)
+  }
+}

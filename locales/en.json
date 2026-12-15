@@ -128,6 +128,7 @@
   "shareDialogExactHint": "Title, artist, album, and duration match.",
   "shareDialogCandidateTitle": "Possible Match",
   "shareDialogCandidateAlbumHint": "Album info differs — confirm before playing.",
+  "shareDialogCandidateNoAlbumHint": "The link has no album info — confirm before playing.",
   "shareDialogCandidateDurationHint": "Duration differs slightly — confirm before playing.",
   "shareDialogCandidateMetaHint": "Some track details differ — confirm before playing.",
   "shareDialogNoMatchTitle": "No Exact Match",
@@ -483,5 +484,17 @@
   "listenQueueFull": "Room queue is full",
   "listenRoomEnded": "Host ended the Listen Together room",
   "listenDisconnected": "Not connected to peer yet",
-  "listenTimeout": "Peer did not respond in time"
+  "listenTimeout": "Peer did not respond in time",
+  "trackShareSong": "Share Song",
+  "lyricsShare": "Share Lyrics",
+  "lyricsShareLine": "Share this line",
+  "lyricsSelectedCount": "{count} selected",
+  "lyricsSelectPrompt": "Select lyrics",
+  "lyricsSharePreview": "Lyrics card preview",
+  "lyricsShareImage": "Share Image",
+  "lyricsShareSaveGallery": "Save to Gallery",
+  "lyricsShareSaveDocument": "Save as PNG",
+  "lyricsShareSavedGallery": "Saved to gallery",
+  "lyricsShareSavedDocument": "Image saved",
+  "lyricsShareCardFailed": "Couldn't make the image"
 }

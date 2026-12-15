@@ -9,7 +9,6 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
-import android.widget.TextView
 import androidx.core.view.isInvisible
 import androidx.core.view.isVisible
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -18,18 +17,13 @@ import kotlin.math.max
 import mygo_core.MyGoLyricsViewEvents
 
 /**
- * Synced lyrics in a RecyclerView: the active line focused 24% down the
- * viewport (smoothly; instantly under reduce motion), Black and full size
- * (never glowing), the rest receding by distance tier in size, weight and
- * opacity at a constant row pitch: Spotify compact and crisp, Apple heroic
- * with (API 31+) blur and a transient cascade wave down the upcoming rows on
- * each advance.
- * A pointer tap anywhere (text or blank space) is [MyGoLyricsViewEvents.tapEmpty].
- * While the user browses (every row sharp then) a seek baseline lies across
- * the focus: the row under it lit, its start time and a play button that
- * seeks there, beside a "back to current" chip; breathing dots in interludes.
- * TalkBack still seeks by clicking a row.
- * Fills the height Asuka gives it (grow: 1).
+ * Synced lyrics in a RecyclerView: the active line focused 24% down (smoothly; instantly under
+ * reduce motion), Black and full size, the rest receding by distance tier at a constant pitch:
+ * Spotify compact and crisp, Apple heroic with (API 31+) blur and a cascade wave on each advance.
+ * A pointer tap anywhere is [MyGoLyricsViewEvents.tapEmpty]; browsing lays a seek baseline across
+ * the focus (its row lit, its start time, a play button) beside a "back to current" chip; dots
+ * breathe in interludes; TalkBack seeks by clicking a row. Picking lines to share ([LyricsSelection])
+ * stops all following. Fills the height Asuka gives it (grow: 1).
  */
 @SuppressLint("ViewConstructor")
 class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents) : FrameLayout(context) {
@@ -59,15 +53,17 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
     private var interlude = false
 
     private val layoutManager = LinearLayoutManager(context)
+    private val selection = LyricsSelection(controller, events, layoutManager)
     private val adapter = LyricsAdapter(
         controller, ::dp,
-        onBlankTap = { events.tapEmpty() },
-        onLineTap = { onLineTap(it) },
+        onRowTap = { row, translation -> if (!selection.toggle(row, translation)) events.tapEmpty() },
+        onLineTap = { if (!selection.togglePair(it)) onLineTap(it) },
+        onLongPress = selection::begin,
         applyRowState = { applyRowState(it, animate = false) },
     )
     private val list = RecyclerView(context)
     private val chip = LyricsBackChip(context, ::dp)
-    private val empty = TextView(context)
+    private val empty = lyricsEmptyLabel(context, ::dp) { events.tapEmpty() }
     private val rowPainter = LyricsRowPainter(controller, ::dp)
     private val dots = LyricsInterludeDots(this, list, layoutManager, ::dp, { shownActive }, { interlude }, ::focusBox)
     private val baseline = LyricsSeekBaseline(context, ::dp, { list.invalidate() }, ::baselineTextEnd) { if (baselineIndex >= 0) onLineTap(baselineIndex) }
@@ -78,7 +74,8 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
 
     private val tick = Runnable { refreshActive() }
     private val resumeFollow = Runnable { resumeFollowing() }
-    private val focus = LyricsFocusScroll(this, list, layoutManager, controller, ::dp, { live }, { followPaused }, { shownActive }, ::focusBox)
+    private var placeOwed = false // made while picking (a rotation): placed once where following would, then held
+    private val focus = LyricsFocusScroll(this, list, layoutManager, controller, ::dp, { live }, { followPaused || (selection.active && !placeOwed) }, { shownActive }, ::focusBox)
 
     private fun focusBox(h: Int): Int = LyricsController.focusBoxHeight(h, focusAnchorPx)
 
@@ -96,7 +93,7 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
         list.addItemDecoration(dots.lane)
         list.addItemDecoration(baseline.line)
         list.addOnItemTouchListener(
-            LyricsEmptySpaceTapListener(context, list, chip, { controller.lines.isNotEmpty() }, { events.tapEmpty() }),
+            LyricsEmptySpaceTapListener(context, list, chip, { controller.lines.isNotEmpty() && !selection.active }, { events.tapEmpty() }),
         )
         list.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
@@ -123,12 +120,6 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
             bottomMargin = dp(16f).toInt()
         })
 
-        empty.gravity = Gravity.CENTER
-        empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-        empty.setPadding(dp(24f).toInt(), 0, dp(24f).toInt(), 0)
-        empty.visibility = GONE
-        empty.isClickable = true
-        empty.setOnClickListener { events.tapEmpty() }
         addView(empty, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
         refreshColors()
@@ -167,10 +158,7 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
         updateBreathing()
     }
 
-    fun setCanSeek(v: Boolean) {
-        canSeek = v
-        bindBaseline()
-    }
+    fun setCanSeek(v: Boolean) { canSeek = v; bindBaseline() }
 
     fun setFocusAnchorDp(v: Float) {
         val px = dp(v.coerceAtLeast(0f)).toInt()
@@ -180,6 +168,27 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
     }
 
     fun setSeekHereLabel(v: String) = baseline.setLabel(v)
+
+    fun setShareLineLabel(v: String) { adapter.shareLabel = v }
+
+    fun setSelection(v: String) { if (selection.setIds(v)) applyRowStates(animate = selection.active && live && !reduceMotion) }
+
+    /** Picking lines to share: following, browsing and waves stop; leaving it re-centers the active line. */
+    fun setSelecting(v: Boolean) {
+        if (!selection.setActive(v)) return
+        placeOwed = v && !isAttachedToWindow
+        if (placeOwed) return
+        val animate = live && !reduceMotion
+        removeCallbacks(resumeFollow)
+        focus.cancelFocusing()
+        cancelWaves()
+        followPaused = false
+        setChipVisible(false)
+        hideBaseline()
+        applyRowStates(animate = animate)
+        refreshActive(forceInstant = true) // the interlude's lane and dots stand down while picking
+        if (!v && !controller.isUnsynced) focus.scrollToActive(smooth = animate)
+    }
 
     fun setStyle(v: String) {
         val style = LyricsController.normalizeStyle(v)
@@ -223,14 +232,9 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
         refreshColors()
     }
 
-    fun setBackToCurrentLabel(v: String) {
-        chip.setLabel(v)
-    }
+    fun setBackToCurrentLabel(v: String) = chip.setLabel(v)
 
-    fun setEmptyLabel(v: String) {
-        empty.text = v
-        updateEmpty()
-    }
+    fun setEmptyLabel(v: String) { empty.text = v; updateEmpty() }
 
     private fun refreshColors() {
         val ctx = ThemePalette.themedFor(this)
@@ -265,7 +269,7 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
         val pos = estimatedPosition()
         val oldActive = shownActive
         val active = controller.effectiveActive(pos, SystemClock.uptimeMillis())
-        val nowInterlude = controller.isInterlude(pos)
+        val nowInterlude = controller.isInterlude(pos) && !selection.active
         val activeChanged = active != shownActive
         // The dot lane moves with the interlude and its anchor row; the layout
         // takes it before any scroll is measured (rows above it never move).
@@ -290,12 +294,12 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
             }
             applyRowStates(animate = animate)
             // Apple's cascade only on a normal forward advance (not a tap-seek, a jump or a step back).
-            if (controller.style == LyricsController.Style.APPLE && animate && !followPaused && !reduceMotion && live &&
+            if (controller.style == LyricsController.Style.APPLE && animate && !followPaused && !selection.active && !reduceMotion && live &&
                 controller.lockIndex < 0 && oldActive >= 0 && active > oldActive && active - oldActive <= 2
             ) {
                 startCascade(active)
             }
-            if (!followPaused) focus.scrollToActive(smooth = animate, afterLayout = laneChanged)
+            if (!followPaused && (!selection.active || placeOwed)) focus.scrollToActive(smooth = animate, afterLayout = laneChanged)
         }
         if (!live) return
         val delay = when {
@@ -313,8 +317,10 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
         }
     }
 
-    private fun applyRowState(holder: LyricRowHolder, animate: Boolean) =
-        rowPainter.apply(holder, shownActive, activeColor, inactiveColor, followPaused, baselineIndex, reduceMotion, animate)
+    private fun applyRowState(holder: LyricRowHolder, animate: Boolean) {
+        rowPainter.apply(holder, shownActive, activeColor, inactiveColor, followPaused, baselineIndex, reduceMotion, animate, selection)
+        adapter.syncShareAction(holder, offer = !selection.active)
+    }
 
     /** Apple: the rows below the new active line ripple down one after another (visible rows only). */
     private fun startCascade(active: Int) = rowPainter.startCascade(list, active)
@@ -334,7 +340,7 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
 
     private fun onUserScroll() {
         // Unsynced lyrics have nothing to follow: browsing them is free.
-        if (controller.lines.isEmpty() || controller.isUnsynced) return
+        if (controller.lines.isEmpty() || controller.isUnsynced || selection.active) return
         cancelWaves()
         events.browse()
         setFollowPaused(true)
@@ -377,7 +383,7 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
 
     private fun scheduleResume() {
         removeCallbacks(resumeFollow)
-        if (live) postDelayed(resumeFollow, 4000L)
+        if (live && !selection.active) postDelayed(resumeFollow, 4000L)
     }
 
     private fun resumeFollowing() {
@@ -389,9 +395,7 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
         if (was) focus.scrollToActive(smooth = !reduceMotion)
     }
 
-    private fun setChipVisible(show: Boolean) {
-        chip.setVisible(show, instant = reduceMotion || !live)
-    }
+    private fun setChipVisible(show: Boolean) = chip.setVisible(show, instant = reduceMotion || !live)
 
     private fun onLineTap(index: Int) {
         val line = controller.lines.getOrNull(index) ?: return
@@ -424,12 +428,7 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         // Asuka adds native views WRAP_CONTENT: take all the height offered (grow: 1).
-        val heightSpec = if (MeasureSpec.getMode(heightMeasureSpec) != MeasureSpec.UNSPECIFIED) {
-            MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(heightMeasureSpec), MeasureSpec.EXACTLY)
-        } else {
-            MeasureSpec.makeMeasureSpec(dp(360f).toInt(), MeasureSpec.EXACTLY)
-        }
-        super.onMeasure(widthMeasureSpec, heightSpec)
+        super.onMeasure(widthMeasureSpec, fillHeightSpec(heightMeasureSpec, dp(360f).toInt()))
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -480,6 +479,7 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
             refreshActive(forceInstant = focus.isPending())
             // A centering asked for (or cut short) while hidden, unless refreshActive just did one.
             focus.onVisible()
+            placeOwed = false
             if (followPaused) scheduleResume()
             return
         }

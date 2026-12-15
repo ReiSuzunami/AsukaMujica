@@ -301,3 +301,11 @@ test "UX-GEO-04: SearchTabBar spreads evenly when fitting, scrolls cleanly on ov
   expect(abs(activeRowH - 68.0) <= 0.5 && abs(idleRowH - 68.0) <= 0.5, "active={activeRowH} idle={idleRowH}")
   expect((activeRowH - 48.0) / 2.0 - 6.0 >= 4.0)
 }
+
+test "UX-BRAND: the wordmark's capitals are one height at every size" {
+  for size in [16.0, 18.5, 20.0] {
+    // Capital heights (em) of the Mincho's A and the blackletter's M.
+    let gap = size * 0.752 - components.wordmarkMujicaSize(size) * 0.701
+    expect(gap < 0.01 && gap > -0.01)
+  }
+}

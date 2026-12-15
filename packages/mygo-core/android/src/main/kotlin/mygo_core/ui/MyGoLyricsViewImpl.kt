@@ -22,4 +22,7 @@ internal class MyGoLyricsViewImpl(events: MyGoLyricsViewEvents) : MyGoLyricsView
     override fun setLyricsStyle(value: String) = root.setStyle(value)
     override fun setFocusAnchorDp(value: Double) = root.setFocusAnchorDp(value.toFloat())
     override fun setSeekHereLabel(value: String) = root.setSeekHereLabel(value)
+    override fun setSelecting(value: Boolean) = root.setSelecting(value)
+    override fun setSelection(value: String) = root.setSelection(value)
+    override fun setShareLineLabel(value: String) = root.setShareLineLabel(value)
 }

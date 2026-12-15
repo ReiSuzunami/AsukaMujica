@@ -1,47 +1,47 @@
-test "buildShareUrl uses RFC 3986 percent-encoding, omits optional empty fields, and enforces limits" {
-  let u1 = buildShareUrl("春日影", "MyGO!!!!!", "迷跡波", 309000)
-  expect(u1 == "https://share.asuka-mujica.rei.ci/s?title=%E6%98%A5%E6%97%A5%E5%BD%B1&artist=MyGO%21%21%21%21%21&album=%E8%BF%B7%E8%B7%A1%E6%B3%A2&duration=309")
-  // Unreserved chars (-_.~) stay intact, spaces become %20 (not +), and '+' becomes %2B.
-  let u2 = buildShareUrl("A+B C-1_2.3~4", "Singer Name", "", 0)
-  expect(u2 == "https://share.asuka-mujica.rei.ci/s?title=A%2BB%20C-1_2.3~4&artist=Singer%20Name")
-  expect(!u2.contains("album=") && !u2.contains("duration=") && !u2.contains("+"))
+// The same vectors as share-worker/test/share_code.test.mjs (payload bytes cover every length mod 5).
+let haruhikageUrl = "https://share.asuka-mujica.rei.ci/s/42mklzuxuxs33mi7jv4uotzbeeqscii7gmydsh7ix636rn5b42z2e"
+let lemonUrl = "https://share.asuka-mujica.rei.ci/s/jrsw233od5fwk3ttnbusawlpnzsxu5i7gi2tkh2tkrjecwjakneekrkq"
 
-  // 2-byte UTF-8 (é) and 4-byte UTF-8 (🎵) percent-encode and round-trip cleanly.
-  let uUtf8 = buildShareUrl("Café 🎵", "Band", "", 180000)
-  expect(uUtf8 == "https://share.asuka-mujica.rei.ci/s?title=Caf%C3%A9%20%F0%9F%8E%B5&artist=Band&duration=180")
-  let parsedUtf8 = parseShareLink(uUtf8)
-  expect(parsedUtf8.isSome() && parsedUtf8!.title == "Café 🎵" && parsedUtf8!.artist == "Band" && parsedUtf8!.durationSec == 180)
+test "buildShareUrl makes the documented codes, omits an empty album, and enforces limits" {
+  expect(buildShareUrl("春日影", "MyGO!!!!!", "迷跡波", 309000) == haruhikageUrl)
+  expect(buildShareUrl("Lemon", "Kenshi Yonezu", "STRAY SHEEP", 255000) == lemonUrl)
+  let cases = [
+    ("Song A", "B", 0, "knxw4zzaiepuehy"), ("Song AB", "B", 0, "knxw4zzaifbb6qq7"), ("Song ABC", "B", 0, "knxw4zzaifbegh2cd4"),
+    ("Haruhikage", "", 0, "jbqxe5linfvwcz3fd4pq"), ("Café 🎵", "Band", 180000, "inqwnq5jedyj7dvvd5bgc3ted4ytqma"),
+  ]
+  for (title, artist, ms, code) in cases {
+    let u = buildShareUrl(title, artist, "", ms)
+    expect(u == "https://share.asuka-mujica.rei.ci/s/{code}")
+    let back = parseShareLink(u)
+    expect(back.isSome() && back!.title == title && back!.artist == artist && back!.album == "" && back!.durationSec == ms / 1000)
+  }
 
-  // Negative duration omitted; huge duration clamped to 86400.
-  expect(!buildShareUrl("Song", "Artist", "", -5000).contains("duration="))
-  expect(buildShareUrl("Long", "Artist", "", 999999000).hasSuffix("&duration=86400"))
+  // Negative durations are dropped, huge ones clamped to 86400.
+  expect(parseShareLink(buildShareUrl("Song", "Artist", "", -5000))!.durationSec == 0)
+  expect(parseShareLink(buildShareUrl("Long", "Artist", "", 999999000))!.durationSec == 86400)
 
-  // Strips newlines, control chars, embedded URLs, and truncates to 80 / 60 / 80 chars.
-  let dirty = buildShareUrl("Hello\nhttps://evil.example/x\tWorld", "Art\rist", "Alb https://bad.test/a", 120000)
-  let parsed = parseShareLink(dirty)
-  expect(parsed.isSome())
-  expect(parsed!.title == "Hello World" && parsed!.artist == "Art ist" && parsed!.album == "Alb" && parsed!.durationSec == 120)
-
+  // Strips newlines, control chars (the separator too), embedded URLs, and truncates to 80 / 60 / 80 chars.
+  let dirty = parseShareLink(buildShareUrl("Hello\nhttps://evil.example/x\tWorld", "Art\rist\u{1f}", "Alb https://bad.test/a", 120000))
+  expect(dirty.isSome())
+  expect(dirty!.title == "Hello World" && dirty!.artist == "Art ist" && dirty!.album == "Alb" && dirty!.durationSec == 120)
   let longTitle = "12345678901234567890123456789012345678901234567890123456789012345678901234567890EXTRA"
   let longArtist = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789EXTRA"
   let trunc = parseShareLink(buildShareUrl(longTitle, longArtist, longTitle, 60000))
   expect(trunc.isSome())
   expect(trunc!.title.count() == 80 && trunc!.artist.count() == 60 && trunc!.album.count() == 80)
+  // The longest a link gets (4-byte characters at every limit) still parses.
+  let wide = parseShareLink(buildShareUrl("🎵".repeat(90), "🎵".repeat(90), "🎵".repeat(90), 86400000))
+  expect(wide.isSome() && wide!.title.count() == 80 && wide!.album.count() == 80)
 
   // Empty or URL-only title produces empty share URL.
   expect(buildShareUrl("", "Artist") == "")
   expect(buildShareUrl("https://evil.example/only", "Artist") == "")
 }
 
-test "formatShareMessage formats readable first line with encoded URL on second line" {
+test "formatShareMessage formats readable first line with the share URL on second line" {
   let msg = formatShareMessage("春日影", "MyGO!!!!!", "迷跡波", 309000)
-  let lines = msg.split("\n")
-  expect(lines.count() == 2)
-  expect(lines[0] == "春日影 — MyGO!!!!!")
-  expect(lines[1] == "https://share.asuka-mujica.rei.ci/s?title=%E6%98%A5%E6%97%A5%E5%BD%B1&artist=MyGO%21%21%21%21%21&album=%E8%BF%B7%E8%B7%A1%E6%B3%A2&duration=309")
-
-  let solo = formatShareMessage("Haruhikage", "")
-  expect(solo == "Haruhikage\nhttps://share.asuka-mujica.rei.ci/s?title=Haruhikage")
+  expect(msg == "春日影 — MyGO!!!!!\n{haruhikageUrl}")
+  expect(formatShareMessage("Haruhikage", "") == "Haruhikage\nhttps://share.asuka-mujica.rei.ci/s/jbqxe5linfvwcz3fd4pq")
   expect(formatShareMessage("", "Artist") == "")
 
   // Pasting the entire two-line share message round-trips cleanly.
@@ -50,35 +50,39 @@ test "formatShareMessage formats readable first line with encoded URL on second 
   expect(pasted!.title == "春日影" && pasted!.artist == "MyGO!!!!!" && pasted!.album == "迷跡波" && pasted!.durationSec == 309)
 }
 
-test "parseShareLink supports all four URL forms, q compatibility, and rejects untrusted links" {
-  let web = parseShareLink("https://share.asuka-mujica.rei.ci/s?title=Lemon&artist=Kenshi%20Yonezu&album=STRAY%20SHEEP&duration=255#top")
-  expect(web.isSome() && web!.title == "Lemon" && web!.artist == "Kenshi Yonezu" && web!.album == "STRAY SHEEP" && web!.durationSec == 255)
+test "parseShareLink reads web, QR and app links in either case, and rejects untrusted or malformed ones" {
+  let code = "jrsw233od5fwk3ttnbusawlpnzsxu5i7gi2tkh2tkrjecwjakneekrkq"
+  for link in [
+    lemonUrl, "{lemonUrl}/", "{lemonUrl}#not-installed", "{lemonUrl}?utm_source=chat#top", "<{lemonUrl}>",
+    "HTTPS://SHARE.ASUKA-MUJICA.REI.CI/S/{code.upper()}",
+    "asuka-mujica://share/{code}", "ASUKA-MUJICA://share/{code.upper()}/",
+  ] {
+    let ref = parseShareLink(link)
+    expect(ref.isSome() && ref!.title == "Lemon" && ref!.artist == "Kenshi Yonezu" && ref!.album == "STRAY SHEEP" && ref!.durationSec == 255)
+  }
 
-  let privShare = parseShareLink("asuka-mujica://share?title=%E7%A2%A7%E5%A4%A9%E4%BC%B4%E8%B5%B0&artist=MyGO%21%21%21%21%21&duration=214")
-  expect(privShare.isSome() && privShare!.title == "碧天伴走" && privShare!.artist == "MyGO!!!!!" && privShare!.durationSec == 214)
+  // Rejects spoofed domains, insecure HTTP, unrelated routes, nested URLs, and the retired query links.
+  let host = "share.asuka-mujica.rei.ci"
+  for link in [
+    "https://{host}.evil.com/s/{code}", "http://{host}/s/{code}", "https://{host}/other/{code}", "https://{host}/s/x/{code}",
+    "https://evil.example/?next=https://{host}/s/{code}", "https://{host}/s", "https://{host}/s/", "https://{host}/s?title=Lemon",
+    "asuka-mujica://share?title=Lemon", "asuka-mujica://search/{code}",
+    "mygo-music://install-plugin?repo=owner/repo", "mygo-music://auth-complete?state=abc", "plain search text", code,
+  ] { expect(parseShareLink(link).isNone()) }
 
-  let privSearch = parseShareLink("asuka-mujica://search?title=Ave+Mujica&artist=Ave+Mujica")
-  expect(privSearch.isSome() && privSearch!.title == "Ave Mujica" && privSearch!.artist == "Ave Mujica")
-
-  let legacyQ = parseShareLink("mygo-music://search?q=%E5%BD%B1%E8%89%B2%E8%88%9E")
-  expect(legacyQ.isSome() && legacyQ!.title == "影色舞" && legacyQ!.artist == "" && legacyQ!.durationSec == 0)
-
-  // Embedded URLs and invalid/oversized durations are sanitized on parse.
-  let dirty = parseShareLink("asuka-mujica://share?title=Song%20https%3A%2F%2Fphish.test%2Fx&artist=Band%0AName&duration=999999")
-  expect(dirty.isSome() && dirty!.title == "Song" && dirty!.artist == "Band Name" && dirty!.durationSec == 86400)
-
-  let badDur = parseShareLink("asuka-mujica://share?title=Song&duration=abc")
-  expect(badDur.isSome() && badDur!.durationSec == 0)
-
-  // Rejects spoofed domains, insecure HTTP, unrelated routes, nested URLs, and missing title/q.
-  expect(parseShareLink("https://share.asuka-mujica.rei.ci.evil.com/s?title=Lemon").isNone())
-  expect(parseShareLink("http://share.asuka-mujica.rei.ci/s?title=Lemon").isNone())
-  expect(parseShareLink("https://share.asuka-mujica.rei.ci/other?title=Lemon").isNone())
-  expect(parseShareLink("mygo-music://install-plugin?repo=owner/repo").isNone())
-  expect(parseShareLink("mygo-music://auth-complete?state=abc").isNone())
-  expect(parseShareLink("https://evil.example/?next=https://share.asuka-mujica.rei.ci/s?title=Lemon").isNone())
-  expect(parseShareLink("https://share.asuka-mujica.rei.ci/s?artist=OnlyArtist").isNone())
-  expect(parseShareLink("plain search text").isNone())
+  // Malformed codes: outside the alphabet, impossible length, 1, 2 or 5 fields, no title, not UTF-8, too long.
+  for bad in ["abc1", "jrsw233od4p", "jrsw-233", "mfrgg", "mepwe", "mepwehzrd5rr6za", "d54b6", "777b6hy", "a".repeat(1600)] {
+    expect(parseShareLink("https://{host}/s/{bad}").isNone())
+  }
+  // Seconds are at most nine plain digits.
+  for (code, sec) in [("kqpr6kzx", 0), ("kqpr6mjqgaydambqgayda", 0), ("kqpr6ojzhe4tsojzhe4q", 86400), ("kqpr6ny", 7), ("kqpr6ljx", 0)] {
+    expect(parseShareLink("https://{host}/s/{code}")!.durationSec == sec)
+  }
+  // Titles with nothing left once cleaned: a bare "https://", a lone U+FEFF.
+  for empty in ["nb2hi4dthixs6hy7", "56536hy7"] { expect(parseShareLink("https://{host}/s/{empty}").isNone()) }
+  expect(buildShareUrl("\u{feff}", "Artist") == "")
+  // A real U+FFFD in a title is valid UTF-8.
+  expect(parseShareLink("https://{host}/s/mhx37pi7d4")!.title == "a\u{fffd}")
 
   expect(shareSearchQuery(ShareTrackRef(title: "春日影", artist: "MyGO!!!!!")) == "春日影 MyGO!!!!!")
   expect(shareSearchQuery(ShareTrackRef(title: "影色舞", artist: "")) == "影色舞")
@@ -153,24 +157,24 @@ test "custom and third-party share service base URLs normalize, format, and pars
   expect(normalizeShareServiceBase("https://share.example.com:99999").isNone())
 
   // Outgoing share URLs honor custom root and subpath service bases.
-  let customUrl = buildShareUrl("春日影", "MyGO!!!!!", "迷跡波", 309000, "https://share.friend.org/music/s")
-  expect(customUrl == "https://share.friend.org/music/s?title=%E6%98%A5%E6%97%A5%E5%BD%B1&artist=MyGO%21%21%21%21%21&album=%E8%BF%B7%E8%B7%A1%E6%B3%A2&duration=309")
+  let customUrl = buildShareUrl("春日影", "MyGO!!!!!", "迷跡波", 309000, "https://share.friend.org/Music/s")
+  expect(customUrl == haruhikageUrl.replace("https://share.asuka-mujica.rei.ci", "https://share.friend.org/Music"))
   let customMsg = formatShareMessage("Lemon", "Kenshi Yonezu", "", 0, "https://share.friend.org")
-  expect(customMsg == "Lemon — Kenshi Yonezu\nhttps://share.friend.org/s?title=Lemon&artist=Kenshi%20Yonezu")
+  expect(customMsg == "Lemon — Kenshi Yonezu\nhttps://share.friend.org/s/jrsw233od5fwk3ttnbusawlpnzsxu5i7")
 
   // Strict mode accepts user-configured custom base and rejects unconfigured hosts.
-  expect(parseShareLink(customUrl, "https://share.friend.org/music").isSome())
+  expect(parseShareLink(customUrl, "https://share.friend.org/Music").isSome())
   expect(parseShareLink(customUrl).isNone())
 
-  // Search-box paste mode (allowAnyHttpsShare: true) accepts any compliant third-party HTTPS /s?title=...
-  // while rejecting q-only generic URLs, insecure HTTP, and nested redirect URLs.
+  // Search-box paste mode (allowAnyHttpsShare: true) accepts any third-party HTTPS /s/<code>,
+  // not other pages under /s/, insecure HTTP, or nested redirect URLs.
   let pastedThirdParty = parseShareLink(customMsg, "", true)
   expect(pastedThirdParty.isSome() && pastedThirdParty!.title == "Lemon" && pastedThirdParty!.artist == "Kenshi Yonezu")
   let pastedSubpath = parseShareLink(customUrl, "", true)
   expect(pastedSubpath.isSome() && pastedSubpath!.title == "春日影" && pastedSubpath!.durationSec == 309)
-  expect(parseShareLink("https://shop.example.com/s?q=headphones", "", true).isNone())
-  expect(parseShareLink("http://share.friend.org/s?title=Lemon", "", true).isNone())
-  expect(parseShareLink("https://evil.example/?next=https://share.friend.org/s?title=Lemon", "", true).isNone())
+  expect(parseShareLink("https://shop.example.com/s/headphones", "", true).isNone())
+  expect(parseShareLink(customUrl.replace("https:", "http:"), "", true).isNone())
+  expect(parseShareLink("https://evil.example/?next={customUrl}", "", true).isNone())
 }
 
 test "assessSharedTrackMatch distinguishes strict exact match, candidate mismatch reasons, preferred source, and none" {
@@ -222,7 +226,7 @@ test "assessSharedTrackMatch distinguishes strict exact match, candidate mismatc
   // Share link lacking album cannot claim "exact"; falls back to "candidate".
   let albumlessTarget = ShareTrackRef(title: "春日影", artist: "MyGO!!!!!", album: "", durationSec: 309)
   let mAlbumless = assessSharedTrackMatch(albumlessTarget, [exactA], "a")
-  expect(mAlbumless.kind == "candidate" && mAlbumless.reason == "album")
+  expect(mAlbumless.kind == "candidate" && mAlbumless.reason == "noAlbum")
 
   // Unavailable or unrelated tracks produce "none".
   expect(assessSharedTrackMatch(target, [unavailExact], "a").kind == "none")
@@ -230,21 +234,16 @@ test "assessSharedTrackMatch distinguishes strict exact match, candidate mismatc
   expect(assessSharedTrackMatch(target, [other], "a").kind == "none")
 }
 
-test "share parsing isolates pasted URL tokens, preserves combining/ZWJ Unicode, and handles malformed escapes" {
-  // Clipboard suffix after pasted URL must not bleed into track title.
-  let withNewlineSuffix = parseShareLink("https://share.asuka-mujica.rei.ci/s?title=Lemon\nSent from Chat", "", true)
-  expect(withNewlineSuffix.isSome() && withNewlineSuffix!.title == "Lemon")
-  let withInlineSuffix = parseShareLink("https://share.asuka-mujica.rei.ci/s?title=Lemon from friend", "", true)
-  expect(withInlineSuffix.isSome() && withInlineSuffix!.title == "Lemon")
+test "share parsing isolates pasted URL tokens and preserves combining/ZWJ Unicode" {
+  // Words around a pasted URL don't bleed into the track title.
+  for text in ["{lemonUrl}\nSent from Chat", "{lemonUrl} from friend", "listen: {lemonUrl}", "https://example.com/a {lemonUrl}"] {
+    let ref = parseShareLink(text, "", true)
+    expect(ref.isSome() && ref!.title == "Lemon")
+  }
 
   // Combining accent and ZWJ emoji survive buildShareUrl -> parseShareLink round-trip.
-  let unicodeUrl = buildShareUrl("e\u{0301} 👨‍👩‍👧", "Band")
-  let unicodeParsed = parseShareLink(unicodeUrl)
+  let unicodeParsed = parseShareLink(buildShareUrl("e\u{0301} 👨‍👩‍👧", "Band"))
   expect(unicodeParsed.isSome() && unicodeParsed!.title == "e\u{0301} 👨‍👩‍👧")
-
-  // Malformed percent escape and duplicate parameters degrade safely (first value wins).
-  let dupParsed = parseShareLink("https://share.asuka-mujica.rei.ci/s?title=First%ZZ&title=Second&artist=Art1&artist=Art2")
-  expect(dupParsed.isSome() && dupParsed!.title == "First%ZZ" && dupParsed!.artist == "Art1")
 }
 
 test "share matching preserves artist boundaries, requires duration for exact, and never lets rejected rows hide valid matches" {
@@ -270,4 +269,17 @@ test "share matching preserves artist boundaries, requires duration for exact, a
   expect(bestSharedTrackKey(target, [artistlessHigh, emptyIdHigh, validCand]) == "a|good")
   let ranked = rankSharedTracks(target, [artistlessHigh, emptyIdHigh, validCand])
   expect(ranked[0].id == "good")
+}
+
+test "buildShareQrUrl gives an all-alphanumeric link without the album, and keeps a custom address as typed" {
+  let q = buildShareQrUrl("夜航", "星屑乐团", 228000)
+  expect(q == "HTTPS://SHARE.ASUKA-MUJICA.REI.CI/S/4WSJZ2EIVIP6NGE74WYZDZFZSDSZXIQ7GIZDQ")
+  // Everything is in the QR alphanumeric set (digits, capitals, " $%*+-./:").
+  let allowed = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:"
+  for c in q { expect(allowed.contains("{c}")) }
+  let back = parseShareLink(q)
+  expect(back.isSome() && back!.title == "夜航" && back!.artist == "星屑乐团" && back!.album == "" && back!.durationSec == 228)
+  expect(buildShareQrUrl("Paper Lanterns", "") == "HTTPS://SHARE.ASUKA-MUJICA.REI.CI/S/KBQXAZLSEBGGC3TUMVZG44Y7D4")
+  expect(buildShareQrUrl("  ", "Artist", 1000).isEmpty())
+  expect(buildShareQrUrl("Lemon", "", 0, "https://share.example.com/Music") == "https://share.example.com/Music/s/JRSW233OD4PQ")
 }

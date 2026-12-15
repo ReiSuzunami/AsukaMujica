@@ -423,11 +423,39 @@ def audit_geometry_invariants(audit: Audit) -> None:
     )
 
 
+def audit_now_playing_palette(audit: Audit) -> None:
+    # UX-COLOR-04: what Now Playing and the share sheet show takes the album's palette, never the app theme's accent
+    # (a Sheet's own surface can't: Asuka's Sheet has no background on Android).
+    issues: list[str] = []
+    for path in sorted((ROOT / "src/screens").glob("now_playing*.asuka")):
+        for idx, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            code = line.split("//", 1)[0]
+            where = f"{path.name}:{idx}"
+            # The platform Button tints its icon (and itself) with the app's accent.
+            if re.search(r"(?<![\w.])Button\(", code):
+                issues.append(f"{where} uses Button( instead of components.AlbumButton(")
+            # Error red is semantic; every other role comes from player.albumPalette.
+            for role in re.findall(r"themeTokens\.(\w+)", code):
+                if role not in ("error", "onError"):
+                    issues.append(f"{where} uses themeTokens.{role} instead of the album palette")
+            if re.search(r"(?<!, )\.accent\b", code):
+                issues.append(f"{where} uses .accent other than as a palette color's fallback")
+    button = read_text("src/components/album_button.asuka")
+    if "player.albumPalette" not in button or "themeTokens" in button:
+        issues.append("album_button.asuka must take its colors from player.albumPalette")
+    audit.check(
+        "UX-COLOR-04",
+        not issues,
+        "Now Playing buttons & accents follow the album palette" + ("" if not issues else f" ({'; '.join(issues)})"),
+    )
+
+
 def main() -> int:
     audit = Audit()
     audit_brand_and_docs(audit)
     audit_copy_and_changelogs(audit)
     audit_color_layout_and_motion(audit)
+    audit_now_playing_palette(audit)
     audit_player_updater_and_modularity(audit)
     audit_geometry_invariants(audit)
 

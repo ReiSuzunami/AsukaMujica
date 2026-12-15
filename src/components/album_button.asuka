@@ -1,0 +1,27 @@
+import ../stores
+import ../theme
+
+/// A labeled button in the playing album's colors, for Now Playing and its sheets (the platform's own
+/// Button tints its icon with the app's accent whatever its colors). filled: the one main action.
+pub component AlbumButton(title: string, icon: string) {
+  prop filled = false
+  prop disabled = false
+  prop minHeight: float = 48
+  event activate
+  use player: stores.PlayerStore
+  let env = environment()
+  let pal = player.albumPalette
+  let ink = if filled { theme.hexColor(pal.onPrimary, .label) } else { theme.hexColor(pal.onPrimaryContainer, .label) }
+  let ref = Ref()
+  Row {
+    ref: ref
+    minHeight: minHeight; padding: [0, 20, 0, 16]; gap: 8; radius: 999; clip: true; align: .center; justify: .center
+    role: .button; label: title; disabled: disabled
+    background: if filled { theme.hexColor(pal.primary, .accent) } else { theme.hexColor(pal.primaryContainer, .accent) }
+    opacity: if disabled { 0.38 } else if ref.pressed { 0.85 } else { 1.0 }
+    transform: Transform(scale: if ref.pressed && !disabled && !env.reduceMotion { 0.97 } else { 1.0 })
+    on press { if !disabled { emit activate } }
+    Symbol(icon) { width: 18; height: 18; shrink: 0; color: ink; a11yHidden: true }
+    Text(title) { lines: 1; minWidth: 0; font: Font(style: .subheadline, weight: .semibold); color: ink; a11yHidden: true }
+  }
+}

@@ -29,6 +29,9 @@ pub store PlayerStore {
   pub state sheetPullDelta = 0.0
   pub state sheetPullGen = 0
   pub state lyricsJson = "[]"
+  /// Picking lyric lines to share (ids in lyric order), live only on the lyrics page for the lyrics it began on.
+  pub state lyricsSelecting = false; pub state lyricsSelection: [string] = []; pub state lyricsShareOpen = false
+  state lyricsSelJson = ""; state lyricsSelTrack = ""
   state trackUrls: [string: string] = [:]
   pub state fallbackArtworkPath = ""
   state fallbackKey = ""
@@ -52,6 +55,11 @@ pub store PlayerStore {
   pub async fn pickTrackNow(pluginId: string, track: models.Track, remoteMode: bool) -> mygo_core.CallResult { if listenReadOnly() { return failResult("read_only", "") }; rememberTracks(pluginId, [track]); let r = await listenPickNow(toQueueTrack(pluginId, track, remoteMode)); if r.ok { await syncQueue() }; return r }
   pub async fn pickOfflineNow(item: mygo_core.DownloadItem) -> mygo_core.CallResult { if listenReadOnly() { return failResult("read_only", "") }; let r = await listenPickNow(toOfflineQueueTrack(item)); if r.ok { await syncQueue() }; return r }
   pub async fn appendRoomBatch(qTracks: [mygo_core.QueueTrack], shuffled: bool, seed: int) -> mygo_core.CallResult { if listenReadOnly() { return failResult("read_only", "") }; let r = await listenAppendFilteredBatch(qTracks, shuffled, seed); if r.ok { await syncQueue() }; return r }
+  pub fn lyricsSelectionLive() -> bool = lyricsSelecting && nowPlayingOpen && nowPlayingSubpage == "lyrics" && !lyricsLoading && lyricsSelJson == lyricsJson && lyricsSelTrack == trackKey()
+  pub fn beginLyricsSelection(id: string) { lyricsSelJson = lyricsJson; lyricsSelTrack = trackKey(); lyricsSelection = models.orderedLyricIds(lyrics, [id]); lyricsShareOpen = false; lyricsSelecting = true }
+  /// False when the line can't be picked.
+  pub fn toggleLyricsLine(id: string) -> bool { if let next = models.toggleLyricId(lyrics, lyricsSelection, id) { lyricsSelection = next; return true }; return false }
+  pub fn endLyricsSelection() { lyricsSelecting = false; lyricsSelection = []; lyricsShareOpen = false }
   pub fn cancelSheetPull() { sheetPullActive = false; sheetPullDelta = 0.0; sheetPullGen += 1 }
   pub fn rememberTracks(pluginId: string, tracks: [models.Track]) {
     for t in tracks {

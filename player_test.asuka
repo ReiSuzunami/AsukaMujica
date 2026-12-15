@@ -138,7 +138,7 @@ test "NowPlaying exposes Share, single play mode, cover-to-lyrics tap, and capab
   qItem.itemId = "q1"
   player.queue = [qItem]
   expect(player.currentTrackUrl() == "https://music.example/song/1")
-  expect(player.currentShareText() == "Track One — Artist\nhttps://share.asuka-mujica.rei.ci/s?title=Track%20One&artist=Artist")
+  expect(player.currentShareText() == "Track One — Artist\nhttps://share.asuka-mujica.rei.ci/s/krzgcy3lebhw4zi7ifzhi2ltoqpq")
   let ui = mount(screens.NowPlayingOverlay(), provide: [app, player])
   ui.expect("Share")
   ui.expect("Sequential")
@@ -459,7 +459,7 @@ test "PlayerStore.currentShareText builds stateless share URL without leaking pl
   p.title = "春日影"; p.artist = "MyGO!!!!!"; p.album = "迷跡波"; p.durationMs = 309000
   player.playback = p
   let msg = player.currentShareText()
-  expect(msg == "春日影 — MyGO!!!!!\nhttps://share.asuka-mujica.rei.ci/s?title=%E6%98%A5%E6%97%A5%E5%BD%B1&artist=MyGO%21%21%21%21%21&album=%E8%BF%B7%E8%B7%A1%E6%B3%A2&duration=309")
+  expect(msg == "春日影 — MyGO!!!!!\nhttps://share.asuka-mujica.rei.ci/s/42mklzuxuxs33mi7jv4uotzbeeqscii7gmydsh7ix636rn5b42z2e")
   expect(!msg.contains("secret-plugin") && !msg.contains("tok_12345") && !msg.contains("cover"))
   let parsed = models.parseShareLink(msg)
   expect(parsed.isSome() && parsed!.title == "春日影" && parsed!.artist == "MyGO!!!!!" && parsed!.album == "迷跡波" && parsed!.durationSec == 309)

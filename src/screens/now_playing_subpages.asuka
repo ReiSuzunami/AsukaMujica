@@ -432,7 +432,7 @@ pub component CommentsBody(
       Column {
         grow: 1; padding: 24; align: .center; justify: .center; gap: 12
         Text(stores.formatError(errCode, errMessage)) { color: fg; textAlign: .center }
-        Button(tr.actionRetry()) { variant: .tinted; icon: "arrow.clockwise"; minHeight: 48; on press { await fetchPage(0) } }
+        components.AlbumButton(tr.actionRetry(), "arrow.clockwise") { on activate { await fetchPage(0) } }
       }
     } else if items.isEmpty() {
       Column {
@@ -452,7 +452,7 @@ pub component CommentsBody(
           if more {
             Row {
               padding: [12, 16]; justify: .center
-              Button(tr.sourceLoadMore()) { variant: .tinted; icon: "chevron.down"; minHeight: 48; disabled: loading; on press { await fetchPage(nextOffset) } }
+              components.AlbumButton(tr.sourceLoadMore(), "chevron.down") { disabled: loading; on activate { await fetchPage(nextOffset) } }
             }
           }
         }

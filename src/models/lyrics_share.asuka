@@ -1,0 +1,83 @@
+/// Picking lyric lines to share, and the share sheet's measures.
+
+/// Only a line with text can be shared (a blank interlude gap can't).
+pub fn lyricSelectable(line: TimedLine) -> bool = !line.text.trim().isEmpty()
+
+/// Lyrics with more than one line, every one at 0ms, have no timing (the lyrics view's own rule).
+pub fn lyricsUnsynced(lines: [TimedLine]) -> bool = lines.count() > 1 && !lines.any(l => l.startMs > 0)
+
+/// A line and its translation are picked apart: the line by its id, the translation by this one
+/// (the lyrics view makes the same: LyricsSelection.kt).
+pub fn lyricTranslationId(id: string) -> string = "{id}#tr"
+
+/// The picked ids in lyric order (not tap order), without unknown, blank or repeated ones.
+pub fn orderedLyricIds(lines: [TimedLine], ids: [string]) -> [string] {
+  var out: [string] = []
+  for line in lines {
+    if !lyricSelectable(line) || out.contains(line.id) { continue }
+    if ids.contains(line.id) { out.push(line.id) }
+    let tr = lyricTranslationId(line.id)
+    if ids.contains(tr) && !line.translation.trim().isEmpty() && !out.contains(tr) { out.push(tr) }
+  }
+  return out
+}
+
+/// ids with id (a line's or a translation's) toggled, in lyric order; none when id can't be picked.
+pub fn toggleLyricId(lines: [TimedLine], ids: [string], id: string) -> [string]? {
+  let current = orderedLyricIds(lines, ids)
+  if current.contains(id) { return current.filter(x => x != id) }
+  var next = current
+  next.push(id)
+  let picked = orderedLyricIds(lines, next)
+  return if picked.contains(id) { picked } else { none }
+}
+
+/// The line the share menu starts with: the one playing when it can be picked, else the first with text ("" for none).
+pub fn defaultLyricId(lines: [TimedLine], positionMs: int) -> string {
+  if !lyricsUnsynced(lines) {
+    let i = activeLyricIndex(lines, positionMs)
+    if i >= 0 && i < lines.count() && lyricSelectable(lines[i]) { return lines[i].id }
+  }
+  return lines.find(l => lyricSelectable(l))?.id ?? ""
+}
+
+/// What the card shows, in lyric order: a line with its translation when both are picked, else the one
+/// picked as a line of its own.
+pub fn pickedLyrics(lines: [TimedLine], ids: [string]) -> [TimedLine] {
+  let ordered = orderedLyricIds(lines, ids)
+  var out: [TimedLine] = []
+  for line in lines {
+    let tr = ordered.contains(lyricTranslationId(line.id))
+    if ordered.contains(line.id) { out.push(TimedLine(id: line.id, startMs: line.startMs, text: line.text, translation: if tr { line.translation } else { "" })) }
+    else if tr { out.push(TimedLine(id: line.id, startMs: line.startMs, text: line.translation)) }
+  }
+  return out
+}
+
+/// The share sheet's measures (dp). The card's frame depends on the screen alone, never on the card, so
+/// nothing moves when the card's height does; a taller card scrolls inside it.
+pub struct LyricsShareLayout {
+  /// A short wide screen: the controls stand beside the frame.
+  pub wide: bool
+  pub frameW: float
+  pub frameH: float
+  pub controlsW: float
+}
+
+fn within(x: float, low: float, high: float) -> float = max(low, min(x, high))
+
+/// width and height: the window's, without its safe areas' height.
+pub fn lyricsShareLayout(width: float, height: float) -> LyricsShareLayout {
+  // Material sheets are at most 640 wide.
+  let room = min(width, 640.0) - 32.0
+  let wide = width >= 560.0 && height < 520.0
+  if wide {
+    let h = within(height - 72.0, 160.0, 340.0)
+    return LyricsShareLayout(wide: true, frameW: h * 0.8, frameH: h, controlsW: within(room - 24.0 - h * 0.8, 220.0, 320.0))
+  }
+  let w = min(room, 420.0)
+  // The buttons below (48dp, gaps, the grabber) keep their place on a low screen.
+  // At most three quarters as wide as the buttons: a picture lying on the sheet, not the sheet itself.
+  let h = within(min(height * 0.5, height - 176.0), 140.0, w * 0.75 / 0.8)
+  return LyricsShareLayout(wide: false, frameW: h * 0.8, frameH: h, controlsW: w)
+}

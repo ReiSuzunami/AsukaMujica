@@ -21,7 +21,7 @@ internal object ShareAppLinks {
         val app = context.applicationContext
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
             return runCatching {
-                val probe = Intent(Intent.ACTION_VIEW, Uri.parse("https://$SHARE_HOST/s"))
+                val probe = Intent(Intent.ACTION_VIEW, Uri.parse("https://$SHARE_HOST/s/a"))
                     .addCategory(Intent.CATEGORY_BROWSABLE)
                 @Suppress("DEPRECATION")
                 val resolved = app.packageManager.resolveActivity(probe, PackageManager.MATCH_DEFAULT_ONLY)

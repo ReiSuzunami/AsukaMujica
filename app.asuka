@@ -235,7 +235,7 @@ component RootShell {
   // or Now Playing is opened by hand ("Done" ends it first, so its own reopen never trips this).
   task(app.activeTabIndex) { if app.activeTabIndex != 1 { app.cancelListenPick() } }
   task(player.listenActive()) { if !player.listenActive() { app.cancelListenPick() } }
-  task(player.nowPlayingOpen || player.sheetPullActive) { if player.nowPlayingOpen || player.sheetPullActive { app.cancelListenPick() } }
+  task(player.nowPlayingOpen || player.sheetPullActive) { if player.nowPlayingOpen || player.sheetPullActive { app.cancelListenPick() } else { player.endLyricsSelection() } }
   task(app.delayedShareGuideTick) {
     if app.delayedShareGuideTick > 0 {
       let expectedTick = app.delayedShareGuideForTick
@@ -367,7 +367,7 @@ component RootShell {
       open: npOpen || npMounted; modal: npOpen
       on change(o) {
         if !o {
-          if player.sheetPullActive {
+          if player.lyricsSelectionLive() { player.endLyricsSelection() } else if player.sheetPullActive {
             animate(theme.motion(theme.sheetFling, env.reduceMotion)) {
               player.cancelSheetPull()
             }

@@ -417,8 +417,8 @@ pub component CoverControls(
           Row {
             margin: [8, sidePad, 0, sidePad]; padding: [4, 12]; gap: 8; align: .center; radius: 12; background: container
             Text(stores.formatError(p.errorCode, p.error)) { grow: 1; minWidth: 0; font: .callout; color: fg }
-            if p.errorCode == "signIn" { Button(tr.librarySignIn()) { shrink: 0; minHeight: 48; icon: "person.circle"; background: primary; color: theme.hexColor(pal.onPrimary, .label); on press { report(await app.startSignIn(p.pluginId)) } } }
-            else if p.errorCode == "setup" { Button(tr.playerOpenSettings()) { shrink: 0; minHeight: 48; icon: "gearshape"; background: activeBg; color: activeFg; on press { emit settings } } }
+            if p.errorCode == "signIn" { components.AlbumButton(tr.librarySignIn(), "person.circle") { filled: true; shrink: 0; on activate { report(await app.startSignIn(p.pluginId)) } } }
+            else if p.errorCode == "setup" { components.AlbumButton(tr.playerOpenSettings(), "gearshape") { shrink: 0; on activate { emit settings } } }
           }
         }
       }

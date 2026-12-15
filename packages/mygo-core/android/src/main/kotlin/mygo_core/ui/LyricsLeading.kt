@@ -1,5 +1,7 @@
 package mygo_core.ui
 
+import android.text.TextPaint
+
 /**
  * Lyrics leading after Apple's text styles: the larger the text, the tighter its
  * line height in proportion. Latin follows SF Pro's Dynamic Type ladder (17/22,
@@ -48,4 +50,19 @@ object LyricsLeading {
         }
         return false
     }
+}
+
+/** The widest `\n`-delimited segment (trailing whitespace never wraps, so it is not counted). */
+internal fun widestSegmentPx(s: CharSequence, paint: TextPaint): Float {
+    var widest = 0f
+    var start = 0
+    while (start <= s.length) {
+        var end = start
+        while (end < s.length && s[end] != '\n') end++
+        var e = end
+        while (e > start && s[e - 1].isWhitespace()) e--
+        if (e > start) widest = maxOf(widest, paint.measureText(s, start, e))
+        start = end + 1
+    }
+    return widest
 }

@@ -118,6 +118,7 @@ pub component SharedTrackDialog(
   }
   let candidateHint = match mismatchReason {
     "album" => tr.shareDialogCandidateAlbumHint()
+    "noAlbum" => tr.shareDialogCandidateNoAlbumHint()
     "duration" => tr.shareDialogCandidateDurationHint()
     _ => tr.shareDialogCandidateMetaHint()
   }

@@ -43,6 +43,9 @@ component NowPlayingLyrics(live: bool, focusAnchor: float = 0.0) {
       chipBgColor: pal.primaryContainer; chipFgColor: pal.onPrimaryContainer
       backToCurrentLabel: tr.playerBackToCurrent(); emptyLabel: tr.emptyLyrics()
       focusAnchorDp: focusAnchor; seekHereLabel: tr.playerPlayFromHere()
+      selecting: player.lyricsSelectionLive(); selection: player.lyricsSelection.joined(separator: "\n"); shareLineLabel: tr.lyricsShareLine()
+      on lineLongPress(id) { if live { player.beginLyricsSelection(id) } }
+      on lineToggle(id) { if player.toggleLyricsLine(id) { app.haptic("tick") } }
       on seekTo(ms) { player.seekTo(ms); emit seeked }
       on tapEmpty { emit tapEmpty }
       on browse { emit browsed }

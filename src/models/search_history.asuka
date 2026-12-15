@@ -29,7 +29,7 @@ pub fn normalizeSearchHistoryQuery(raw: string) -> string {
 
 fn isRawUrlQuery(trimmed: string) -> bool {
   let low = trimmed.lower()
-  return low.hasPrefix("http://") || low.hasPrefix("https://") || low.hasPrefix("mygo-music://")
+  return low.hasPrefix("http://") || low.hasPrefix("https://") || low.hasPrefix("mygo-music://") || low.hasPrefix("asuka-mujica://")
 }
 
 /// Returns whether a submitted search input should be saved to search history.

@@ -4,25 +4,53 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.util.TypedValue
 import android.view.GestureDetector
+import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.PathInterpolator
+import android.widget.TextView
 import androidx.core.content.withStyledAttributes
+import androidx.core.view.ViewCompat
 import androidx.core.view.isVisible
 import androidx.recyclerview.widget.RecyclerView
 
-internal class LyricRowHolder(val row: LyricRowView) : RecyclerView.ViewHolder(row)
+/** The lyrics view's empty message (no lyrics): centered, and a tap is [onTap]. Starts hidden. */
+internal fun lyricsEmptyLabel(context: Context, dp: (Float) -> Float, onTap: () -> Unit) = TextView(context).apply {
+    gravity = Gravity.CENTER
+    setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+    setPadding(dp(24f).toInt(), 0, dp(24f).toInt(), 0)
+    visibility = View.GONE
+    isClickable = true
+    setOnClickListener { onTap() }
+}
+
+/** A measure spec taking all the height offered, or fallbackPx when unbounded. */
+internal fun fillHeightSpec(spec: Int, fallbackPx: Int): Int = View.MeasureSpec.makeMeasureSpec(
+    if (View.MeasureSpec.getMode(spec) != View.MeasureSpec.UNSPECIFIED) View.MeasureSpec.getSize(spec) else fallbackPx,
+    View.MeasureSpec.EXACTLY,
+)
+
+internal class LyricRowHolder(val row: LyricRowView) : RecyclerView.ViewHolder(row) {
+    /** TalkBack's "share this line" action on this row, if it has one, and its label. */
+    var shareAction: Int? = null
+    var shareActionLabel = ""
+}
 
 /** [LyricsRootView]'s rows: one [LyricRowView] per line, brought up to the current state on bind and re-attach. */
 internal class LyricsAdapter(
     private val controller: LyricsController,
     private val dp: (Float) -> Float,
-    private val onBlankTap: () -> Unit,
+    private val onRowTap: (Int, Boolean) -> Unit,
     private val onLineTap: (Int) -> Unit,
+    private val onLongPress: (Int, Boolean) -> Boolean,
     private val applyRowState: (LyricRowHolder) -> Unit,
 ) : RecyclerView.Adapter<LyricRowHolder>() {
+    /** TalkBack's per-row action label that starts picking lines to share. */
+    var shareLabel = ""
+
     override fun getItemCount(): Int = controller.lines.size
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): LyricRowHolder {
@@ -38,7 +66,8 @@ internal class LyricsAdapter(
             row.background = RippleDrawable(highlight, null, mask)
         }
         val holder = LyricRowHolder(row)
-        row.onBlankTap = { onBlankTap() }
+        row.onBlankTap = { tr -> holder.bindingAdapterPosition.let { if (it != RecyclerView.NO_POSITION) onRowTap(it, tr) } }
+        row.onLongPress = { tr -> holder.bindingAdapterPosition.let { it != RecyclerView.NO_POSITION && onLongPress(it, tr) } }
         row.setOnClickListener {
             val pos = holder.bindingAdapterPosition
             if (pos != RecyclerView.NO_POSITION) onLineTap(pos)
@@ -50,6 +79,21 @@ internal class LyricsAdapter(
         val line = controller.lines[position]
         holder.row.bind(line.text, line.translation, credit = controller.isCredit(position), style = controller.style)
         applyRowState(holder)
+    }
+
+    /** TalkBack's "share this line" on a row with text, only while it can start picking (offer). */
+    fun syncShareAction(holder: LyricRowHolder, offer: Boolean) {
+        val pos = holder.bindingAdapterPosition
+        val text = controller.lines.getOrNull(pos)?.text.orEmpty()
+        val want = offer && shareLabel.isNotEmpty() && LyricsSelection.selectable(text)
+        if (want == (holder.shareAction != null) && (!want || holder.shareActionLabel == shareLabel)) return
+        holder.shareAction?.let { ViewCompat.removeAccessibilityAction(holder.row, it) }
+        holder.shareActionLabel = shareLabel
+        holder.shareAction = if (!offer || shareLabel.isEmpty() || !LyricsSelection.selectable(text)) null else {
+            ViewCompat.addAccessibilityAction(holder.row, shareLabel) { _, _ ->
+                holder.bindingAdapterPosition.let { it != RecyclerView.NO_POSITION && onLongPress(it, false) }
+            }
+        }
     }
 
     // A cached row comes back without a rebind: bring it up to the current state.
@@ -151,11 +195,29 @@ internal class LyricsEmptySpaceTapListener(
 internal class LyricsRowPainter(private val controller: LyricsController, private val dp: (Float) -> Float) {
     fun apply(
         holder: LyricRowHolder, shownActive: Int, activeColor: Int, inactiveColor: Int,
-        followPaused: Boolean, baseline: Int, reduceMotion: Boolean, animate: Boolean,
+        followPaused: Boolean, baseline: Int, reduceMotion: Boolean, animate: Boolean, selection: LyricsSelection,
     ) {
         val pos = holder.bindingAdapterPosition
         if (pos == RecyclerView.NO_POSITION) return
         val active = shownActive.coerceAtLeast(-1)
+        val apple = controller.style == LyricsController.Style.APPLE
+        val line = selection.isPicked(pos, translation = false)
+        val translation = selection.isPicked(pos, translation = true)
+        val picked = line || translation
+        holder.row.isSelected = picked
+        holder.row.setPicking(selection.active)
+        holder.row.setPicked(line, translation, joinsAbove = selection.joinsNext(pos - 1), joinsBelow = selection.joinsNext(pos))
+        if (selection.active) {
+            // Picking lines: every row flat and sharp at one fixed opacity, the picked ones bold and marked.
+            holder.row.setWeightTier(if (line) 0 else LyricsController.MAX_TIER)
+            holder.row.setColors(activeColor)
+            holder.row.setBlurPx(0f)
+            holder.row.applyVisualState(
+                alpha = if (picked) 1f else LyricsSelection.UNPICKED_ALPHA, scale = 1f, restingYPx = 0f, animate = animate,
+                snapAlpha = false, durationMs = LyricsController.rowAnimMs(controller.style), interpolator = if (apple) APPLE_EASE else SPOTIFY_EASE,
+            )
+            return
+        }
         val isActive = pos == active && !controller.isUnsynced
         // Browsing: the row under the seek baseline is lit (full contrast), its size untouched.
         val lit = followPaused && pos == baseline
@@ -170,7 +232,6 @@ internal class LyricsRowPainter(private val controller: LyricsController, privat
                 ),
             ),
         )
-        val apple = controller.style == LyricsController.Style.APPLE
         // The line becoming active is at full contrast from its first frame (never
         // fading up through the receding tiers); its scale and offset ease in.
         row.applyVisualState(

@@ -183,7 +183,9 @@ test "discoverNavItems drops library builtins and home-duplicated pages while ke
 test "search history normalizes, deduplicates newest-first, caps size, skips blanks/share URLs, deletes, and round-trips JSON" {
   expect(normalizeSearchHistoryQuery("  春日影\u{3000}MyGO \n  Live ") == "春日影 MyGO Live")
   expect(!shouldRecordSearchHistory("   "))
-  expect(!shouldRecordSearchHistory("https://share.asuka-mujica.rei.ci/s?title=Lemon&artist=Yonezu"))
+  expect(!shouldRecordSearchHistory("asuka-mujica://share/bad"))
+  expect(!shouldRecordSearchHistory("https://share.asuka-mujica.rei.ci/s/jrsw233od4pq"))
+  expect(!shouldRecordSearchHistory(buildShareQrUrl("夜航", "星屑乐团", 228000)))
   expect(!shouldRecordSearchHistory(formatShareMessage("Lemon", "Kenshi Yonezu", "STRAY SHEEP", 255000)))
   expect(!shouldRecordSearchHistory("https://example.com/track/123"))
   expect(!shouldRecordSearchHistory("mygo-music://jam/join?r=abc&p=def"))
@@ -193,7 +195,7 @@ test "search history normalizes, deduplicates newest-first, caps size, skips bla
   list = recordSearchHistory(list, "  Lemon  ")
   list = recordSearchHistory(list, "Haruhikage")
   list = recordSearchHistory(list, "   ")
-  list = recordSearchHistory(list, "https://share.asuka-mujica.rei.ci/s?title=Test")
+  list = recordSearchHistory(list, "https://share.asuka-mujica.rei.ci/s/krsxg5a7d4")
   list = recordSearchHistory(list, "lemon")
   expect(list == ["lemon", "Haruhikage"])
 
