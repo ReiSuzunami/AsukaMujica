@@ -184,7 +184,7 @@ export function createWorkerHandler(deps = {}) {
       const cache = getDefaultCache(deps);
 
       // Layer 1: HTML response cache keyed on same-zone origin + base path + locale + UA bucket + share code + cover toggle + download URL.
-      const pageCacheUrl = `${url.origin}/__cache/page/v10/${encodeURIComponent(basePath || "/")}/${locale}/${ua.bucket}/${code}?cover=${coverEnabled ? "1" : "0"}&dl=${encodeURIComponent(downloadUrl)}`;
+      const pageCacheUrl = `${url.origin}/__cache/page/v12/${encodeURIComponent(basePath || "/")}/${locale}/${ua.bucket}/${code}?cover=${coverEnabled ? "1" : "0"}&dl=${encodeURIComponent(downloadUrl)}`;
       const pageCacheReq = new Request(pageCacheUrl, { method: "GET" });
 
       if (cache && typeof cache.match === "function") {

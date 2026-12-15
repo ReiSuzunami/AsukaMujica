@@ -50,21 +50,25 @@ export function buildOpenAppHref({ code, canonicalSelfUrl, isAndroid }) {
   return `asuka-mujica://share/${code}`;
 }
 
-const PAGE_CSS = `:root{color-scheme:light dark;--bg:#f6f5f9;--card:#ffffff;--ink:#1b1a22;--muted:#5e5a6b;--accent:#d92646;--brand-dot:#d92646;--accent-ink:#ffffff;--secondary:#ece8f2;--secondary-ink:#242031;--border:rgba(27,26,34,.08);--banner:#fff3d6;--banner-ink:#6b4600}
-@media(prefers-color-scheme:dark){:root{--bg:#121118;--card:#1c1a24;--ink:#f4f2fa;--muted:#a9a3b8;--accent:#ff4d6d;--brand-dot:#ff4d6d;--accent-ink:#1a060b;--secondary:#2a2736;--secondary-ink:#ece8f6;--border:rgba(255,255,255,.09);--banner:#332610;--banner-ink:#ffd98a}}
-*{box-sizing:border-box}body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC","Noto Sans CJK SC",sans-serif;background:var(--bg);color:var(--ink)}
-main{width:100%;max-width:420px;background:var(--card);border:1px solid var(--border);border-radius:24px;padding:24px;box-shadow:0 16px 40px rgba(0,0,0,.08);text-align:center}
-.brand{display:flex;align-items:center;justify-content:center;margin:0 0 16px;color:var(--ink)}.brand-svg{height:30px;width:auto;display:block}
-.wechat{margin:0 0 16px;padding:10px 14px;border-radius:14px;background:var(--banner);color:var(--banner-ink);font-size:13px;line-height:1.45;font-weight:600}
-.cover{width:220px;height:220px;border-radius:18px;object-fit:cover;display:block;margin:0 auto 18px;background:var(--secondary);border:1px solid var(--border)}
-h1{margin:0;font-size:22px;line-height:1.3;word-break:break-word}.artist{margin:8px 0 0;font-size:15px;color:var(--muted);word-break:break-word}
-.meta{margin:10px 0 0;font-size:13px;color:var(--muted);display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:6px}
-.chip{display:inline-flex;align-items:center;justify-content:center;height:26px;padding:0 11px;line-height:1;border-radius:999px;background:var(--secondary);color:var(--secondary-ink);font-variant-numeric:tabular-nums}
-.actions{margin-top:22px;display:flex;flex-direction:column;gap:10px}
-.btn{display:inline-flex;align-items:center;justify-content:center;height:46px;padding:0 18px;border-radius:999px;font-size:15px;font-weight:600;text-decoration:none;border:0;cursor:pointer;font-family:inherit;white-space:nowrap}
-.btn-primary{background:var(--accent);color:var(--accent-ink)}.btn-secondary{background:var(--secondary);color:var(--secondary-ink)}
-.sub-actions{display:grid;grid-template-columns:1fr 1fr;gap:10px}.sub-actions .btn{font-size:14px;padding:0 8px}
-.foot{margin:18px 0 0;font-size:12px;color:var(--muted);line-height:1.5}`;
+const PAGE_CSS = `:root{color-scheme:light dark;--bg:#f6f5f9;--ink:#1b1a22;--muted:#524e5e;--accent:#d92646;--brand-dot:#d92646;--accent-ink:#ffffff;--secondary:#ece8f2;--secondary-ink:#242031;--banner:#fff3d6;--banner-ink:#6b4600;--tint:.18}
+@media(prefers-color-scheme:dark){:root{--bg:#121118;--ink:#f4f2fa;--muted:#bab4c8;--accent:#ff4d6d;--brand-dot:#ff4d6d;--accent-ink:#1a060b;--secondary:#2a2736;--secondary-ink:#ece8f6;--banner:#332610;--banner-ink:#ffd98a;--tint:.2}}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;min-height:100svh;display:flex;justify-content:center;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC","Noto Sans CJK SC",sans-serif;background:var(--bg);color:var(--ink)}
+.backdrop{position:fixed;inset:0;z-index:-1;overflow:hidden}.backdrop img{position:absolute;inset:-15%;width:130%;height:130%;object-fit:cover;filter:blur(56px) saturate(1.8);opacity:var(--tint)}
+main{width:100%;max-width:440px;padding:24px;display:flex;flex-direction:column}
+.brand-svg{height:26px;width:auto;display:block}
+.notice{margin:20px 0 0;padding:12px 16px;border-radius:14px;background:var(--banner);color:var(--banner-ink);font-size:13px;line-height:1.5;font-weight:600}
+.track{margin:auto 0;padding:24px 0}
+.cover{width:min(100%,46vh);width:min(100%,46svh);height:auto;aspect-ratio:1;border-radius:20px;object-fit:cover;display:block;background:var(--secondary);box-shadow:0 18px 44px rgba(0,0,0,.18)}
+.info{margin-top:28px;min-width:0}
+h1{margin:0;font-size:28px;line-height:1.25;letter-spacing:-.01em;overflow-wrap:anywhere}.artist{margin:6px 0 0;font-size:17px;line-height:1.4;color:var(--muted);overflow-wrap:anywhere}
+.byline{display:flex;justify-content:space-between;align-items:baseline;gap:24px}.byline p{min-width:0}.album,.time{font-size:14px;line-height:1.4;color:var(--muted)}.album{margin:6px 0 0;overflow-wrap:anywhere}.time{flex:none;margin-top:6px;font-variant-numeric:tabular-nums}
+.actions{margin-top:28px;display:flex;flex-direction:column;gap:12px}
+.btn{display:inline-flex;align-items:center;justify-content:center;min-height:52px;padding:0 20px;border-radius:999px;font-size:16px;font-weight:600;text-decoration:none;border:0;cursor:pointer;font-family:inherit;white-space:nowrap}
+.btn-primary{background:var(--accent);color:var(--accent-ink)}
+.sub-actions{display:flex;justify-content:space-between;gap:12px}.link{min-height:44px;padding:0;background:none;color:var(--ink);font-size:15px}
+.btn:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+@media(max-height:720px){main{padding:20px 24px}.track{padding:20px 0}.cover{width:min(100%,30vh);width:min(100%,30svh);border-radius:16px}.info{margin-top:20px}h1{font-size:23px}.artist{font-size:15px;margin-top:4px}.actions{margin-top:20px;gap:8px}.btn-primary{min-height:48px}}
+@media(min-width:760px),(orientation:landscape) and (min-width:560px){main{max-width:920px;padding:32px 40px}.track{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,6fr);gap:clamp(28px,6vw,64px);align-items:center}.cover{width:min(100%,64vh);width:min(100%,64svh);justify-self:start}.info{margin-top:0}h1{font-size:clamp(26px,3.4vw,38px)}}`;
 
 function buildFaviconLinks(effectiveBase) {
   const b = escapeHtml(effectiveBase);
@@ -104,15 +108,13 @@ export function renderLandingHtml({
   const ogImage = coverUrl || `${effectiveBase}/og-default.png`;
   const openHref = buildOpenAppHref({ code, canonicalSelfUrl, isAndroid });
 
-  const metaChips = [
-    distinctAlbum ? `<span class="chip">${escapeHtml(distinctAlbum)}</span>` : "",
-    durationLabel ? `<span class="chip">${escapeHtml(durationLabel)}</span>` : "",
-  ]
-    .filter(Boolean)
-    .join("");
+  // The duration shares the first line under the title: a QR link carries no album, so it never hangs alone.
+  const lines = [artist && `<p class="artist">${escapeHtml(artist)}</p>`, distinctAlbum && `<p class="album">${escapeHtml(distinctAlbum)}</p>`].filter(Boolean);
+  const time = durationLabel ? `<span class="time">${escapeHtml(durationLabel)}</span>` : "";
+  const byline = lines.length || time ? `<div class="byline">${lines[0] || ""}${time}</div>${lines[1] || ""}` : "";
 
   const wechatBanner = isWeChat
-    ? `<div class="wechat" role="status">${escapeHtml(t.wechatBanner)}</div>`
+    ? `<div class="notice" role="status">${escapeHtml(t.wechatBanner)}</div>`
     : "";
 
   return `<!doctype html>
@@ -136,22 +138,25 @@ ${buildFaviconLinks(effectiveBase)}
 <style>${PAGE_CSS}</style>
 </head>
 <body>
+${coverUrl ? `<div class="backdrop" aria-hidden="true"><img src="${escapeHtml(coverUrl)}" alt="" referrerpolicy="no-referrer"></div>` : ""}
 <main>
 <div class="brand">${BRAND_WORDMARK_SVG}</div>
 ${wechatBanner}
-<div id="not-installed-banner" class="wechat" role="status" hidden>${escapeHtml(t.notInstalledBanner)}</div>
-<img class="cover" src="${escapeHtml(ogImage)}" alt="${escapeHtml(title)}" width="220" height="220" referrerpolicy="no-referrer">
+<div id="not-installed-banner" class="notice" role="status" hidden>${escapeHtml(t.notInstalledBanner)}</div>
+<section class="track">
+<img class="cover" src="${escapeHtml(ogImage)}" alt="${escapeHtml(title)}" width="392" height="392" referrerpolicy="no-referrer">
+<div class="info">
 <h1>${escapeHtml(title)}</h1>
-${artist ? `<p class="artist">${escapeHtml(artist)}</p>` : ""}
-${metaChips ? `<div class="meta">${metaChips}</div>` : ""}
+${byline}
 <div class="actions">
 <a class="btn btn-primary" href="${escapeHtml(openHref)}">${escapeHtml(t.openAppCta)}</a>
 <div class="sub-actions">
-<button type="button" id="copy-btn" class="btn btn-secondary" data-url="${escapeHtml(canonicalSelfUrl)}" data-copied="${escapeHtml(t.copiedLink)}">${escapeHtml(t.copyLink)}</button>
-<a class="btn btn-secondary" href="${escapeHtml(downloadUrl)}" rel="noopener noreferrer">${escapeHtml(t.downloadShort)}</a>
+<button type="button" id="copy-btn" class="btn link" data-url="${escapeHtml(canonicalSelfUrl)}" data-copied="${escapeHtml(t.copiedLink)}">${escapeHtml(t.copyLink)}</button>
+<a class="btn link" href="${escapeHtml(downloadUrl)}" rel="noopener noreferrer">${escapeHtml(t.downloadShort)}</a>
 </div>
 </div>
-<p class="foot">${escapeHtml(t.footerHint)}</p>
+</div>
+</section>
 </main>
 <script>${COPY_SCRIPT}</script>
 </body>
@@ -177,12 +182,16 @@ ${buildFaviconLinks(effectiveBase)}
 <body>
 <main>
 <div class="brand">${BRAND_WORDMARK_SVG}</div>
-<img class="cover" src="${escapeHtml(ogImage)}" alt="Asuka Mujica" width="220" height="220" referrerpolicy="no-referrer">
+<section class="track">
+<img class="cover" src="${escapeHtml(ogImage)}" alt="" width="392" height="392" referrerpolicy="no-referrer">
+<div class="info">
 <h1>Asuka Mujica</h1>
 <p class="artist">${escapeHtml(message)}</p>
 <div class="actions">
 <a class="btn btn-primary" href="${escapeHtml(downloadUrl)}" rel="noopener noreferrer">${escapeHtml(t.downloadApp)}</a>
 </div>
+</div>
+</section>
 </main>
 </body>
 </html>`;
