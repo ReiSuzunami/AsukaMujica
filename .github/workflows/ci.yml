@@ -66,7 +66,7 @@ jobs:
         run: go test -v ./...
 
       - name: Worker unit tests
-        run: node --test jam-worker/test/worker.test.mjs share-worker/test/worker.test.mjs
+        run: node --test jam-worker/test/*.test.mjs share-worker/test/*.test.mjs
 
       - name: Install Android NDK ${{ env.ANDROID_NDK_VERSION }}
         run: |

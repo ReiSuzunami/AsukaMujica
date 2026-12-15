@@ -42,12 +42,12 @@ export async function buildSecurityHeaders(cacheControl) {
   };
 }
 
-export function buildOpenAppHref({ canonicalQuery, canonicalSelfUrl, isAndroid }) {
+export function buildOpenAppHref({ code, canonicalSelfUrl, isAndroid }) {
   if (isAndroid) {
     const fallbackUrl = `${canonicalSelfUrl}#not-installed`;
-    return `intent://share?${canonicalQuery}#Intent;scheme=asuka-mujica;package=dev.asukamujica.app;S.browser_fallback_url=${encodeRfc3986(fallbackUrl)};end`;
+    return `intent://share/${code}#Intent;scheme=asuka-mujica;package=dev.asukamujica.app;S.browser_fallback_url=${encodeRfc3986(fallbackUrl)};end`;
   }
-  return `asuka-mujica://share?${canonicalQuery}`;
+  return `asuka-mujica://share/${code}`;
 }
 
 const PAGE_CSS = `:root{color-scheme:light dark;--bg:#f6f5f9;--card:#ffffff;--ink:#1b1a22;--muted:#5e5a6b;--accent:#d92646;--brand-dot:#d92646;--accent-ink:#ffffff;--secondary:#ece8f2;--secondary-ink:#242031;--border:rgba(27,26,34,.08);--banner:#fff3d6;--banner-ink:#6b4600}
@@ -63,7 +63,7 @@ h1{margin:0;font-size:22px;line-height:1.3;word-break:break-word}.artist{margin:
 .actions{margin-top:22px;display:flex;flex-direction:column;gap:10px}
 .btn{display:inline-flex;align-items:center;justify-content:center;height:46px;padding:0 18px;border-radius:999px;font-size:15px;font-weight:600;text-decoration:none;border:0;cursor:pointer;font-family:inherit;white-space:nowrap}
 .btn-primary{background:var(--accent);color:var(--accent-ink)}.btn-secondary{background:var(--secondary);color:var(--secondary-ink)}
-.sub-actions{display:grid;grid-template-columns:1fr 1fr;gap:10px}.sub-actions .btn{font-size:14px;padding:0 14px}
+.sub-actions{display:grid;grid-template-columns:1fr 1fr;gap:10px}.sub-actions .btn{font-size:14px;padding:0 8px}
 .foot{margin:18px 0 0;font-size:12px;color:var(--muted);line-height:1.5}`;
 
 function buildFaviconLinks(effectiveBase) {
@@ -83,7 +83,7 @@ export function renderLandingHtml({
   artist,
   album,
   durationSec,
-  canonicalQuery,
+  code,
   canonicalSelfUrl,
   baseUrl,
   origin,
@@ -102,7 +102,7 @@ export function renderLandingHtml({
     durationSec,
   });
   const ogImage = coverUrl || `${effectiveBase}/og-default.png`;
-  const openHref = buildOpenAppHref({ canonicalQuery, canonicalSelfUrl, isAndroid });
+  const openHref = buildOpenAppHref({ code, canonicalSelfUrl, isAndroid });
 
   const metaChips = [
     distinctAlbum ? `<span class="chip">${escapeHtml(distinctAlbum)}</span>` : "",

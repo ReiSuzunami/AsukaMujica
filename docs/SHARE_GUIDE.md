@@ -64,5 +64,7 @@ Android 12 及以上系统默认不会自动信任第三方应用接管 HTTPS �
 2. 填入有效的 `https://` 服务根地址（支持子路径，如 `https://example.com/music`）并保存。
 3. 随时可点击 **恢复默认** 切回官方节点 `share.asuka-mujica.rei.ci`。
 
+> 分享链接格式更新后，双方都需要使用最新版本的应用。
+>
 > 即使双方使用不同的分享服务域名，将链接粘贴到 **搜索框** 依然可以互相识别。  
-> 想要自建分享服务或一键部署 Cloudflare Worker，请参阅 [无状态分享服务接口规范（Share Service API v1）](SHARE_SERVICE_API.md) 与 [`share-worker/`](../share-worker/README.md)。
+> 想要自建分享服务或一键部署 Cloudflare Worker，请参阅 [无状态分享服务接口规范（Share Service API v2）](SHARE_SERVICE_API.md) 与 [`share-worker/`](../share-worker/README.md)。

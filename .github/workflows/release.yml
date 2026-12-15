@@ -48,7 +48,7 @@ jobs:
           asuka test --no-cache ./src/models
           asuka test --no-cache -t android
           (cd go/mygo-bridge && go test ./...)
-          node --test jam-worker/test/worker.test.mjs share-worker/test/worker.test.mjs
+          node --test jam-worker/test/*.test.mjs share-worker/test/*.test.mjs
 
   build:
     runs-on: ubuntu-latest

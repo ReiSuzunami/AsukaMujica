@@ -4,6 +4,14 @@ import { computeCoverCacheUrl, pickBestItunesCover, resolveItunesCover, validate
 import { parseAcceptLanguage } from "../src/i18n.mjs";
 import { createWorkerHandler } from "../src/index.mjs";
 import { normalizeBasePath } from "../src/sanitize.mjs";
+import { buildShareCode } from "../src/share_code.mjs";
+
+const ORIGIN = "https://share.asuka-mujica.rei.ci";
+
+/** A share page's URL as the app builds it. */
+function shareUrl(meta, base = ORIGIN) {
+  return `${base}/s/${buildShareCode(meta)}`;
+}
 
 function createMemoryCache() {
   const store = new Map();
@@ -80,15 +88,14 @@ test("GET /s escapes XSS payloads, strips embedded URLs, enforces security heade
   const cache = createMemoryCache();
   const worker = createWorkerHandler({ cache });
   const url =
-    "https://share.asuka-mujica.rei.ci/s?" +
-    new URLSearchParams({
+    shareUrl({
       title: `<script>alert("xss")</script> https://evil.test/phish 春日影\nNext`,
       artist: `MyGO"><img src=x onerror=alert(1)> http://bad.example/a`,
       album: `Album'<b>bold</b>`,
-      duration: "309",
-      cover: "https://evil.test/nsfw.jpg",
-      redirect: "https://evil.test/hijack",
-    }).toString();
+      durationSec: 309,
+    }) +
+    "?" +
+    new URLSearchParams({ cover: "https://evil.test/nsfw.jpg", redirect: "https://evil.test/hijack", title: "Evil" }).toString();
 
   const res = await worker.fetch(
     new Request(url, { headers: { "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X)" } }),
@@ -119,8 +126,8 @@ test("GET /s escapes XSS payloads, strips embedded URLs, enforces security heade
   assert.ok(!html.includes("<audio"));
   assert.ok(!html.includes('http-equiv="refresh"'));
   assert.ok(!/location\s*\.\s*(href|replace|assign)\s*=/.test(html));
-  // Non-Android uses asuka-mujica://share?... scheme and no WeChat banner.
-  assert.ok(html.includes('href="asuka-mujica://share?title='));
+  // Non-Android uses asuka-mujica://share/<code> scheme and no WeChat banner.
+  assert.ok(html.includes('href="asuka-mujica://share/'));
   assert.ok(!html.includes("点击右上角在浏览器中打开"));
   // OG description avoids repeating artist and invites listener warmly.
   assert.ok(html.includes("打开 Asuka Mujica 一起听"));
@@ -131,7 +138,7 @@ test("OG preview uses Plan B natural i18n copy (zh-CN & en), no dots/parentheses
 
   // zh-CN (bot without Accept-Language on CJK metadata)
   const rZh = await worker.fetch(
-    new Request("https://share.asuka-mujica.rei.ci/s?title=%E6%98%A5%E6%97%A5%E5%BD%B1&artist=MyGO%21%21%21%21%21&album=%E8%BF%B7%E8%B7%A1%E6%B3%A2&duration=256"),
+    new Request(shareUrl({ title: "春日影", artist: "MyGO!!!!!", album: "迷跡波", durationSec: 256 })),
   );
   assert.equal(rZh.headers.get("vary"), "User-Agent, Accept-Language");
   const hZh = await rZh.text();
@@ -143,7 +150,7 @@ test("OG preview uses Plan B natural i18n copy (zh-CN & en), no dots/parentheses
 
   // zh-CN via Accept-Language on Latin single (deduplicates album == title, formats 1m20s, no parentheses)
   const rZhSingle = await worker.fetch(
-    new Request("https://share.asuka-mujica.rei.ci/s?title=Lemon&artist=Kenshi%20Yonezu&album=Lemon&duration=80", {
+    new Request(shareUrl({ title: "Lemon", artist: "Kenshi Yonezu", album: "Lemon", durationSec: 80 }), {
       headers: { "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8" },
     }),
   );
@@ -153,7 +160,7 @@ test("OG preview uses Plan B natural i18n copy (zh-CN & en), no dots/parentheses
 
   // en via Accept-Language (and bot heuristic on Latin metadata)
   const rEn = await worker.fetch(
-    new Request("https://share.asuka-mujica.rei.ci/s?title=Blinding%20Lights&artist=The%20Weeknd&album=After%20Hours&duration=200", {
+    new Request(shareUrl({ title: "Blinding Lights", artist: "The Weeknd", album: "After Hours", durationSec: 200 }), {
       headers: { "Accept-Language": "en-US,en;q=0.9,zh-CN;q=0.5" },
     }),
   );
@@ -173,7 +180,7 @@ test("OG preview uses Plan B natural i18n copy (zh-CN & en), no dots/parentheses
 
   // Explicit ?lang=en overrides CJK heuristic cleanly
   const rEnOverride = await worker.fetch(
-    new Request("https://share.asuka-mujica.rei.ci/s?title=%E6%98%A5%E6%97%A5%E5%BD%B1&artist=MyGO%21%21%21%21%21&duration=80&lang=en"),
+    new Request(`${shareUrl({ title: "春日影", artist: "MyGO!!!!!", durationSec: 80 })}?lang=en`),
   );
   const hEnOverride = await rEnOverride.text();
   assert.ok(hEnOverride.includes('<meta property="og:title" content="Listen to “春日影” Together">'));
@@ -184,7 +191,7 @@ test("GET /s adapts primary link for Android intent, desktop scheme, and MicroMe
   const cache = createMemoryCache();
   const worker = createWorkerHandler({ cache });
   const target =
-    "https://share.asuka-mujica.rei.ci/s?title=%E6%98%A5%E6%97%A5%E5%BD%B1&artist=MyGO%21%21%21%21%21&duration=309";
+    shareUrl({ title: "春日影", artist: "MyGO!!!!!", durationSec: 309 });
 
   // Android Chrome -> intent:// URI with #not-installed fallback hash, hidden notice element, and no WeChat banner.
   const androidRes = await worker.fetch(
@@ -197,20 +204,20 @@ test("GET /s adapts primary link for Android intent, desktop scheme, and MicroMe
   const androidHtml = await androidRes.text();
   assert.ok(
     androidHtml.includes(
-      "intent://share?title=%E6%98%A5%E6%97%A5%E5%BD%B1&amp;artist=MyGO%21%21%21%21%21&amp;duration=309#Intent;scheme=asuka-mujica;package=dev.asukamujica.app;S.browser_fallback_url=https%3A%2F%2Fshare.asuka-mujica.rei.ci%2Fs%3Ftitle%3D%25E6%2598%25A5%25E6%2597%25A5%25E5%25BD%25B1%26artist%3DMyGO%2521%2521%2521%2521%2521%26duration%3D309%23not-installed;end",
+      "intent://share/42mklzuxuxs33mi7jv4uotzbeeqscii7gmyds#Intent;scheme=asuka-mujica;package=dev.asukamujica.app;S.browser_fallback_url=https%3A%2F%2Fshare.asuka-mujica.rei.ci%2Fs%2F42mklzuxuxs33mi7jv4uotzbeeqscii7gmyds%23not-installed;end",
     ),
   );
   assert.ok(androidHtml.includes('id="not-installed-banner"'));
   assert.ok(!androidHtml.includes("点击右上角在浏览器中打开"));
 
-  // Desktop -> asuka-mujica://share?... scheme.
+  // Desktop -> asuka-mujica://share/<code> scheme.
   const desktopRes = await worker.fetch(
     new Request(target, { headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" } }),
   );
   const desktopHtml = await desktopRes.text();
   assert.ok(
     desktopHtml.includes(
-      'href="asuka-mujica://share?title=%E6%98%A5%E6%97%A5%E5%BD%B1&amp;artist=MyGO%21%21%21%21%21&amp;duration=309"',
+      'href="asuka-mujica://share/42mklzuxuxs33mi7jv4uotzbeeqscii7gmyds"',
     ),
   );
   assert.ok(!desktopHtml.includes("intent://share"));
@@ -231,7 +238,7 @@ test("GET /s rejects open-redirect attempts via query params or tampered GITHUB_
   const worker = createWorkerHandler({ cache: createMemoryCache() });
   const res = await worker.fetch(
     new Request(
-      "https://share.asuka-mujica.rei.ci/s?title=Lemon&url=https://evil.test&next=https://evil.test&fallback=https://evil.test",
+      `${shareUrl({ title: "Lemon" })}?url=https://evil.test&next=https://evil.test&fallback=https://evil.test`,
     ),
     { GITHUB_RELEASES_URL: "https://evil.test/malware.apk" },
   );
@@ -311,7 +318,7 @@ test("iTunes cover lookup matches exact album + duration, upgrades mzstatic URL,
   const worker = createWorkerHandler({ cache, fetchFn: mockFetch });
   const env = { ENABLE_ITUNES_COVER: "true" };
   const reqUrl =
-    "https://share.asuka-mujica.rei.ci/s?title=Haruhikage&artist=MyGO%21%21%21%21%21&album=Meisekiha&duration=309";
+    shareUrl({ title: "Haruhikage", artist: "MyGO!!!!!", album: "Meisekiha", durationSec: 309 });
 
   const first = await worker.fetch(new Request(reqUrl, { headers: { "User-Agent": "Desktop" } }), env);
   assert.equal(first.status, 200);
@@ -372,7 +379,7 @@ test("iTunes cover lookup matches exact album + duration, upgrades mzstatic URL,
     },
   });
   const rlRes = await rlWorker.fetch(
-    new Request("https://share.asuka-mujica.rei.ci/s?title=RateLimited&artist=Band"),
+    new Request(shareUrl({ title: "RateLimited", artist: "Band" })),
     env,
   );
   assert.equal(rlRes.status, 200);
@@ -414,7 +421,7 @@ test("iTunes cover lookup matches exact album + duration, upgrades mzstatic URL,
     },
   });
   const fbRes = await fbWorker.fetch(
-    new Request("https://share.asuka-mujica.rei.ci/s?title=%E5%BD%B1%E8%89%B2%E8%88%9E&artist=MyGO%21%21%21%21%21&album=%E8%BF%B7%E8%B7%A1%E6%B3%A2&duration=209"),
+    new Request(shareUrl({ title: "影色舞", artist: "MyGO!!!!!", album: "迷跡波", durationSec: 209 })),
     env,
   );
   assert.equal(fbRes.status, 200);
@@ -442,7 +449,7 @@ test("partial transient errors, Deezer JSON quota errors, confirmed-miss 6h TTL,
     },
   });
   const quotaRes = await quotaWorker.fetch(
-    new Request("https://share.asuka-mujica.rei.ci/s?title=QuotaSong&artist=Band"),
+    new Request(shareUrl({ title: "QuotaSong", artist: "Band" })),
     env,
   );
   assert.equal(quotaRes.status, 200);
@@ -459,7 +466,7 @@ test("partial transient errors, Deezer JSON quota errors, confirmed-miss 6h TTL,
     },
   });
   const partialRes = await partialWorker.fetch(
-    new Request("https://share.asuka-mujica.rei.ci/s?title=PartialFail&artist=Band"),
+    new Request(shareUrl({ title: "PartialFail", artist: "Band" })),
     env,
   );
   assert.equal(partialRes.headers.get("cache-control"), "no-store");
@@ -472,7 +479,7 @@ test("partial transient errors, Deezer JSON quota errors, confirmed-miss 6h TTL,
     fetchFn: async (u) => new Response(JSON.stringify(u.includes("deezer") ? { data: [] } : { results: [] }), { status: 200 }),
   });
   const missPage = await missWorker.fetch(
-    new Request("https://share.asuka-mujica.rei.ci/s?title=ConfirmedMiss&artist=Nobody"),
+    new Request(shareUrl({ title: "ConfirmedMiss", artist: "Nobody" })),
     env,
   );
   assert.equal(missPage.headers.get("cache-control"), "public, max-age=21600, s-maxage=21600");
@@ -549,7 +556,7 @@ test("partial transient errors, Deezer JSON quota errors, confirmed-miss 6h TTL,
   assert.equal(parseAcceptLanguage("zh-CN;q=0.9, en;q=0.8"), "zh-CN");
 });
 
-test("Layer-1 HTML cache normalizes query params, handles missing title with 400, and degrades on iTunes timeout", async () => {
+test("Layer-1 HTML cache is shared by text and QR links, handles bad links with 400, and degrades on iTunes timeout", async () => {
   const cache = createMemoryCache();
   let coverCalls = 0;
   const worker = createWorkerHandler({
@@ -563,27 +570,30 @@ test("Layer-1 HTML cache normalizes query params, handles missing title with 400
     },
   });
 
-  // Missing title returns 400 no-store fallback page without polluting cache.
-  const emptyRes = await worker.fetch(new Request("https://share.asuka-mujica.rei.ci/s?artist=Only"));
-  assert.equal(emptyRes.status, 400);
-  assert.equal(emptyRes.headers.get("cache-control"), "no-store");
+  // No code, a malformed one, or a retired query link: a 400 no-store page that never enters the cache.
+  for (const path of ["/s", "/s/", "/s/mfrgg", "/s/abc1", "/s?title=Lemon"]) {
+    const badRes = await worker.fetch(new Request(`${ORIGIN}${path}`, { headers: { "Accept-Language": "en" } }));
+    assert.equal(badRes.status, 400, path);
+    assert.equal(badRes.headers.get("cache-control"), "no-store");
+    assert.ok((await badRes.text()).includes("older version"));
+  }
   assert.equal(cache.store.size, 0);
 
-  // Equivalent normalized queries share one Layer-1 HTML cache entry (ignoring unknown tracking params).
+  // The QR link (in capitals) and the text link share one Layer-1 HTML cache entry (ignoring unknown tracking params).
   const r1 = await worker.fetch(
-    new Request("https://share.asuka-mujica.rei.ci/s?title=Lemon&artist=Yonezu&utm_source=chat"),
+    new Request(`${shareUrl({ title: "Lemon", artist: "Yonezu" })}?utm_source=chat`),
   );
   assert.equal(r1.status, 200);
   const sizeAfterFirst = cache.store.size;
   const r2 = await worker.fetch(
-    new Request("https://share.asuka-mujica.rei.ci/s?artist=Yonezu&title=Lemon"),
+    new Request(shareUrl({ title: "Lemon", artist: "Yonezu" }).replace("/s/", "/S/").toUpperCase()),
   );
   assert.equal(r2.status, 200);
   assert.equal(cache.store.size, sizeAfterFirst);
 
   // Upstream timeout falls back immediately to /og-default.png without caching.
   const timeoutRes = await worker.fetch(
-    new Request("https://share.asuka-mujica.rei.ci/s?title=SlowSong&artist=SlowBand"),
+    new Request(shareUrl({ title: "SlowSong", artist: "SlowBand" })),
     { ENABLE_ITUNES_COVER: "true" },
   );
   assert.equal(timeoutRes.status, 200);
@@ -598,7 +608,7 @@ test("BASE_PATH supports subpath deployments for third-party self-hosting", asyn
   const env = { BASE_PATH: "/music/" };
 
   const res = await worker.fetch(
-    new Request("https://example.com/music/s?title=Lemon&artist=Kenshi%20Yonezu", {
+    new Request(shareUrl({ title: "Lemon", artist: "Kenshi Yonezu" }, "https://example.com/music"), {
       headers: { "User-Agent": "Mozilla/5.0 (Linux; Android 14)" },
     }),
     env,
@@ -606,21 +616,21 @@ test("BASE_PATH supports subpath deployments for third-party self-hosting", asyn
   assert.equal(res.status, 200);
   const html = await res.text();
   assert.ok(html.includes('content="https://example.com/music/og-default.png"'));
-  assert.ok(html.includes('content="https://example.com/music/s?title=Lemon&amp;artist=Kenshi%20Yonezu"'));
-  assert.ok(html.includes("S.browser_fallback_url=https%3A%2F%2Fexample.com%2Fmusic%2Fs%3Ftitle%3DLemon%26artist%3DKenshi%2520Yonezu%23not-installed;end"));
+  assert.ok(html.includes('content="https://example.com/music/s/jrsw233od5fwk3ttnbusawlpnzsxu5i7"'));
+  assert.ok(html.includes("S.browser_fallback_url=https%3A%2F%2Fexample.com%2Fmusic%2Fs%2Fjrsw233od5fwk3ttnbusawlpnzsxu5i7%23not-installed;end"));
 
   const png = await worker.fetch(new Request("https://example.com/music/og-default.png"), env);
   assert.equal(png.status, 200);
   assert.equal(png.headers.get("content-type"), "image/png");
 
-  const rootRes = await worker.fetch(new Request("https://example.com/s?title=Lemon"), env);
+  const rootRes = await worker.fetch(new Request(shareUrl({ title: "Lemon" }, "https://example.com")), env);
   assert.equal(rootRes.status, 404);
 
   const wellKnown = await worker.fetch(new Request("https://example.com/.well-known/assetlinks.json"), env);
   assert.equal(wellKnown.status, 200);
 });
 
-test("delta review regressions: parallel Spotify hang, malformed 200 JSON shape, whitespace title->q, non-ASCII BASE_PATH, q=0/duplicate q, and downloadUrl cache isolation", async () => {
+test("delta review regressions: parallel Spotify hang, malformed 200 JSON shape, non-ASCII BASE_PATH, q=0/duplicate q, and downloadUrl cache isolation", async () => {
   // 1. Hanging Spotify never blocks healthy Deezer in parallel.
   const spCache = createMemoryCache();
   let sawDeezer = false;
@@ -665,49 +675,45 @@ test("delta review regressions: parallel Spotify hang, malformed 200 JSON shape,
       new Response(JSON.stringify(u.includes("deezer") ? [] : { unexpected: true }), { status: 200 }),
   });
   const shapeRes = await shapeWorker.fetch(
-    new Request("https://share.asuka-mujica.rei.ci/s?title=ShapeTest&artist=Band"),
+    new Request(shareUrl({ title: "ShapeTest", artist: "Band" })),
     { ENABLE_ITUNES_COVER: "true" },
   );
   assert.equal(shapeRes.status, 200);
   assert.equal(shapeRes.headers.get("cache-control"), "no-store");
   assert.equal(shapeCache.store.size, 0);
 
-  // 3. Whitespace-only title falls back to valid q parameter.
   const basicWorker = createWorkerHandler({ cache: createMemoryCache() });
-  const wsRes = await basicWorker.fetch(new Request("https://share.asuka-mujica.rei.ci/s?title=%20%20&q=Lemon"));
-  assert.equal(wsRes.status, 200);
-  assert.ok((await wsRes.text()).includes("Lemon"));
 
-  // 4. Non-ASCII BASE_PATH matches percent-encoded request pathname instead of 404.
+  // 3. Non-ASCII BASE_PATH matches percent-encoded request pathname instead of 404.
   const cjkPathRes = await basicWorker.fetch(
-    new Request("https://example.com/%E9%9F%B3%E4%B9%90/s?title=Lemon"),
+    new Request(shareUrl({ title: "Lemon" }, "https://example.com/%E9%9F%B3%E4%B9%90")),
     { BASE_PATH: "/音乐" },
   );
   assert.equal(cjkPathRes.status, 200);
 
-  // 5. Duplicate q= is rejected and q=0 excludes that locale even against CJK heuristic.
+  // 4. Duplicate q= is rejected and q=0 excludes that locale even against CJK heuristic.
   const dupQRes = await basicWorker.fetch(
-    new Request("https://share.asuka-mujica.rei.ci/s?title=Lemon", {
+    new Request(shareUrl({ title: "Lemon" }), {
       headers: { "Accept-Language": "zh-CN;q=0.5;q=0.9, en;q=0.4" },
     }),
   );
   assert.ok((await dupQRes.text()).includes('lang="en"'));
   const zeroQRes = await basicWorker.fetch(
-    new Request("https://share.asuka-mujica.rei.ci/s?title=%E6%98%A5%E6%97%A5%E5%BD%B1", {
+    new Request(shareUrl({ title: "春日影" }), {
       headers: { "Accept-Language": "zh-CN;q=0" },
     }),
   );
   assert.ok((await zeroQRes.text()).includes('lang="en"'));
 
-  // 6. Changing GITHUB_RELEASES_URL isolates Layer-1 HTML cache.
+  // 5. Changing GITHUB_RELEASES_URL isolates Layer-1 HTML cache.
   const dlCache = createMemoryCache();
   const dlWorker = createWorkerHandler({ cache: dlCache });
   const rOld = await dlWorker.fetch(
-    new Request("https://share.asuka-mujica.rei.ci/s?title=CacheTest"),
+    new Request(shareUrl({ title: "CacheTest" })),
     { GITHUB_RELEASES_URL: "https://github.com/ReiSuzunami/AsukaMujica/releases/tag/v0.1.2" },
   );
   const rNew = await dlWorker.fetch(
-    new Request("https://share.asuka-mujica.rei.ci/s?title=CacheTest"),
+    new Request(shareUrl({ title: "CacheTest" })),
     { GITHUB_RELEASES_URL: "https://github.com/ReiSuzunami/AsukaMujica/releases/tag/v0.1.3" },
   );
   assert.ok((await rOld.text()).includes("/releases/tag/v0.1.2"));

@@ -1,13 +1,9 @@
-export const MAX_TITLE_CHARS = 80;
-export const MAX_ARTIST_CHARS = 60;
-export const MAX_ALBUM_CHARS = 80;
-export const MAX_DURATION_SEC = 86400;
 export const DEFAULT_GITHUB_RELEASES_URL =
   "https://github.com/ReiSuzunami/AsukaMujica/releases/latest";
 
-const EMBEDDED_URL_RE = /https?:\/\/[^\s<>"')\]}]+/gi;
+const EMBEDDED_URL_RE = /https?:\/\/[^\s<>"')\]}]*/gi;
 const LINE_OR_SPACE_CTRL_RE = /[\r\n\t\u3000]/g;
-const DROP_CTRL_BIDI_RE = /[\x00-\x1F\x7F-\x9F\u202A-\u202E\u2066-\u2069]/g;
+const DROP_CTRL_BIDI_RE = /[\x00-\x1F\x7F-\x9F\u202A-\u202E\u2066-\u2069\uFEFF]/g;
 
 /**
  * Strips embedded http(s) URLs, newlines, control/bidi characters, collapses whitespace,
@@ -28,31 +24,6 @@ export function sanitizeField(raw, maxChars) {
 }
 
 /**
- * Parses duration seconds from query parameter and clamps to 0..86400.
- */
-export function sanitizeDurationSec(raw) {
-  if (typeof raw !== "string") return 0;
-  const trimmed = raw.trim();
-  if (!/^-?\d+$/.test(trimmed)) return 0;
-  const n = Number.parseInt(trimmed, 10);
-  if (!Number.isFinite(n) || n <= 0) return 0;
-  return Math.min(MAX_DURATION_SEC, n);
-}
-
-/**
- * Extracts and strictly sanitizes supported query fields (title, artist, album, duration, q fallback).
- */
-export function parseShareParams(searchParams) {
-  const title =
-    sanitizeField(searchParams.get("title") || "", MAX_TITLE_CHARS) ||
-    sanitizeField(searchParams.get("q") || "", MAX_TITLE_CHARS);
-  const artist = sanitizeField(searchParams.get("artist") || "", MAX_ARTIST_CHARS);
-  const album = sanitizeField(searchParams.get("album") || "", MAX_ALBUM_CHARS);
-  const durationSec = sanitizeDurationSec(searchParams.get("duration") || "");
-  return { title, artist, album, durationSec };
-}
-
-/**
  * RFC 3986 UTF-8 percent-encoding (spaces as %20, keeping only unreserved A-Z a-z 0-9 - _ . ~).
  */
 export function encodeRfc3986(value) {
@@ -60,17 +31,6 @@ export function encodeRfc3986(value) {
     /[!'()*]/g,
     (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
   );
-}
-
-/**
- * Builds canonical query string from sanitized share metadata (never including unknown/untrusted params).
- */
-export function buildCanonicalQuery({ title, artist, album, durationSec }) {
-  const parts = [`title=${encodeRfc3986(title)}`];
-  if (artist) parts.push(`artist=${encodeRfc3986(artist)}`);
-  if (album) parts.push(`album=${encodeRfc3986(album)}`);
-  if (durationSec > 0) parts.push(`duration=${durationSec}`);
-  return parts.join("&");
 }
 
 /**

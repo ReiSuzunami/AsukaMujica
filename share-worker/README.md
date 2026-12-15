@@ -8,7 +8,7 @@
 
 | 路径 | 说明 |
 | --- | --- |
-| `GET /s?title=...&artist=...&album=...&duration=...` | 曲目分享落地页（双层 `caches.default` 缓存、深浅色自适应、零自动跳转） |
+| `GET /s/<code>` | 曲目分享落地页（双层 `caches.default` 缓存、深浅色自适应、零自动跳转） |
 | `GET /.well-known/assetlinks.json` | Android App Links 校验文件（包名 `dev.asukamujica.app`） |
 | `GET /og-default.png` | 512×512 PNG 默认品牌封面（兼容 Telegram / 聊天软件爬虫） |
 
@@ -37,12 +37,12 @@
 
 - `ENABLE_ITUNES_COVER`（默认 `"false"`，生产部署可设为 `"true"`）：设为 `"true"` 时，边缘节点按 `sha256(norm(title)|norm(artist)|norm(album))` 查询公开正版曲库封面（默认优先 Deezer 公开目录，未命中时回退 iTunes；若配置了可选 Secret `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET` 则优先查询），命中缓存 7 天、未命中负缓存 6 小时，限流（429）或超时不缓存并立即退回 `/og-default.png`。
 - `GITHUB_RELEASES_URL`（默认 `https://github.com/ReiSuzunami/AsukaMujica/releases/latest`）：下载按钮目标地址，仅允许指向 `https://github.com/ReiSuzunami/AsukaMujica/`，禁止开放重定向。
-- `BASE_PATH`（默认空字符串 `""`）：可选子路径前缀（例如 `"/music"`），用于将服务挂载到非根路径（对应 `<origin>/music/s` 与 `<origin>/music/og-default.png`）。
+- `BASE_PATH`（默认空字符串 `""`）：可选子路径前缀（例如 `"/music"`），用于将服务挂载到非根路径（对应 `<origin>/music/s/<code>` 与 `<origin>/music/og-default.png`）。
 
 ## 本地测试
 
 零外部依赖，直接使用 Node 内置测试运行器：
 
 ```bash
-node --test share-worker/test/worker.test.mjs
+node --test share-worker/test/*.test.mjs
 ```

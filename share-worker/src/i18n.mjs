@@ -5,7 +5,7 @@ const CJK_OR_KANA_RE = /[\u3040-\u30FF\u4E00-\u9FFF]/;
 const MESSAGES = {
   "zh-CN": {
     htmlLang: "zh-CN",
-    wechatBanner: "点击右上角在浏览器中打开，即可直接唤起 Asuka Mujica",
+    wechatBanner: "点击右上角在浏览器中打开，再点「打开 Asuka Mujica 一起听」",
     notInstalledBanner: "未检测到 Asuka Mujica，请先下载安装，或复制链接粘贴到应用搜索框。",
     openAppCta: "打开 Asuka Mujica 一起听",
     copyLink: "复制链接",
@@ -14,12 +14,12 @@ const MESSAGES = {
     downloadApp: "下载 Asuka Mujica",
     footerHint: "点击后将在 Asuka Mujica 中搜索此曲目；也可复制上方链接粘贴到搜索框查找。",
     homeMessage: "开源 MyGo Music 移动客户端",
-    missingTitleMessage: "分享链接缺少曲目名称，请重新分享或下载应用。",
+    badLinkMessage: "这个分享链接不完整或来自旧版本，请更新应用后重新分享。",
     emptyDescFallback: "打开 Asuka Mujica 搜索这首曲目",
   },
   en: {
     htmlLang: "en",
-    wechatBanner: "Tap the top-right menu and open in your browser to launch Asuka Mujica.",
+    wechatBanner: "Tap the top-right menu to open in your browser, then tap Open Asuka Mujica to Listen.",
     notInstalledBanner:
       "Asuka Mujica not detected. Download the app below, or copy the link into its search bar.",
     openAppCta: "Open Asuka Mujica to Listen",
@@ -29,7 +29,7 @@ const MESSAGES = {
     downloadApp: "Download Asuka Mujica",
     footerHint: "Opens search for this track in Asuka Mujica, or paste the copied link into the search bar.",
     homeMessage: "Open-source MyGo Music mobile client",
-    missingTitleMessage: "This share link is missing a track title. Please share it again.",
+    badLinkMessage: "This share link is incomplete or from an older version. Update the app and share it again.",
     emptyDescFallback: "Open Asuka Mujica to search for this track",
   },
 };

@@ -8,12 +8,11 @@ import {
   renderLandingHtml,
 } from "./render.mjs";
 import {
-  buildCanonicalQuery,
   classifyUserAgent,
   normalizeBasePath,
-  parseShareParams,
   resolveDownloadUrl,
 } from "./sanitize.mjs";
+import { buildShareCode, parseShareCode } from "./share_code.mjs";
 
 const PAGE_HIT_TTL_SEC = 604800; // 7 days
 const PAGE_MISS_TTL_SEC = 21600; // 6 hours
@@ -149,7 +148,9 @@ export function createWorkerHandler(deps = {}) {
         return finalizeResponse(method, new Response(html, { status: 200, headers }));
       }
 
-      if (relPath !== "/s" && relPath !== "/s/") {
+      // /s/<code>, in either case: a lyric card's QR code writes it in capitals.
+      const route = relPath ? /^\/s(?:\/([^/]*))?\/?$/i.exec(relPath) : null;
+      if (!route) {
         return finalizeResponse(
           method,
           new Response("Not Found", {
@@ -163,27 +164,27 @@ export function createWorkerHandler(deps = {}) {
         );
       }
 
-      const meta = parseShareParams(url.searchParams);
+      const meta = parseShareCode(route[1] || "");
       const locale = resolveLocale({ queryLang, acceptLanguage, ...meta });
-      if (!meta.title) {
+      if (!meta) {
         const html = renderFallbackHtml({
           baseUrl,
           downloadUrl,
-          message: getMessages(locale).missingTitleMessage,
+          message: getMessages(locale).badLinkMessage,
           locale,
         });
         const headers = await buildSecurityHeaders("no-store");
         return finalizeResponse(method, new Response(html, { status: 400, headers }));
       }
 
-      const canonicalQuery = buildCanonicalQuery(meta);
-      const canonicalSelfUrl = `${baseUrl}/s?${canonicalQuery}`;
+      const code = buildShareCode(meta);
+      const canonicalSelfUrl = `${baseUrl}/s/${code}`;
       const ua = classifyUserAgent(request.headers.get("User-Agent") || "");
       const coverEnabled = String(env?.ENABLE_ITUNES_COVER || "false").toLowerCase() === "true";
       const cache = getDefaultCache(deps);
 
-      // Layer 1: HTML response cache keyed on same-zone origin + base path + locale + UA bucket + canonical query + cover toggle + download URL.
-      const pageCacheUrl = `${url.origin}/__cache/page/v9/${encodeURIComponent(basePath || "/")}/${locale}/${ua.bucket}?${canonicalQuery}&cover=${coverEnabled ? "1" : "0"}&dl=${encodeURIComponent(downloadUrl)}`;
+      // Layer 1: HTML response cache keyed on same-zone origin + base path + locale + UA bucket + share code + cover toggle + download URL.
+      const pageCacheUrl = `${url.origin}/__cache/page/v10/${encodeURIComponent(basePath || "/")}/${locale}/${ua.bucket}/${code}?cover=${coverEnabled ? "1" : "0"}&dl=${encodeURIComponent(downloadUrl)}`;
       const pageCacheReq = new Request(pageCacheUrl, { method: "GET" });
 
       if (cache && typeof cache.match === "function") {
@@ -214,7 +215,7 @@ export function createWorkerHandler(deps = {}) {
 
       const html = renderLandingHtml({
         ...meta,
-        canonicalQuery,
+        code,
         canonicalSelfUrl,
         baseUrl,
         coverUrl,
