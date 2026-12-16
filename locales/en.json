@@ -417,6 +417,7 @@
   "aboutViewReleases": "Changelog",
   "aboutUpToDateShort": "Up to date",
   "changelogCurrentBadge": "Current",
+  "changelogV030": "Landscape is now full-screen lyrics over a backdrop that flows from the cover and moves with the beat\nAdded lyric image sharing: long-press lines to make a card with a QR code\nLike songs right from lists, now with tighter text\nLyrics page keeps playback controls and plays from any line",
   "changelogV020": "Added cross-source share links, one-tap direct link copy, and custom share service support\nAdded multi-source search, scrollable search history, animated focus exit, and refined tabs\nAdded experimental Listen Together for accountless sync playback, shared covers, and synced lyrics\nReduced memory usage and background wakeups with smoother stream recovery and keep-alive",
   "changelogV013": "Redesigned update dialog with refined transitions\nAdded in-app APK download, verification, and direct install\nStreamlined changelogs into concise highlights\nAdded compressed per-ABI APKs for much smaller downloads",
   "changelogV012": "Added About dialog and built-in changelog on the home logo\nAdded GitHub link in Settings\nRefreshed toast banners into rounded floating cards\nRemoved lyrics interlude cards for a cleaner view",
