@@ -35,7 +35,7 @@ component CompactTransport {
       ref: barRef
       grow: 1; minWidth: 0; gap: 8; align: .center; radius: 12; clip: true; role: .button; label: tr.playerNowPlaying()
       opacity: if barRef.pressed { 0.74 } else { 1.0 }
-      on press { animate(theme.motion(theme.effectsFast, environment().reduceMotion)) { player.nowPlayingSubpage = "cover" } }
+      on press { animate(theme.motion(theme.effectsFast, environment().reduceMotion)) { player.returnToStage() } }
       components.Artwork(p.pluginId, player.currentArtworkUrl()) { resolvedPath: player.effectiveArtworkPath(); seedKey: player.trackKey(); monogram: p.title.slice(0, 1); size: 44; cornerRadius: 12 }
       Column {
         grow: 1; minWidth: 0

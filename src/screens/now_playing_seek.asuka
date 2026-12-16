@@ -1,0 +1,109 @@
+import ../theme
+import ../models
+import ../stores
+import ../components
+import mygo_core
+
+fn audioOutputLabel(dev: mygo_core.AudioOutputDevice) -> string {
+  if !dev.name.isEmpty() { return dev.name }
+  return match dev.kind {
+    "bluetooth" => tr.playerOutputBluetooth()
+    "wired" => tr.playerOutputWired()
+    "usb" => tr.playerOutputUsb()
+    "hdmi" => tr.playerOutputHdmi()
+    "other" => tr.playerOutputOther()
+    _ => tr.playerOutputSpeaker()
+  }
+}
+
+component AudioOutputBadge(fg: Color, secondary: Color, primary: Color, primaryHex: string, secondaryHex: string) {
+  event activity
+  use app: stores.AppStore; use player: stores.PlayerStore
+  let env = environment(); let badgeRef = Ref(); let dev = player.audioOutput; let label = audioOutputLabel(dev)
+  let external = dev.kind != "speaker"; let tint = if external { primary } else { secondary }; let tintHex = if external { primaryHex } else { secondaryHex }
+  let idleBg = if external { primary.opacity(if env.dark { 0.18 } else { 0.13 }) } else { fg.opacity(if env.dark { 0.09 } else { 0.06 }) }
+  Row {
+    // uiux-allow G3-GRID: the 13dp glyph's optical gap
+    ref: badgeRef; height: 28; padding: [0, 10]; gap: 5; radius: 999; clip: true; shrink: 1; align: .center; justify: .center
+    background: if badgeRef.pressed { fg.opacity(if env.dark { 0.16 } else { 0.11 }) } else { idleBg }
+    opacity: if badgeRef.pressed { 0.80 } else { 1.0 }
+    role: .button; label: tr.playerOutputDevice(device: label)
+    on press { app.haptic("tick"); emit activity; let _ = player.openAudioOutputSwitcher() }
+    // uiux-allow M1-TRANSITION: one glyph per device kind, swapped in place
+    if dev.kind == "bluetooth" {
+      mygo_core.MyGoIcon { name: "bluetooth"; sizeDp: 13; width: 13; height: 13; color: tintHex; label: "" }
+    } else if dev.kind == "wired" || dev.kind == "usb" {
+      mygo_core.MyGoIcon { name: "headphones"; sizeDp: 13; width: 13; height: 13; color: tintHex; label: "" }
+    } else if dev.kind == "hdmi" { // uiux-allow M1-TRANSITION: one glyph per device kind
+      Symbol("play.rectangle") { width: 13; height: 13; color: tint; a11yHidden: true }
+    } else {
+      Symbol("speaker.wave.2") { width: 13; height: 13; color: tint; a11yHidden: true }
+    }
+    Text(label) { lines: 1; shrink: 1; font: Font(size: 12, weight: if external { .semibold } else { .medium }); color: tint }
+  }
+}
+
+/// Leaf seekbar + elapsed/duration row isolating 1 Hz `player.positionMs` updates from CoverControls.
+component SeekProgressSection(
+  sidePad: float,
+  fg: Color,
+  secondary: Color,
+  primary: Color,
+  /// The times at the bar's two ends instead of in a row under it.
+  inline: bool = false,
+) {
+  event activity
+  use app: stores.AppStore
+  use player: stores.PlayerStore
+  let env = environment()
+  let p = player.playback
+  let pal = player.albumPalette
+  state dragMs: int? = none
+  state pendingCommitMs: int? = none
+  /// The thumb is held (from seekStart to commit, cancel or reject): auto-hide waits meanwhile.
+  event scrub(active: bool)
+  let scrubbing = dragMs != none && pendingCommitMs == none
+  task(scrubbing) { emit scrub(scrubbing) }
+  let shownMs = dragMs ?? player.positionMs
+  fn clearSeek() { pendingCommitMs = none; dragMs = none }
+  task(player.trackKey()) { clearSeek() }
+  task(pendingCommitMs) {
+    if let target = pendingCommitMs {
+      if abs(player.positionMs - target) >= 1500 { await sleep(1200ms) }
+      if pendingCommitMs == target { clearSeek() }
+    }
+  }
+  task(player.positionMs) { if let target = pendingCommitMs, abs(player.positionMs - target) < 1500 { clearSeek() } }
+  Column {
+    padding: [0, sidePad]
+    if inline { Row {
+      align: .center; gap: 4
+      Text(models.formatDuration(shownMs)) { minWidth: 40; font: theme.tabularTimeFont; color: secondary }
+      mygo_core.MyGoWavySeekbar {
+        height: 48; grow: 1; minWidth: 0; positionMs: player.positionMs; durationMs: p.durationMs; playing: p.playing; canSeek: p.canSeek; reduceMotion: env.reduceMotion
+        activeColor: pal.primary; inactiveColor: pal.trackInactive; thumbColor: pal.primary; trackKey: player.trackKey(); seekbarStyle: app.seekbarStyle
+        on seekStart { pendingCommitMs = none; dragMs = player.positionMs; emit activity }; on seekPreview(ms) { dragMs = ms; emit activity }
+        on seekCommit(ms) { dragMs = ms; pendingCommitMs = ms; player.seekTo(ms); emit activity }; on seekCancel { clearSeek() }; on seekRejected { clearSeek() }
+      }
+      Text(models.formatDuration(p.durationMs)) { minWidth: 40; textAlign: .end; font: theme.tabularTimeFont; color: secondary }
+    } } else {
+      mygo_core.MyGoWavySeekbar {
+        height: 48; margin: [0, -2, 0, -2]; positionMs: player.positionMs; durationMs: p.durationMs; playing: p.playing; canSeek: p.canSeek; reduceMotion: env.reduceMotion
+        activeColor: pal.primary; inactiveColor: pal.trackInactive; thumbColor: pal.primary; trackKey: player.trackKey(); seekbarStyle: app.seekbarStyle
+        on seekStart { pendingCommitMs = none; dragMs = player.positionMs; emit activity }; on seekPreview(ms) { dragMs = ms; emit activity }
+        on seekCommit(ms) { dragMs = ms; pendingCommitMs = ms; player.seekTo(ms); emit activity }; on seekCancel { clearSeek() }; on seekRejected { clearSeek() }
+      }
+      Row { padding: [0, 0]; margin: [-8, 0, -2, 0]; align: .center
+        Text(models.formatDuration(shownMs)) { minWidth: 40; font: theme.tabularTimeFont; color: secondary }
+        Row { grow: 1; minWidth: 0; padding: [0, 6]; gap: 4; justify: .center; align: .center
+          AudioOutputBadge(fg, secondary, primary, pal.primary, pal.onSurfaceVariant) { on activity { emit activity } }
+          // uiux-allow M1-TRANSITION: a setting, fixed while Now Playing is up
+          if app.experimentalListenEnabled || player.listenActive() {
+            components.ListenTogetherBadge(fg, secondary, primary)
+          }
+        }
+        Text(models.formatDuration(p.durationMs)) { minWidth: 40; textAlign: .end; font: theme.tabularTimeFont; color: secondary }
+      }
+    }
+  }
+}

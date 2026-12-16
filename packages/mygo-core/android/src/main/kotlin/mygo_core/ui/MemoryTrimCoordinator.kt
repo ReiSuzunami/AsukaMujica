@@ -85,6 +85,7 @@ internal object MemoryTrimCoordinator {
 
         ArtworkFrameView.trimMemory(aggressive)
         AmbientBackdropView.trimMemory()
+        FlowBackdropView.trimMemory()
         val artStats = ArtworkFrameView.cacheStats()
 
         scope.launch {

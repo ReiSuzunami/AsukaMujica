@@ -130,7 +130,7 @@ internal class LyricsFocusScroll(
         // Instant: lay it out near the focus, then correct to the exact center once measured.
         val estimate = layoutManager.findViewByPosition(index)?.height ?: dp(52f).toInt()
         list.stopScroll()
-        layoutManager.scrollToPositionWithOffset(index, LyricsController.focusOffset(focusBox(list.height)) - estimate / 2 - list.paddingTop)
+        layoutManager.scrollToPositionWithOffset(index, controller.geometry.focusOffset(focusBox(list.height)) - estimate / 2 - list.paddingTop)
         focusIndex = index
         host.removeCallbacks(focusCorrection)
         focusCorrectionPosted = host.post(focusCorrection)
@@ -197,7 +197,7 @@ internal class LyricsFocusScroll(
     private fun correctToFocus(index: Int) {
         if (index < 0) return
         val v = layoutManager.findViewByPosition(index) ?: return
-        val dy = -LyricsController.focusDelta(v.top, v.bottom, 0, focusBox(list.height))
+        val dy = -controller.geometry.focusDelta(v.top, v.bottom, 0, focusBox(list.height))
         if (dy != 0) list.scrollBy(0, dy)
     }
 
@@ -205,7 +205,7 @@ internal class LyricsFocusScroll(
         // The row itself (not its decorated bounds: the first and last rows
         // carry the edge space) centered at the focus of the whole viewport.
         override fun calculateDyToMakeVisible(view: View, snapPreference: Int): Int =
-            LyricsController.focusDelta(view.top, view.bottom, 0, focusBox(list.height))
+            controller.geometry.focusDelta(view.top, view.bottom, 0, focusBox(list.height))
 
         override fun calculateSpeedPerPixel(displayMetrics: DisplayMetrics): Float = 90f / displayMetrics.densityDpi
     }

@@ -26,57 +26,6 @@ pub component QualityMenu(open: bool, anchor: Ref) {
 fn qualityTitle(q: string) -> string = match q { "high" => tr.playerQualityHigh(), "lossless" => tr.playerQualityLossless(), _ => tr.playerQualityStandard() }
 
 struct NpActionSet { add: bool = false; stream: bool = false; comment: bool = false }
-fn playModeTitle(mode: string) -> string = match mode {
-  "repeatAll" => tr.playerRepeatAll()
-  "repeatOne" => tr.playerRepeatOne()
-  "shuffle" => tr.playerShuffleOn()
-  _ => tr.playerRepeatOff()
-}
-
-fn playModeIcon(mode: string) -> string = match mode {
-  "shuffle" => "shuffle"
-  "repeatOne" => "repeat.1"
-  "repeatAll" => "repeat"
-  _ => "sequence"
-}
-
-fn audioOutputLabel(dev: mygo_core.AudioOutputDevice) -> string {
-  if !dev.name.isEmpty() { return dev.name }
-  return match dev.kind {
-    "bluetooth" => tr.playerOutputBluetooth()
-    "wired" => tr.playerOutputWired()
-    "usb" => tr.playerOutputUsb()
-    "hdmi" => tr.playerOutputHdmi()
-    "other" => tr.playerOutputOther()
-    _ => tr.playerOutputSpeaker()
-  }
-}
-
-component AudioOutputBadge(fg: Color, secondary: Color, primary: Color, primaryHex: string, secondaryHex: string) {
-  event activity
-  use app: stores.AppStore; use player: stores.PlayerStore
-  let env = environment(); let badgeRef = Ref(); let dev = player.audioOutput; let label = audioOutputLabel(dev)
-  let external = dev.kind != "speaker"; let tint = if external { primary } else { secondary }; let tintHex = if external { primaryHex } else { secondaryHex }
-  let idleBg = if external { primary.opacity(if env.dark { 0.18 } else { 0.13 }) } else { fg.opacity(if env.dark { 0.09 } else { 0.06 }) }
-  Row {
-    ref: badgeRef; height: 28; padding: [0, 10]; gap: 5; radius: 999; clip: true; shrink: 1; align: .center; justify: .center
-    background: if badgeRef.pressed { fg.opacity(if env.dark { 0.16 } else { 0.11 }) } else { idleBg }
-    opacity: if badgeRef.pressed { 0.80 } else { 1.0 }
-    role: .button; label: tr.playerOutputDevice(device: label)
-    on press { app.haptic("tick"); emit activity; let _ = player.openAudioOutputSwitcher() }
-    if dev.kind == "bluetooth" {
-      mygo_core.MyGoIcon { name: "bluetooth"; sizeDp: 13; width: 13; height: 13; color: tintHex; label: "" }
-    } else if dev.kind == "wired" || dev.kind == "usb" {
-      mygo_core.MyGoIcon { name: "headphones"; sizeDp: 13; width: 13; height: 13; color: tintHex; label: "" }
-    } else if dev.kind == "hdmi" {
-      Symbol("play.rectangle") { width: 13; height: 13; color: tint; a11yHidden: true }
-    } else {
-      Symbol("speaker.wave.2") { width: 13; height: 13; color: tint; a11yHidden: true }
-    }
-    Text(label) { lines: 1; shrink: 1; font: Font(size: 12, weight: if external { .semibold } else { .medium }); color: tint }
-  }
-}
-
 component MetaActionButtons(
   effectiveQuality: string,
   fg: Color,
@@ -86,6 +35,10 @@ component MetaActionButtons(
   stacked: bool,
   sidePad: float,
   qualityRef: Ref,
+  showQuality: bool = true,
+  showLike: bool = true,
+  /// The heart's glyph, not its touch target, ends at the row's edge.
+  flushEnd: bool = true,
 ) {
   /// The quality button was pressed: its menu lives in NowPlayingOverlay (see QualityMenu).
   event openQuality
@@ -114,7 +67,7 @@ component MetaActionButtons(
     shrink: if stacked { 1 } else { 0 }
     minHeight: if stacked { 48 } else { 0 }
     align: .center; gap: 0
-    if p.pluginId == stores.offlinePluginId() {
+    if !showQuality {} else if p.pluginId == stores.offlinePluginId() {
       Row { height: 28; padding: [0, 10]; gap: 5; shrink: 0; align: .center; justify: .center; radius: 8; clip: true; background: fg.opacity(if env.dark { 0.11 } else { 0.07 })
         Symbol("square.and.arrow.down") { width: 12; height: 12; color: secondary }
         Text(tr.offlineSourceBadge()) { lines: 1; font: Font(size: 12, weight: .medium); color: fg }
@@ -132,9 +85,9 @@ component MetaActionButtons(
         }
       }
     }
-    if canLike {
+    if canLike && showLike {
       View {
-        margin: [0, -likeEndInset, 0, 0]; shrink: 0; opacity: if player.likedKnown { 1.0 } else { 0.45 }
+        margin: [0, if flushEnd { -likeEndInset } else { 0.0 }, 0, 0]; shrink: 0; opacity: if player.likedKnown { 1.0 } else { 0.45 }
         components.IconControl(if player.liked { "heart.fill" } else { "heart" }, if player.liked { tr.playerUnlike() } else { tr.playerLike() }) {
           size: likeSize; glyphSize: likeGlyph; glyphScale: if bounce { 1.18 } else { 1.0 }
           fg: if player.liked { theme.likeHeartColor(env.dark) } else { secondary }
@@ -145,56 +98,6 @@ component MetaActionButtons(
           }
         }
       }
-    }
-  }
-}
-
-/// Leaf seekbar + elapsed/duration row isolating 1 Hz `player.positionMs` updates from CoverControls.
-component SeekProgressSection(
-  sidePad: float,
-  fg: Color,
-  secondary: Color,
-  primary: Color,
-) {
-  event activity
-  use app: stores.AppStore
-  use player: stores.PlayerStore
-  let env = environment()
-  let p = player.playback
-  let pal = player.albumPalette
-  state dragMs: int? = none
-  state pendingCommitMs: int? = none
-  /// The thumb is held (from seekStart to commit, cancel or reject): auto-hide waits meanwhile.
-  event scrub(active: bool)
-  let scrubbing = dragMs != none && pendingCommitMs == none
-  task(scrubbing) { emit scrub(scrubbing) }
-  let shownMs = dragMs ?? player.positionMs
-  fn clearSeek() { pendingCommitMs = none; dragMs = none }
-  task(player.trackKey()) { clearSeek() }
-  task(pendingCommitMs) {
-    if let target = pendingCommitMs {
-      if abs(player.positionMs - target) >= 1500 { await sleep(1200ms) }
-      if pendingCommitMs == target { clearSeek() }
-    }
-  }
-  task(player.positionMs) { if let target = pendingCommitMs, abs(player.positionMs - target) < 1500 { clearSeek() } }
-  Column {
-    padding: [0, sidePad]
-    mygo_core.MyGoWavySeekbar {
-      height: 48; margin: [0, -2, 0, -2]; positionMs: player.positionMs; durationMs: p.durationMs; playing: p.playing; canSeek: p.canSeek; reduceMotion: env.reduceMotion
-      activeColor: pal.primary; inactiveColor: pal.trackInactive; thumbColor: pal.primary; trackKey: player.trackKey(); seekbarStyle: app.seekbarStyle
-      on seekStart { pendingCommitMs = none; dragMs = player.positionMs; emit activity }; on seekPreview(ms) { dragMs = ms; emit activity }
-      on seekCommit(ms) { dragMs = ms; pendingCommitMs = ms; player.seekTo(ms); emit activity }; on seekCancel { clearSeek() }; on seekRejected { clearSeek() }
-    }
-    Row { padding: [0, 0]; margin: [-8, 0, -2, 0]; align: .center
-      Text(models.formatDuration(shownMs)) { minWidth: 40; font: theme.tabularTimeFont; color: secondary }
-      Row { grow: 1; minWidth: 0; padding: [0, 6]; gap: 4; justify: .center; align: .center
-        AudioOutputBadge(fg, secondary, primary, pal.primary, pal.onSurfaceVariant) { on activity { emit activity } }
-        if app.experimentalListenEnabled || player.listenActive() {
-          components.ListenTogetherBadge(fg, secondary, primary)
-        }
-      }
-      Text(models.formatDuration(p.durationMs)) { minWidth: 40; textAlign: .end; font: theme.tabularTimeFont; color: secondary }
     }
   }
 }
@@ -234,13 +137,10 @@ pub component CoverControls(
   let fg = theme.hexColor(pal.onSurface, .label)
   let secondary = theme.hexColor(pal.onSurfaceVariant, .secondaryLabel)
   let primary = theme.hexColor(pal.primary, .accent)
-  let container = theme.hexColor(pal.surfaceContainer, .secondaryBackground)
   let activeBg = theme.hexColor(pal.primaryContainer, .accent)
   let activeFg = theme.hexColor(pal.onPrimaryContainer, .label)
   let snap = app.pluginById(p.pluginId)
   let effectiveQuality = currentQuality(p.quality, app.preferredQuality)
-  let mode = player.playMode()
-  let modeActive = mode != "sequence"
   let canLike = snap?.can("like") ?? false
   let canStream = snap?.can("stream") ?? false
   let canComment = snap?.can("comments") ?? false
@@ -261,13 +161,8 @@ pub component CoverControls(
   async fn triggerDownload() {
     emit activity
     if !player.hasTrack() { return }
-    if dlActive {
-      snackbar(dlAlreadyMsg)
-      return
-    }
-    let qTrack = stores.toQueueTrack(p.pluginId, player.currentTrackModel(), p.remoteMode)
-    let r = await app.downloadTrack(qTrack, effectiveQuality)
-    if r.ok { snackbar(dlStartedMsg) } else { report(r) }
+    let r = await player.downloadCurrent(app, effectiveQuality)
+    if !r.ok { report(r) } else { snackbar(if r.code == "active" { dlAlreadyMsg } else { dlStartedMsg }) }
   }
   // Seek, transport and action rows keep one geometry across Cover <-> Lyrics (G1): only the
   // cover and Title/Artist morph, via GPU Transform, so Android does no layout during it.
@@ -294,12 +189,6 @@ pub component CoverControls(
     let waitMs = models.scaledMotionWaitMs(340, app.animatorDurationScale(), env.reduceMotion)
     if waitMs > 0 { await sleep(waitMs * 1ms) }
     textCompact = lyricsMode
-  }
-  async fn skip(next: bool) {
-    emit activity
-    let valid = if next { player.canSkipNext() } else { player.canSkipPrev() }
-    app.haptic(if valid { "confirm" } else { "reject" })
-    if valid { if next { report(await player.skipNext()) } else { report(await player.skipPrev()) } }
   }
   let availW = max(env.width - env.safeLeft - env.safeRight, 280.0)
   let effectiveWrapperW = if metaWrapperW > 0.0 { metaWrapperW } else if compact { models.compactControlsWidth(availW) } else { availW }
@@ -414,12 +303,7 @@ pub component CoverControls(
         // Error banner lives inside metaWrapper with fixed spacing so appearing/clearing
         // never moves the rows below it mid-morph or triggers stale VPA overwrites.
         if hasError {
-          Row {
-            margin: [8, sidePad, 0, sidePad]; padding: [4, 12]; gap: 8; align: .center; radius: 12; background: container
-            Text(stores.formatError(p.errorCode, p.error)) { grow: 1; minWidth: 0; font: .callout; color: fg }
-            if p.errorCode == "signIn" { components.AlbumButton(tr.librarySignIn(), "person.circle") { filled: true; shrink: 0; on activate { report(await app.startSignIn(p.pluginId)) } } }
-            else if p.errorCode == "setup" { components.AlbumButton(tr.playerOpenSettings(), "gearshape") { shrink: 0; on activate { emit settings } } }
-          }
+          PlaybackErrorRow { margin: [8, sidePad, 0, sidePad]; on settings { emit settings } }
         }
       }
       // Single persistent Cover Artwork in portrait mode: fixed `size: safeCoverSize` (never
@@ -451,25 +335,15 @@ pub component CoverControls(
       }
     }
     SeekProgressSection(sidePad, fg, secondary, primary) { opacity: fadeA; on activity { emit activity }; on scrub(a) { emit scrub(a) } }
-    Row {
-      height: basePlaySize; justify: .center; align: .center; gap: if compact { 18 } else { 24 }; opacity: fadeA
+    TransportRow(basePlaySize, baseSkipSize, baseSkipGlyph) {
+      gap: if compact { 18 } else { 24 }; opacity: fadeA
       margin: if compact { [0.0, 0.0, 0.0, 0.0] } else { [models.portraitTransportTopInset, 0, models.portraitTransportBottomInset, 0] }
-      components.IconControl("backward.fill", tr.playerPrevious()) { size: baseSkipSize; glyphSize: baseSkipGlyph; fg: fg; dim: !player.canSkipPrev(); on activate { await skip(false) } }
-      mygo_core.MyGoPlayButton {
-        width: basePlaySize; height: basePlaySize; playing: p.playing; loading: p.loading; enabled: player.hasTrack(); reduceMotion: env.reduceMotion
-        containerColor: pal.primary; contentColor: pal.onPrimary; label: if p.playing { tr.playerPause() } else { tr.playerPlay() }; on press { player.togglePlayPause(); emit activity }
-      }
-      components.IconControl("forward.fill", tr.playerNext()) { size: baseSkipSize; glyphSize: baseSkipGlyph; fg: fg; dim: !player.canSkipNext(); on activate { await skip(true) } }
+      on activity { emit activity }
     }
     Row {
       padding: [0, max(0.0, sidePad - 12.0)]; justify: if shownActions.comment || shownActions.add || shownActions.stream { .spaceBetween } else { .spaceAround }; align: .center
       opacity: actionsAlpha * fadeA
-      components.IconControl(playModeIcon(mode), playModeTitle(mode)) {
-        fgHex: if modeActive { pal.onPrimaryContainer } else { pal.onSurfaceVariant }
-        bg: if modeActive { activeBg } else { #00000000 }
-        fg: if modeActive { activeFg } else { secondary }
-        on activate { app.haptic("tick"); let _ = player.cyclePlayMode(); emit activity }
-      }
+      PlayModeButton { on activity { emit activity } }
       if shownActions.add {
         components.IconControl("queue_add", tr.trackAddToPlaylist()) {
           fgHex: pal.onSurfaceVariant; fg: secondary; on activate { emit addToPlaylist }

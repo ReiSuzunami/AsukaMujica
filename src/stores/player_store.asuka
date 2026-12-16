@@ -30,6 +30,10 @@ pub store PlayerStore {
   pub let trackLikes = TrackLikes()
   pub state nowPlayingOpen = false
   pub state nowPlayingSubpage = "cover"
+  /// Now Playing is the landscape lyrics stage: it shows the lyrics whichever of cover and lyrics portrait is on.
+  pub state lyricsStage = false
+  /// The page (cover or lyrics) the queue or the comments were opened from.
+  pub state stagePage = "cover"
   pub state sheetPullActive = false
   pub state sheetPullDelta = 0.0
   pub state sheetPullGen = 0
@@ -47,6 +51,9 @@ pub store PlayerStore {
   pub state listen: mygo_core.ListenState = idleListenState()
   pub state listenSheetOpen = false; pub state listenServerUrl = loadListenServerUrl(); pub state listenPendingJoinUrl = ""
   pub state listenNickname = loadListenNickname()
+  /// A large landscape window shows the lyrics stage instead of the cover beside the controls.
+  pub state prefersLyricsStage = loadPrefersLyricsStage()
+  pub fn setPrefersLyricsStage(v: bool) { prefersLyricsStage = v; savePrefersLyricsStage(v) }
 
   pub fn listenActive() -> bool = listen.active
   pub fn listenReadOnly() -> bool = listen.active && listen.role == "guest" && listen.guestPolicy == "read_only"
@@ -60,7 +67,18 @@ pub store PlayerStore {
   pub async fn pickTrackNow(pluginId: string, track: models.Track, remoteMode: bool) -> mygo_core.CallResult { if listenReadOnly() { return failResult("read_only", "") }; rememberTracks(pluginId, [track]); let r = await listenPickNow(toQueueTrack(pluginId, track, remoteMode)); if r.ok { await syncQueue() }; return r }
   pub async fn pickOfflineNow(item: mygo_core.DownloadItem) -> mygo_core.CallResult { if listenReadOnly() { return failResult("read_only", "") }; let r = await listenPickNow(toOfflineQueueTrack(item)); if r.ok { await syncQueue() }; return r }
   pub async fn appendRoomBatch(qTracks: [mygo_core.QueueTrack], shuffled: bool, seed: int) -> mygo_core.CallResult { if listenReadOnly() { return failResult("read_only", "") }; let r = await listenAppendFilteredBatch(qTracks, shuffled, seed); if r.ok { await syncQueue() }; return r }
-  pub fn lyricsSelectionLive() -> bool = lyricsSelecting && nowPlayingOpen && nowPlayingSubpage == "lyrics" && !lyricsLoading && lyricsSelJson == lyricsJson && lyricsSelTrack == trackKey()
+  /// Downloads the playing track: "active" when it is under way already, else "started" or the failure.
+  pub async fn downloadCurrent(app: AppStore, quality: string) -> mygo_core.CallResult {
+    let item = app.downloadForTrack(playback.pluginId, playback.trackId)
+    if item?.status == "queued" || item?.status == "downloading" { return mygo_core.CallResult(ok: true, code: "active", message: "", data: "") }
+    let r = await app.downloadTrack(toQueueTrack(playback.pluginId, currentTrackModel(), playback.remoteMode), quality)
+    return if r.ok { mygo_core.CallResult(ok: true, code: "started", message: "", data: "") } else { r }
+  }
+  pub fn onNowPlayingStage() -> bool = nowPlayingSubpage == "cover" || nowPlayingSubpage == "lyrics"
+  pub fn lyricsOnScreen() -> bool = nowPlayingSubpage == "lyrics" || (lyricsStage && nowPlayingSubpage == "cover")
+  /// Back from the queue or the comments, to the page they were opened from.
+  pub fn returnToStage() { nowPlayingSubpage = stagePage }
+  pub fn lyricsSelectionLive() -> bool = lyricsSelecting && nowPlayingOpen && lyricsOnScreen() && !lyricsLoading && lyricsSelJson == lyricsJson && lyricsSelTrack == trackKey()
   pub fn beginLyricsSelection(id: string) { lyricsSelJson = lyricsJson; lyricsSelTrack = trackKey(); lyricsSelection = models.orderedLyricIds(lyrics, [id]); lyricsShareOpen = false; lyricsSelecting = true }
   /// False when the line can't be picked.
   pub fn toggleLyricsLine(id: string) -> bool { if let next = models.toggleLyricId(lyrics, lyricsSelection, id) { lyricsSelection = next; return true }; return false }

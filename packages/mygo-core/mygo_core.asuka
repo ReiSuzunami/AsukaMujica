@@ -456,6 +456,18 @@ pub platform component MyGoAmbientBackdrop {
   prop reduceMotion: bool = false
 }
 
+/// The lyrics stage's backdrop: the cover as turning, twisted, blurred copies that flow while music plays and
+/// move with its low end. It fades in over what is behind it once the cover is ready (nothing without one).
+pub platform component MyGoFlowBackdrop {
+  prop artworkPath: string = ""
+  prop bgTop: string = ""
+  prop bgBottom: string = ""
+  prop primaryColor: string = ""
+  prop dark: bool = false
+  prop playing: bool = false
+  prop reduceMotion: bool = false
+}
+
 /// Album/media cover frame with optional chromatic ambient shadow, 1px specular border,
 /// and deterministic multi-blob radial fallback art when no image path is available.
 pub platform component MyGoArtworkFrame {

@@ -1,0 +1,99 @@
+import ../theme
+import ../models
+import ../stores
+import ../components
+import mygo_core
+
+/// Landscape on a screen with room for it: the cover (or the lyrics in its place) beside the controls.
+component LandscapeSplit(coverSize: float, availH: float, rowPad: float, alpha: float, lyricsLayerVisible: bool, morphBusy: bool) {
+  prop shareRef: Ref = Ref()
+  prop qualityRef: Ref = Ref()
+  /// Offers the lyrics stage instead.
+  prop offersModes = false
+  event pan(g: Gesture)
+  event swipe(g: Gesture, toLyrics: bool)
+  event close
+  event openShare
+  event openQuality
+  event toggleMode
+  event showPage(page: string)
+  event settings
+  event toggleLike
+  event addToPlaylist
+  use player: stores.PlayerStore
+  let env = environment()
+  let p = player.playback
+  let pal = player.albumPalette
+  let fg = theme.hexColor(pal.onSurface, .label)
+  let topBtnBg = fg.opacity(if env.dark { 0.11 } else { 0.07 })
+  let lyricsMode = player.nowPlayingSubpage == "lyrics"
+  let selecting = player.lyricsSelectionLive()
+  let roomWaiting = player.listenActive() && !player.hasTrack()
+  Column {
+    grow: 1
+    Row {
+      grow: 1; align: .center; justify: .center; gap: 16; padding: [0, rowPad]; opacity: alpha
+      View {
+        grow: 1; basis: 0; minWidth: 180; height: max(availH - 24.0, 160.0)
+        // Layer 0: Persistent Lyrics layer (active for touches immediately when lyricsMode
+        // flips true because the visual Cover below has zero touch listeners).
+        Column {
+          absolute: true; left: 0; right: 0; top: 0; bottom: 0
+          panAxis: .horizontal; on pan(g) { emit swipe(g, false) }
+          hidden: !lyricsLayerVisible; a11yHidden: !lyricsMode
+          opacity: if lyricsMode { 1.0 } else { 0.0 }
+          NowPlayingLyrics(lyricsLayerVisible) { on tapEmpty { emit showPage("cover") } }
+        }
+        // Layer 1: Non-interactive decorative fading Cover Artwork (100% touch pass-through
+        // so fading Cover never steals touches from visible Lyrics at any duration scale).
+        Column {
+          absolute: true; left: 0; right: 0; top: 0; bottom: 0; align: .center; justify: .center
+          hidden: lyricsMode && !morphBusy; a11yHidden: true
+          opacity: if lyricsMode { 0.0 } else { 1.0 }
+          transform: Transform(scale: if lyricsMode { 0.94 } else { 1.0 })
+          // uiux-allow M1-TRANSITION: the waiting room's cover gives way to the first track's in place
+          if roomWaiting { components.ListenWaitingCover(coverSize, theme.hexColor(pal.primary, .accent)) } else {
+            components.Artwork(p.pluginId, player.currentArtworkUrl()) { resolvedPath: player.effectiveArtworkPath(); seedKey: player.trackKey(); monogram: p.title.slice(0, 1); size: coverSize; cornerRadius: 28; cornerMotionMs: if !env.reduceMotion && (morphBusy || animating()) { 340.0 } else { 0.0 }; showGlow: !lyricsMode; glowColor: pal.primary }
+          }
+        }
+        // Layer 2: Interactive Cover touch/pan surface (mounted strictly when !lyricsMode).
+        // uiux-allow M1-TRANSITION: an invisible touch surface
+        if !lyricsMode {
+          Column {
+            absolute: true; left: 0; right: 0; top: 0; bottom: 0; align: .center; justify: .center
+            panAxis: .vertical; on pan(g) { emit pan(g) }
+            View {
+              width: coverSize; height: coverSize
+              role: .button; label: tr.playerLyrics()
+              on press { emit showPage("lyrics") }
+              panAxis: .horizontal; on pan(g) { emit swipe(g, true) }
+            }
+          }
+        }
+      }
+      Scroll { grow: 1; basis: 0; maxWidth: 400; maxHeight: max(availH - 12.0, 200.0)
+        CoverControls(true, lyricsMode, false, 0.0, 0.0, lyricsLayerVisible, morphBusy, true) {
+          qualityRef: qualityRef; on openQuality { emit openQuality }
+          on settings { emit settings }
+          on toggleLike { emit toggleLike }
+          on showCover { emit showPage("cover") }
+          on openComments { emit showPage("comments") }
+          on addToPlaylist { emit addToPlaylist }
+          on openQueue { emit showPage("queue") }
+        }
+      }
+    }
+    Row {
+      absolute: true; left: 0; right: 0; top: 0; padding: [4, 16]; justify: .spaceBetween; align: .center; a11yHidden: selecting
+      components.IconControl("chevron.down", tr.actionClose()) { innerBgSize: 40; bg: topBtnBg; fg: fg; glyphSize: 26; glyphOffsetY: 1.0; on activate { emit close } }
+      Row {
+        gap: 8; align: .center
+        if offersModes { components.IconControl("lyrics", tr.playerLyricsOnly()) { innerBgSize: 40; bg: topBtnBg; fg: fg; fgHex: pal.onSurface; glyphSize: 20; on activate { emit toggleMode } } }
+        View {
+          ref: shareRef
+          components.IconControl("square.and.arrow.up", tr.trackShare()) { innerBgSize: 40; bg: topBtnBg; fg: fg; glyphSize: 20; glyphOffsetX: -1.0; dim: !player.hasTrack(); on activate { if player.hasTrack() { emit openShare } } }
+        }
+      }
+    }
+  }
+}

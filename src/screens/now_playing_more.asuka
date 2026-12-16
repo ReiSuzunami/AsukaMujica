@@ -1,0 +1,43 @@
+import ../theme
+import ../models
+import ../stores
+import ../components
+import mygo_core
+
+/// The lyrics stage's overflow menu: what its bottom row has no room for. Declared beside Now Playing's other
+/// menus, above the orientation branches (see QualityMenu).
+component NowPlayingMoreMenu(open: bool, anchor: Ref) {
+  event dismiss
+  event addToPlaylist
+  use app: stores.AppStore
+  use player: stores.PlayerStore
+  let p = player.playback
+  let snap = app.pluginById(p.pluginId)
+  let download = app.downloadForTrack(p.pluginId, p.trackId)
+  let startedMsg = tr.downloadStarted(title: p.title)
+  let activeMsg = tr.downloadAlreadyActive(title: p.title)
+  fn items() -> [components.MenuItem] {
+    var out: [components.MenuItem] = []
+    if player.hasTrack() && (snap?.can("addToPlaylist") ?? false) { out.push(components.MenuItem(id: "playlist", title: tr.trackAddToPlaylist(), icon: "music.note.list")) }
+    if player.hasTrack() && (snap?.can("stream") ?? false) {
+      out.push(components.MenuItem(id: "download", title: tr.trackDownload(), icon: if download?.status == "completed" { "checkmark.circle.fill" } else { "square.and.arrow.down" }))
+    }
+    out.push(components.MenuItem(id: "output", title: tr.playerOutput(device: audioOutputLabel(player.audioOutput)), icon: "speaker.wave.2"))
+    if app.experimentalListenEnabled || player.listenActive() { out.push(components.MenuItem(id: "listen", title: tr.listenTitle(), icon: "person.2")) }
+    return out
+  }
+  async fn choose(id: string) {
+    if id == "playlist" { emit addToPlaylist }
+    else if id == "output" { let _ = player.openAudioOutputSwitcher() }
+    else if id == "listen" { player.listenSheetOpen = true }
+    else {
+      let r = await player.downloadCurrent(app, currentQuality(p.quality, app.preferredQuality))
+      if !r.ok { report(r) } else { snackbar(if r.code == "active" { activeMsg } else { startedMsg }) }
+    }
+  }
+  components.ActionMenuOverlay(open, anchor, items()) {
+    palette: player.albumPalette
+    on dismiss { emit dismiss }
+    on select(id) { emit dismiss; await choose(id) }
+  }
+}

@@ -1,0 +1,191 @@
+import ../theme
+import ../models
+import ../stores
+import ../components
+import mygo_core
+
+/// The landscape lyrics stage: the lyrics over the whole window, and controls that come at a tap and leave on
+/// their own while playing. It is laid out in the window's full size, so the lyrics never move with the system
+/// bars or the controls; only the controls keep to the safe area. alpha: the mode switch's fade. held: a menu or
+/// sheet is open, so the controls stay.
+pub component LyricsStage(alpha: float, windowW: float, windowH: float, held: bool) {
+  prop shareRef: Ref = Ref()
+  prop qualityRef: Ref = Ref()
+  prop moreRef: Ref = Ref()
+  /// Offers the cover beside the controls instead.
+  prop offersModes = false
+  /// A vertical pan on the header.
+  event pan(g: Gesture)
+  event close
+  event openShare
+  event openQuality
+  event openMore
+  event toggleMode
+  event showPage(page: string)
+  event settings
+  event toggleLike
+  use app: stores.AppStore
+  use player: stores.PlayerStore
+  let env = environment()
+  let p = player.playback
+  let pal = player.albumPalette
+  let fg = theme.hexColor(pal.onSurface, .label)
+  let secondary = theme.hexColor(pal.onSurfaceVariant, .secondaryLabel)
+  let primary = theme.hexColor(pal.primary, .accent)
+  let shade = theme.hexColor(pal.bgBottom, .background)
+  let topBtnBg = fg.opacity(if env.dark { 0.11 } else { 0.07 })
+  let snap = app.pluginById(p.pluginId)
+  let hasError = !p.error.isEmpty()
+  let roomWaiting = player.listenActive() && !player.hasTrack()
+  let selecting = player.lyricsSelectionLive()
+  let bare = !roomWaiting && !player.lyricsLoading && player.lyrics.isEmpty()
+  // The controls: up, or faded and then parked (hidden, so nothing in them draws or takes touches).
+  state up = true
+  state parked = false
+  state tick = 0
+  state scrubbing = false
+  state screenReader = false
+  let shown = up && !selecting
+  async fn showControls() {
+    // Picking lines has the screen to itself; coming up under it would leave them half up afterwards.
+    if selecting { return }
+    tick += 1
+    // Unparked in a flush of its own, so the fade has something laid out to fade.
+    if parked { parked = false; await sleep(1ms) }
+    if !up { animate(theme.motion(theme.effectsDefault, env.reduceMotion)) { up = true } }
+  }
+  fn hideControls() { if up { animate(theme.motion(theme.effectsSlow, env.reduceMotion)) { up = false } } }
+  async fn toggleControls() { if up { hideControls() } else { await showControls() } }
+  let leaves = shown && p.playing && !held && !scrubbing && !screenReader && !hasError
+  task((leaves, tick)) {
+    if !leaves { return }
+    await sleep(models.stageControlsIdleMs * 1ms)
+    hideControls()
+  }
+  // A pause brings them back; the gap between two tracks (loading, or an instant of neither) doesn't.
+  let paused = !p.playing && !p.loading
+  task(paused) { if paused { await sleep(400ms); await showControls() } }
+  task((hasError, selecting)) { if hasError && !selecting { await showControls() } }
+  task(selecting) { if selecting { hideControls() } }
+  // A screen reader's tap on a line plays it, so nothing would bring the controls back: they stay.
+  task((screenReader, selecting)) { if screenReader && !selecting { await showControls() } }
+  task((shown, parked)) {
+    if shown || parked { return }
+    let waitMs = models.scaledMotionWaitMs(theme.motionMs(theme.effectsSlow, env.reduceMotion), app.animatorDurationScale(), false)
+    if waitMs > 0 { await sleep(waitMs * 1ms) }
+    if !shown { parked = true }
+  }
+  let controlsA = if shown { 1.0 } else { 0.0 }
+  let slide = if shown || env.reduceMotion { 0.0 } else { 8.0 }
+  // The text column, centered between margins that clear a cutout; the rows carry their own inset.
+  let marginL = models.stageSideMargin(windowW, env.safeLeft)
+  let marginR = models.stageSideMargin(windowW, env.safeRight)
+  let room = max(windowW - marginL - marginR, 160.0)
+  let textW = min(room, models.stageTextMaxWidth)
+  let lyricsLeft = marginL + (room - textW) / 2.0 - models.lyricRowInset
+  let controlsSide = max(env.safeLeft, env.safeRight) + 16.0
+  let controlsW = min(max(windowW - controlsSide * 2.0, 280.0), models.stageControlsMaxWidth)
+  let controlsLeft = (windowW - controlsW) / 2.0
+  let backRef = Ref()
+  View {
+    absolute: true; left: -env.safeLeft; top: -env.safeTop; width: windowW; height: windowH; opacity: alpha
+    mygo_core.MyGoWindowStage { absolute: true; left: 0; top: 0; width: 1; height: 1; immersive: true; keepScreenOn: p.playing; on screenReaderChange(on) { screenReader = on } }
+    mygo_core.MyGoFlowBackdrop {
+      absolute: true; left: 0; right: 0; top: 0; bottom: 0
+      artworkPath: player.effectiveArtworkPath(); bgTop: pal.bgTop; bgBottom: pal.bgBottom; primaryColor: pal.primary
+      dark: env.dark; playing: p.playing; reduceMotion: env.reduceMotion
+    }
+    // Everything beside the lyrics takes the same tap they do.
+    View {
+      ref: backRef; absolute: true; left: 0; right: 0; top: 0; bottom: 0; a11yHidden: true
+      // Reading `.pressed` keeps Android's default ripple off the whole screen.
+      opacity: if backRef.pressed { 0.0 } else { 0.0 }
+      on press { await toggleControls() }
+    }
+    // uiux-allow M1-TRANSITION: a track without lyrics takes their place under the mode fade, as lyrics load
+    if roomWaiting || bare {
+      Row {
+        absolute: true; left: marginL; right: marginR; top: 0; bottom: 0; align: .center; justify: .center; gap: 20
+        opacity: if shown { 0.28 } else { 1.0 }
+        // uiux-allow M1-TRANSITION: the waiting room's cover gives way to the first track's in place
+        if roomWaiting {
+          components.ListenWaitingCover(104, primary)
+          Text(tr.listenWaitingHeader()) { shrink: 1; lines: 2; font: Font(size: 22, weight: .bold); color: fg }
+        } else {
+          components.Artwork(p.pluginId, player.currentArtworkUrl()) { resolvedPath: player.effectiveArtworkPath(); seedKey: player.trackKey(); monogram: p.title.slice(0, 1); size: 104; cornerRadius: 16 }
+          Column {
+            shrink: 1; minWidth: 0; gap: 4
+            Text(p.title) { lines: 2; font: Font(size: 22, weight: .bold); color: fg }
+            Text(p.artist) { lines: 1; font: Font(size: 16.5); color: secondary }
+          }
+        }
+      }
+    } else {
+      Column {
+        absolute: true; left: lyricsLeft; top: 0; bottom: 0; width: textW + models.lyricRowInset * 2.0
+        opacity: if shown { 0.28 } else { 1.0 }
+        NowPlayingLyrics(true, 0.0, models.stageFocusFraction, models.stageTextScale(windowH), shown) {
+          on tapEmpty { await toggleControls() }
+          on browsed { if !screenReader { hideControls() } }
+        }
+      }
+    }
+    View {
+      absolute: true; left: 0; right: 0; top: 0; height: env.safeTop + 104; a11yHidden: true; hidden: parked; opacity: controlsA
+      gradient: Gradient(stops: [Stop(color: shade.opacity(0.92), at: 0.0), Stop(color: shade.opacity(0.85), at: 0.5), Stop(color: shade.opacity(0.0), at: 1.0)], startX: 0, startY: 0, endX: 0, endY: 1)
+    }
+    View {
+      absolute: true; left: 0; right: 0; bottom: 0; height: env.safeBottom + 176; a11yHidden: true; hidden: parked; opacity: controlsA
+      gradient: Gradient(stops: [Stop(color: shade.opacity(0.0), at: 0.0), Stop(color: shade.opacity(0.88), at: 0.4), Stop(color: shade.opacity(0.94), at: 1.0)], startX: 0, startY: 0, endX: 0, endY: 1)
+    }
+    Row {
+      absolute: true; left: controlsLeft; top: env.safeTop + 8; width: controlsW; align: .center; gap: 4
+      hidden: parked; a11yHidden: !shown; opacity: controlsA; transform: Transform(y: -slide)
+      panAxis: .vertical; on pan(g) { tick += 1; emit pan(g) }
+      components.IconControl("chevron.down", tr.actionClose()) { innerBgSize: 40; bg: topBtnBg; fg: fg; glyphSize: 26; glyphOffsetY: 1.0; on activate { emit close } }
+      // uiux-allow M1-TRANSITION: no cover only while a room waits for its first track
+      if player.hasTrack() {
+        View {
+          margin: [0, 8, 0, 4]; shrink: 0; a11yHidden: true
+          components.Artwork(p.pluginId, player.currentArtworkUrl()) { resolvedPath: player.effectiveArtworkPath(); seedKey: player.trackKey(); monogram: p.title.slice(0, 1); size: 40; cornerRadius: 10 }
+        }
+      }
+      Column {
+        grow: 1; minWidth: 0
+        Text(p.title) { lines: 1; font: Font(style: .subheadline, weight: .semibold); color: fg }
+        Text(p.artist) { lines: 1; font: .footnote; color: secondary }
+      }
+      if player.listenActive() { components.ListenTogetherBadge(fg, secondary, primary) }
+      MetaActionButtons("", fg, secondary, primary, snap?.can("like") ?? false, false, 0.0, qualityRef, false, true, false) { on toggleLike { tick += 1; emit toggleLike } }
+      if offersModes { components.IconControl("album", tr.playerCoverAndLyrics()) { fg: secondary; fgHex: pal.onSurfaceVariant; glyphSize: 22; on activate { emit toggleMode } } }
+      View {
+        ref: shareRef
+        components.IconControl("square.and.arrow.up", tr.trackShare()) { fg: secondary; glyphSize: 22; dim: !player.hasTrack(); on activate { if player.hasTrack() { emit openShare } } }
+      }
+      View {
+        ref: moreRef
+        components.IconControl("ellipsis", tr.playerMore()) { fg: secondary; glyphSize: 22; on activate { emit openMore } }
+      }
+    }
+    Column {
+      absolute: true; left: controlsLeft; bottom: env.safeBottom + 8; width: controlsW; gap: 4
+      hidden: parked; a11yHidden: !shown; opacity: controlsA; transform: Transform(y: slide)
+      if hasError { PlaybackErrorRow(1) { on settings { emit settings } } }
+      SeekProgressSection(4.0, fg, secondary, primary, true) { on activity { tick += 1 }; on scrub(a) { scrubbing = a } }
+      Row {
+        align: .center
+        Row {
+          grow: 1; basis: 0; minWidth: 0; align: .center; gap: 4
+          PlayModeButton { on activity { tick += 1 } }
+          MetaActionButtons(currentQuality(p.quality, app.preferredQuality), fg, secondary, primary, false, false, 0.0, qualityRef, true, false) { on openQuality { tick += 1; emit openQuality } }
+        }
+        TransportRow(56, 52, 28) { shrink: 0; gap: 16; on activity { tick += 1 } }
+        Row {
+          grow: 1; basis: 0; minWidth: 0; align: .center; justify: .end; gap: 4
+          if snap?.can("comments") ?? false { components.IconControl("comment", tr.playerComments()) { fgHex: pal.onSurfaceVariant; fg: secondary; on activate { emit showPage("comments") } } }
+          components.IconControl("queue_music", tr.playerQueue()) { fgHex: pal.onSurfaceVariant; fg: secondary; on activate { emit showPage("queue") } }
+        }
+      }
+    }
+  }
+}

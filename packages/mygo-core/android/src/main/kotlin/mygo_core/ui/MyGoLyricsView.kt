@@ -13,7 +13,6 @@ import androidx.core.view.isInvisible
 import androidx.core.view.isVisible
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
-import kotlin.math.max
 import mygo_core.MyGoLyricsViewEvents
 
 /**
@@ -31,18 +30,11 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
     private val metrics: DisplayMetrics = resources.displayMetrics
     private fun dp(v: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, metrics)
 
-    private var positionMs = 0L
-    private var positionAt = 0L
-    private var playing = false
+    private val clock = LyricsClock()
     private var canSeek = true
     private var reduceMotion = false
     private var trackKey = ""
-    private var activeColorProp = ""
-    private var inactiveColorProp = ""
-    private var chipBgProp = ""
-    private var chipFgProp = ""
-    private var activeColor = 0
-    private var inactiveColor = 0
+    private val colors = LyricsColors()
 
     private var shownActive = Int.MIN_VALUE
     private var followPaused = false
@@ -50,6 +42,8 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
     private var baselineIndex = -1
     /** The host's focus anchor (px; 0 = this view's own height): see [LyricsController.focusBoxHeight]. */
     private var focusAnchorPx = 0
+    private var stageFocus = 0f
+    private var stageTextScale = 1f
     private var interlude = false
 
     private val layoutManager = LinearLayoutManager(context)
@@ -66,7 +60,7 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
     private val empty = lyricsEmptyLabel(context, ::dp) { events.tapEmpty() }
     private val rowPainter = LyricsRowPainter(controller, ::dp)
     private val pickTransition = LyricsPickTransition(list) { applyRowStates(animate = live && !reduceMotion) }
-    private val dots = LyricsInterludeDots(this, list, layoutManager, ::dp, { shownActive }, { interlude }, ::focusBox)
+    private val dots = LyricsInterludeDots(this, list, layoutManager, ::dp, { shownActive }, { interlude }, ::focusBox, { controller.geometry })
     private val baseline = LyricsSeekBaseline(context, ::dp, { list.invalidate() }, ::baselineTextEnd) { if (baselineIndex >= 0) onLineTap(baselineIndex) }
 
     private var windowVisible = true
@@ -81,15 +75,8 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
     private fun focusBox(h: Int): Int = LyricsController.focusBoxHeight(h, focusAnchorPx)
 
     init {
-        list.layoutManager = layoutManager
-        list.adapter = adapter
-        list.itemAnimator = null
-        // No list padding: with clipToPadding the rows fade out fully at the
-        // viewport's edges (padding outside the fade showed raw glyphs).
-        list.setPadding(0, 0, 0, 0)
-        list.isVerticalFadingEdgeEnabled = true
-        list.setFadingEdgeLength(dp(LyricsController.FADING_EDGE_DP).toInt())
-        list.overScrollMode = OVER_SCROLL_NEVER
+        setUpLyricsList(list, layoutManager, adapter)
+        list.setFadingEdgeLength(dp(controller.geometry.fadingEdgeDp).toInt())
         list.addItemDecoration(dots.edgeSpace)
         list.addItemDecoration(dots.lane)
         list.addItemDecoration(baseline.line)
@@ -145,16 +132,13 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
     }
 
     fun setPositionMs(v: Long) {
-        positionMs = max(0L, v)
-        positionAt = SystemClock.uptimeMillis()
+        clock.setPosition(v)
         refreshActive()
     }
 
     fun setPlaying(v: Boolean) {
-        if (playing == v) return
-        positionMs = estimatedPosition()
-        positionAt = SystemClock.uptimeMillis()
-        playing = v
+        if (clock.playing == v) return
+        clock.setPlaying(v)
         refreshActive()
         updateBreathing()
     }
@@ -166,6 +150,31 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
         if (px == focusAnchorPx) return
         focusAnchorPx = px
         onFocusBoxChanged()
+    }
+
+    /** The host's focus line (a share of the height; 0: portrait's) and text scale: see [LyricsGeometry]. */
+    fun setGeometry(focusFraction: Float = stageFocus, textScale: Float = stageTextScale) {
+        stageFocus = focusFraction
+        stageTextScale = textScale
+        val next = LyricsGeometry.of(focusFraction, textScale)
+        if (next == controller.geometry) return
+        controller.geometry = next
+        updateFadingEdge(height)
+        for (i in 0 until list.childCount) {
+            (list.getChildAt(i) as? LyricRowView)?.setStyle(controller.style, next.textBoost(resources.configuration.fontScale))
+        }
+        onFocusBoxChanged()
+        focus.onStyleChanged()
+    }
+
+    private fun updateFadingEdge(h: Int) {
+        val most = dp(controller.geometry.fadingEdgeDp).toInt()
+        list.setFadingEdgeLength(if (h > 0) controller.geometry.fadingEdgePx(most, h) else most)
+    }
+
+    /** The host shows something over the lyrics: browsing ends, so its chip and pill don't sit under it. */
+    fun setCovered(v: Boolean) {
+        if (v && followPaused) resumeFollowing()
     }
 
     fun setSeekHereLabel(v: String) = baseline.setLabel(v)
@@ -228,10 +237,7 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
     }
 
     fun setColors(active: String? = null, inactive: String? = null, chipBg: String? = null, chipFg: String? = null) {
-        active?.let { activeColorProp = it }
-        inactive?.let { inactiveColorProp = it }
-        chipBg?.let { chipBgProp = it }
-        chipFg?.let { chipFgProp = it }
+        colors.set(active, inactive, chipBg, chipFg)
         refreshColors()
     }
 
@@ -240,15 +246,11 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
     fun setEmptyLabel(v: String) { empty.text = v; updateEmpty() }
 
     private fun refreshColors() {
-        val ctx = ThemePalette.themedFor(this)
-        activeColor = ColorHex.parse(activeColorProp) ?: ThemePalette.color(ctx, ThemePalette.Role.ON_SURFACE)
-        inactiveColor = ColorHex.parse(inactiveColorProp) ?: activeColor
-        val chipBg = ColorHex.parse(chipBgProp) ?: ThemePalette.color(ctx, ThemePalette.Role.SECONDARY_CONTAINER)
-        val chipFg = ColorHex.parse(chipFgProp) ?: ThemePalette.color(ctx, ThemePalette.Role.ON_SECONDARY_CONTAINER)
-        chip.setColors(bg = chipBg, fg = chipFg)
-        baseline.setColors(lineColor = (inactiveColor and 0x00FFFFFF) or 0x33000000, pillBg = chipBg, pillFg = chipFg)
-        empty.setTextColor(ColorHex.parse(inactiveColorProp) ?: ThemePalette.color(ctx, ThemePalette.Role.ON_SURFACE_VARIANT))
-        dots.setColor(activeColor)
+        colors.resolve(this)
+        chip.setColors(bg = colors.chipBg, fg = colors.chipFg)
+        baseline.setColors(lineColor = (colors.inactive and 0x00FFFFFF) or 0x33000000, pillBg = colors.chipBg, pillFg = colors.chipFg)
+        empty.setTextColor(colors.empty)
+        dots.setColor(colors.active)
         applyRowStates(animate = false)
         list.invalidate()
     }
@@ -261,15 +263,9 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
 
     // ---- the active line -------------------------------------------------------------------------------
 
-    private fun estimatedPosition(): Long {
-        if (!playing) return positionMs
-        val elapsed = (SystemClock.uptimeMillis() - positionAt).coerceIn(0L, 3000L)
-        return positionMs + elapsed
-    }
-
     private fun refreshActive(forceInstant: Boolean = false) {
         removeCallbacks(tick)
-        val pos = estimatedPosition()
+        val pos = clock.now()
         val oldActive = shownActive
         val active = controller.effectiveActive(pos, SystemClock.uptimeMillis())
         val nowInterlude = controller.isInterlude(pos) && !selection.active
@@ -307,7 +303,7 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
         if (!live) return
         val delay = when {
             controller.lockIndex >= 0 -> 120L
-            !playing -> return
+            !clock.playing -> return
             else -> controller.nextBoundary(pos)?.let { (it - pos).coerceIn(16L, 3000L) } ?: return
         }
         postDelayed(tick, delay)
@@ -321,7 +317,7 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
     }
 
     private fun applyRowState(holder: LyricRowHolder, animate: Boolean) {
-        rowPainter.apply(holder, shownActive, activeColor, inactiveColor, followPaused, baselineIndex, reduceMotion, animate, selection)
+        rowPainter.apply(holder, shownActive, colors.active, colors.inactive, followPaused, baselineIndex, reduceMotion, animate, selection)
         adapter.syncShareAction(holder, offer = !selection.active)
     }
 
@@ -340,12 +336,13 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
 
     private fun onUserScroll() {
         // Unsynced lyrics have nothing to follow: browsing them is free.
-        if (controller.lines.isEmpty() || controller.isUnsynced || selection.active) return
-        cancelWaves()
+        if (controller.lines.isEmpty() || selection.active) return
         events.browse()
+        if (controller.isUnsynced) return
+        cancelWaves()
         setFollowPaused(true)
         setChipVisible(true)
-        baseline.placeAt(LyricsController.focusOffset(focusBox(list.height)))
+        baseline.placeAt(controller.geometry.focusOffset(focusBox(list.height)))
         updateBaseline()
         baseline.setVisible(true, instant = reduceMotion || !live)
         scheduleResume()
@@ -353,7 +350,7 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
 
     /** The row now under the baseline: lit, and its start shown beside the play button. */
     private fun updateBaseline() {
-        val index = LyricsSeekBaseline.indexUnder(list, LyricsController.focusOffset(focusBox(list.height)))
+        val index = LyricsSeekBaseline.indexUnder(list, controller.geometry.focusOffset(focusBox(list.height)))
         if (index == baselineIndex) return
         baselineIndex = index
         applyRowStates(animate = false)
@@ -378,7 +375,7 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
     private fun onFocusBoxChanged(h: Int = height, oldh: Int = -1) {
         list.invalidateItemDecorations()
         if (oldh < 0 || focusBox(h) != focusBox(oldh)) focus.onHeightChanged()
-        baseline.placeAt(LyricsController.focusOffset(focusBox(h)))
+        baseline.placeAt(controller.geometry.focusOffset(focusBox(h)))
     }
 
     private fun scheduleResume() {
@@ -421,7 +418,7 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
     // ---- interlude dots ------------------------------------------------------------------------------
 
     private fun updateBreathing() {
-        dots.update(interlude && playing && !reduceMotion && live)
+        dots.update(interlude && clock.playing && !reduceMotion && live)
     }
 
     // ---- lifecycle & layout ---------------------------------------------------------------------------
@@ -434,7 +431,7 @@ class LyricsRootView(context: Context, private val events: MyGoLyricsViewEvents)
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (h == oldh) return
-        list.setFadingEdgeLength(LyricsController.fadingEdgePx(dp(LyricsController.FADING_EDGE_DP).toInt(), h))
+        updateFadingEdge(h)
         // The edge space follows the height (the focus moves with it unless anchored), then the active row is re-centered.
         onFocusBoxChanged(h, oldh)
     }

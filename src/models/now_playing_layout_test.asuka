@@ -74,3 +74,19 @@ test "portrait lyrics fade the controls only while playing lyrics there are to r
   expect(!lyricsControlsAutoHide(false, true, true, false, true))
 }
 
+
+test "a phone in landscape is always the lyrics stage, a larger screen by choice" {
+  for (w, h) in [(752.0, 338.0), (640.0, 320.0), (915.0, 412.0)] {
+    expect(usesLyricsStage(w, h, false) && usesLyricsStage(w, h, true) && !offersLandscapeModes(w, h))
+  }
+  expect(offersLandscapeModes(1280.0, 800.0))
+  expect(!usesLyricsStage(1280.0, 800.0, false) && usesLyricsStage(1280.0, 800.0, true))
+  // Portrait (phone or tablet) and a square window are neither.
+  for (w, h) in [(390.0, 844.0), (800.0, 1280.0), (600.0, 600.0)] { expect(!usesLyricsStage(w, h, true) && !offersLandscapeModes(w, h)) }
+}
+
+test "the stage's text clears a cutout and grows with the screen" {
+  expect(stageSideMargin(752.0, 0.0) > 60.0 && stageSideMargin(752.0, 48.0) == 64.0 && stageSideMargin(640.0, 0.0) >= lyricRowInset)
+  expect(stageTextScale(320.0) == 1.1 && stageTextScale(290.0) == 1.1 && stageTextScale(800.0) == 1.35 && stageTextScale(1200.0) == 1.35)
+  expect(closePullDistance(false, 315.0) == 110.0 && closePullDistance(true, 315.0) < 80.0 && closePullDistance(true, 800.0) == 80.0)
+}

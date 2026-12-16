@@ -16,8 +16,14 @@ pub platform component MyGoLyricsView {
   prop emptyLabel: string = ""
   /// "spotify" (crisp, flat) or "apple" (depth of field: blur + scale); anything else is "spotify".
   prop lyricsStyle: string = "spotify"
-  /// Focus box height (dp; 0 = own height), so the focus stays put as the view grows. browse: a drag began.
+  /// Focus box height (dp; 0 = own height), so the focus stays put as the view grows. browse: a drag began (unsynced lyrics too).
   prop focusAnchorDp: float = 0
+  /// Where the active line's center sits, as a share of the focus box (0 = portrait's, just under a quarter down).
+  prop focusFraction: float = 0
+  /// Text size multiplier; the system font scale wins when larger, they never multiply.
+  prop textScale: float = 1
+  /// The host shows controls over the lyrics: browsing ends.
+  prop covered: bool = false
   prop seekHereLabel: string = "Play from here"
   /// Picking lines to share: rows toggle instead of seeking, nothing follows playback, every row reads plainly.
   prop selecting: bool = false
@@ -34,6 +40,15 @@ pub platform component MyGoLyricsView {
   event lineLongPress(id: string)
   /// A tap on a line with text or its translation (id as in selection) while selecting.
   event lineToggle(id: string)
+}
+
+/// An invisible view that makes the window a stage while it is in front and focused: system bars hidden
+/// (an edge swipe shows them for a moment), the screen kept on. Covered, unfocused or gone, both are given back.
+pub platform component MyGoWindowStage {
+  prop immersive: bool = false
+  prop keepScreenOn: bool = false
+  /// A screen reader that explores by touch is on (or not any more); sent once up front when it is.
+  event screenReaderChange(on: bool)
 }
 
 /// What a lyric share card shows. Colors are "#rrggbb".

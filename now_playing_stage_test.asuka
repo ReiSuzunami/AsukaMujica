@@ -1,0 +1,84 @@
+import mygo_core
+import ./src/models
+import ./src/stores
+import ./src/screens
+
+fn stageStores(playing: bool) -> (stores.AppStore, stores.PlayerStore) {
+  let app = stores.AppStore()
+  app.plugins = [models.PluginSnapshot(id: "netease", exports: ["stream", "comments", "like", "addToPlaylist"])]
+  let player = stores.PlayerStore()
+  var p = stores.idlePlaybackState()
+  p.pluginId = "netease"; p.trackId = "t1"; p.currentItemId = "q1"; p.queueIndex = 0; p.title = "Track One"; p.artist = "Artist"; p.durationMs = 200000; p.playing = playing
+  player.playback = p
+  player.nowPlayingOpen = true; player.lyricsStage = true
+  return (app, player)
+}
+
+test "the stage's controls leave while playing and stay while paused or held" {
+  let (app, player) = stageStores(true)
+  let ui = mount(screens.LyricsStage(1.0, 752.0, 315.0, false), provide: [app, player])
+  ui.expect("Next"); ui.expect("Queue"); ui.expect("Comments"); ui.expect("Share"); ui.expect("More"); ui.expect("Like")
+  ui.expectNo("Cover and Lyrics") // a phone has no other mode
+  await sleep(4500ms)
+  ui.expectNo("Next"); ui.expectNo("Queue")
+  // A pause brings them back, to stay.
+  player.playback.playing = false
+  await sleep(600ms)
+  ui.expect("Next"); ui.expect("Queue")
+  await sleep(9000ms)
+  ui.expect("Queue")
+
+  let (app2, player2) = stageStores(true)
+  let menuOpen = mount(screens.LyricsStage(1.0, 752.0, 315.0, true), provide: [app2, player2])
+  await sleep(9000ms)
+  menuOpen.expect("Queue")
+}
+
+test "the gap between two tracks doesn't bring the stage's controls back" {
+  let (app, player) = stageStores(true)
+  let ui = mount(screens.LyricsStage(1.0, 752.0, 315.0, false), provide: [app, player])
+  await sleep(4500ms)
+  player.playback.playing = false
+  await sleep(100ms)
+  player.playback.loading = true; player.playback.trackId = "t2"
+  await sleep(2000ms)
+  player.playback.loading = false; player.playback.playing = true
+  await sleep(1000ms)
+  ui.expectNo("Queue")
+}
+
+test "an error on the stage shows its way out" {
+  let (app, player) = stageStores(false)
+  player.playback.errorCode = "signIn"; player.playback.error = "Sign in required"
+  let ui = mount(screens.LyricsStage(1.0, 752.0, 315.0, false), provide: [app, player])
+  ui.expect("Sign In")
+}
+
+test "lyrics are pickable on the stage from the cover page, and the queue returns to the page it left" {
+  let (_, player) = stageStores(true)
+  expect(player.nowPlayingSubpage == "cover" && player.lyricsOnScreen())
+  player.lyricsStage = false
+  expect(!player.lyricsOnScreen())
+  player.stagePage = "lyrics"; player.nowPlayingSubpage = "queue"
+  expect(!player.onNowPlayingStage())
+  player.returnToStage()
+  expect(player.nowPlayingSubpage == "lyrics")
+}
+
+test "a tap beside the lyrics while picking leaves nothing half shown afterwards" {
+  let (app, player) = stageStores(false)
+  player.lyricsJson = r#"[{"id":"0-1000","startMs":1000,"text":"First","translation":""},{"id":"1-5000","startMs":5000,"text":"Second","translation":""}]"#
+  let ui = mount(screens.LyricsStage(1.0, 752.0, 315.0, false), provide: [app, player])
+  ui.expect("Queue")
+  player.beginLyricsSelection("0-1000")
+  expect(player.lyricsSelectionLive())
+  await sleep(2000ms)
+  ui.expectNo("Queue")
+  // An error meanwhile waits for the picking to end.
+  player.playback.errorCode = "signIn"; player.playback.error = "Sign in required"
+  await sleep(1000ms)
+  ui.expectNo("Queue")
+  player.endLyricsSelection()
+  await sleep(1000ms)
+  ui.expect("Queue"); ui.expect("Sign In")
+}

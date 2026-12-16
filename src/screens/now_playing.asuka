@@ -27,7 +27,9 @@ pub component NowPlayingOverlay {
   let snap = app.pluginById(p.pluginId)
   let shareBtnRef = Ref()
   let qualityBtnRef = Ref()
+  let moreBtnRef = Ref()
   state shareMenuOpen = false
+  state moreMenuOpen = false
   let sub = player.nowPlayingSubpage
   let lyricsMode = sub == "lyrics"
   let onStage = sub == "cover" || sub == "lyrics"
@@ -38,6 +40,10 @@ pub component NowPlayingOverlay {
   let compact = models.isNowPlayingCompact(availW, availH)
   let stageStatic = models.nowPlayingStageStatic(availW, availH, env.fontScale, !p.error.isEmpty())
   let usePortraitMorph = !compact && stageStatic
+  // A phone in landscape is the lyrics stage; a larger screen chooses between it and the split.
+  let offersModes = models.offersLandscapeModes(env.width, env.height)
+  let lyricsStage = models.usesLyricsStage(env.width, env.height, player.prefersLyricsStage)
+  task(lyricsStage) { player.lyricsStage = lyricsStage }
   let compactRowPad = models.compactRowHorizontalPad(availW)
   let subPad = if availW >= 680.0 { (availW - 680.0) / 2.0 } else { 0.0 }
   let fontExtra = max(env.fontScale - 1.0, 0.0) * 52.0
@@ -55,7 +61,7 @@ pub component NowPlayingOverlay {
   state grabberTick = 0
   state commentTotal = 0
   state playlistPickerOpen = false
-  task(player.trackKey()) { commentTotal = 0; playlistPickerOpen = false; shareMenuOpen = false }
+  task(player.trackKey()) { commentTotal = 0; playlistPickerOpen = false; shareMenuOpen = false; moreMenuOpen = false }
   // Without the static morph (compact or cramped stage) the cover <-> lyrics swap dips the stage
   // and fades it back, the same for taps, swipes and Back.
   state stageDip = 1.0
@@ -119,6 +125,7 @@ pub component NowPlayingOverlay {
   }
   let subTransition = if env.reduceMotion { Transition(fade: true) } else { Transition(fade: true, y: 12) }
   fn switchPage(page: string, spatial: bool = false) {
+    if onStage { player.stagePage = sub }
     if spatial && !env.reduceMotion && stageStatic {
       // One native ViewPropertyAnimator batch over pure GPU transform + opacity (zero
       // frame/measure/layout changes during the entire 340ms morph -> locked 120fps).
@@ -135,6 +142,12 @@ pub component NowPlayingOverlay {
       animate(theme.motion(if entering { theme.effectsDefault } else { theme.effectsFast }, env.reduceMotion)) { player.nowPlayingSubpage = page }
     }
   }
+  /// The split or the lyrics stage, on a screen with room for both: the new one fades in.
+  fn toggleStage() {
+    player.setPrefersLyricsStage(!player.prefersLyricsStage)
+    stageDip = 0.0
+    animate(theme.motion(theme.effectsDefault, env.reduceMotion)) { stageDip = 1.0 }
+  }
   fn openSettings() { app.requestPluginSettings(p.pluginId) }
   let selecting = player.lyricsSelectionLive()
   // Leaving the lyrics page (or its lyrics changing) ends picking lines, so nothing stale comes back.
@@ -147,7 +160,7 @@ pub component NowPlayingOverlay {
         animate(theme.motion(theme.effectsFast, env.reduceMotion)) { grabberVisible = true }
       }
     }
-    if g.state == .ended && (g.translationY > 110 || g.velocityY > 520) { close(true) }
+    if g.state == .ended && (g.translationY > models.closePullDistance(lyricsStage, availH) || g.velocityY > 520) { close(true) }
     else if g.state == .ended || g.state == .cancelled {
       animate(theme.motion(theme.sheetSpring, env.reduceMotion)) { dragY = 0.0 }
       grabberTick += 1
@@ -234,7 +247,7 @@ pub component NowPlayingOverlay {
       mygo_core.MyGoAmbientBackdrop {
         absolute: true; left: 0; right: 0; top: 0; bottom: 0
         artworkPath: player.effectiveArtworkPath(); bgTop: pal.bgTop; bgBottom: pal.bgBottom; primaryColor: pal.primary
-        dark: env.dark; scrimStrength: if sub != "cover" { 0.42 } else { 0.0 }; reduceMotion: env.reduceMotion
+        dark: env.dark; scrimStrength: if sub != "cover" || lyricsStage { 0.42 } else { 0.0 }; reduceMotion: env.reduceMotion
       }
     }
     if !compact || !onStage {
@@ -256,7 +269,7 @@ pub component NowPlayingOverlay {
             innerBgSize: 40; bg: topBtnBg; fg: fg; glyphSize: 26
             glyphOffsetX: if onStage { 0.0 } else { -1.0 }
             glyphOffsetY: if onStage { 1.0 } else { 0.0 }
-            on activate { if onStage { close() } else { switchPage("cover") } }
+            on activate { if onStage { close() } else { switchPage(player.stagePage) } }
           }
           Column {
             grow: 1; minWidth: 0; align: .center; gap: 2
@@ -291,56 +304,21 @@ pub component NowPlayingOverlay {
         CommentsPage { on totalChanged(n) { commentTotal = n } }
         CompactTransport()
       }
+    } else if lyricsStage {
+      LyricsStage(stageDip, env.width, env.height, shareMenuOpen || qualityOpen || moreMenuOpen || playlistPickerOpen || player.listenSheetOpen || coveredBySettings) {
+        shareRef: shareBtnRef; qualityRef: qualityBtnRef; moreRef: moreBtnRef; offersModes: offersModes
+        on pan(g) { pan(g) }
+        on close { close() }; on openShare { shareMenuOpen = true }; on openQuality { qualityOpen = !qualityOpen }; on openMore { moreMenuOpen = true }; on toggleMode { toggleStage() }
+        on showPage(page) { switchPage(page) }
+        on settings { openSettings() }; on toggleLike { emit toggleLike }
+      }
     } else if compact {
-      Row {
-        grow: 1; align: .center; justify: .center; gap: 16; padding: [0, compactRowPad]; opacity: stageDip
-        View {
-          grow: 1; basis: 0; minWidth: 180; height: max(realAvailH - 24.0, 160.0)
-          // Layer 0: Persistent Lyrics layer (active for touches immediately when lyricsMode
-          // flips true because the visual Cover below has zero touch listeners).
-          Column {
-            absolute: true; left: 0; right: 0; top: 0; bottom: 0
-            panAxis: .horizontal; on pan(g) { await swipeCoverLyrics(g, false) }
-            hidden: !lyricsLayerVisible; a11yHidden: !lyricsMode
-            opacity: if lyricsMode { 1.0 } else { 0.0 }
-            NowPlayingLyrics(lyricsLayerVisible) { on tapEmpty { switchPage("cover", true) } }
-          }
-          // Layer 1: Non-interactive decorative fading Cover Artwork (100% touch pass-through
-          // so fading Cover never steals touches from visible Lyrics at any duration scale).
-          Column {
-            absolute: true; left: 0; right: 0; top: 0; bottom: 0; align: .center; justify: .center
-            hidden: lyricsMode && !morphBusy; a11yHidden: true
-            opacity: if lyricsMode { 0.0 } else { 1.0 }
-            transform: Transform(scale: if lyricsMode { 0.94 } else { 1.0 })
-            if roomWaiting { components.ListenWaitingCover(coverSize, theme.hexColor(pal.primary, .accent)) } else {
-              components.Artwork(p.pluginId, player.currentArtworkUrl()) { resolvedPath: player.effectiveArtworkPath(); seedKey: player.trackKey(); monogram: p.title.slice(0, 1); size: coverSize; cornerRadius: 28; cornerMotionMs: if !env.reduceMotion && (morphBusy || animating()) { 340.0 } else { 0.0 }; showGlow: !lyricsMode; glowColor: pal.primary }
-            }
-          }
-          // Layer 2: Interactive Cover touch/pan surface (mounted strictly when !lyricsMode).
-          if !lyricsMode {
-            Column {
-              absolute: true; left: 0; right: 0; top: 0; bottom: 0; align: .center; justify: .center
-              panAxis: .vertical; on pan(g) { pan(g) }
-              View {
-                width: coverSize; height: coverSize
-                role: .button; label: tr.playerLyrics()
-                on press { switchPage("lyrics", true) }
-                panAxis: .horizontal; on pan(g) { await swipeCoverLyrics(g, true) }
-              }
-            }
-          }
-        }
-        Scroll { grow: 1; basis: 0; maxWidth: 400; maxHeight: max(realAvailH - 12.0, 200.0)
-          CoverControls(true, lyricsMode, false, 0.0, 0.0, lyricsLayerVisible, morphBusy, true) {
-            qualityRef: qualityBtnRef; on openQuality { qualityOpen = !qualityOpen }
-            on settings { openSettings() }
-            on toggleLike { emit toggleLike }
-            on showCover { switchPage("cover", true) }
-            on openComments { switchPage("comments") }
-            on addToPlaylist { playlistPickerOpen = true }
-            on openQueue { switchPage("queue") }
-          }
-        }
+      LandscapeSplit(coverSize, realAvailH, compactRowPad, stageDip, lyricsLayerVisible, morphBusy) {
+        shareRef: shareBtnRef; qualityRef: qualityBtnRef; offersModes: offersModes
+        on pan(g) { pan(g) }; on swipe(g, toLyrics) { await swipeCoverLyrics(g, toLyrics) }
+        on close { close() }; on openShare { shareMenuOpen = true }; on openQuality { qualityOpen = !qualityOpen }; on toggleMode { toggleStage() }
+        on showPage(page) { switchPage(page, page == "cover" || page == "lyrics") }
+        on settings { openSettings() }; on toggleLike { emit toggleLike }; on addToPlaylist { playlistPickerOpen = true }
       }
     } else if usePortraitMorph {
       Column {
@@ -446,18 +424,9 @@ pub component NowPlayingOverlay {
         }
       }
     }
-    if compact && onStage {
-      Row {
-        absolute: true; left: 0; right: 0; top: 0; padding: [4, 16]; justify: .spaceBetween; align: .center; a11yHidden: selecting
-        components.IconControl("chevron.down", tr.actionClose()) { innerBgSize: 40; bg: topBtnBg; fg: fg; glyphSize: 26; glyphOffsetY: 1.0; on activate { close() } }
-        View {
-          ref: shareBtnRef
-          components.IconControl("square.and.arrow.up", tr.trackShare()) { innerBgSize: 40; bg: topBtnBg; fg: fg; glyphSize: 20; glyphOffsetX: -1.0; dim: !player.hasTrack(); on activate { if player.hasTrack() { shareMenuOpen = true } } }
-        }
-      }
-    }
     if selecting { LyricsSelectBar() { absolute: true; left: 0; right: 0; top: 0 } }
-    NowPlayingShareMenu(shareMenuOpen, shareBtnRef, lyricsMode) { on dismiss { shareMenuOpen = false } }
+    NowPlayingMoreMenu(moreMenuOpen, moreBtnRef) { on dismiss { moreMenuOpen = false }; on addToPlaylist { playlistPickerOpen = true } }
+    NowPlayingShareMenu(shareMenuOpen, shareBtnRef, player.lyricsOnScreen()) { on dismiss { shareMenuOpen = false } }
     QualityMenu(qualityOpen, qualityBtnRef) { on dismiss { qualityOpen = false }; on chose { if lyricsMode { await noteActivity() } } }
     LyricsShareFlow(selecting, env.width, env.height - env.safeTop - env.safeBottom)
     Sheet {

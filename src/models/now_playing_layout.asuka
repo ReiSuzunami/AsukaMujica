@@ -157,3 +157,41 @@ pub let lyricsControlsIdleMs = 2000
 pub fn lyricsControlsAutoHide(portraitMorph: bool, lyricsMode: bool, playing: bool, morphBusy: bool, hasLyrics: bool) -> bool {
   return portraitMorph && lyricsMode && playing && !morphBusy && hasLyrics
 }
+
+/// A landscape window at least this tall (dp) is a tablet's or an unfolded phone's: it has room for the cover
+/// beside the lyrics, and a choice between the two.
+pub let wideStageMinHeight = 500.0
+
+/// Whether a landscape window offers both the cover beside the controls and the lyrics stage. Like
+/// usesLyricsStage it takes the window's full size: the stage hides the system bars, so a choice made on what
+/// they leave would undo itself.
+pub fn offersLandscapeModes(windowW: float, windowH: float) -> bool {
+  return isNowPlayingCompact(windowW, windowH) && windowH >= wideStageMinHeight
+}
+
+/// Whether Now Playing is the full-screen lyrics stage: always on a phone in landscape, by choice on a larger screen.
+pub fn usesLyricsStage(windowW: float, windowH: float, prefersLyrics: bool) -> bool {
+  return isNowPlayingCompact(windowW, windowH) && (prefersLyrics || windowH < wideStageMinHeight)
+}
+
+/// How long (ms) the lyrics stage plays untouched before its controls leave.
+pub let stageControlsIdleMs = 3000
+
+/// The lyric rows' own side inset (dp): the stage's column is this much wider than its text each side.
+pub let lyricRowInset = 24.0
+
+/// Widest lyric text and controls (dp) on the stage.
+pub let stageTextMaxWidth = 720.0
+pub let stageControlsMaxWidth = 760.0
+
+/// Where the active line's center sits on the stage.
+pub let stageFocusFraction = 0.46
+
+/// The stage's text margin (dp) on a side whose safe inset is safeSide.
+pub fn stageSideMargin(windowW: float, safeSide: float) -> float = max(safeSide + 16.0, windowW * 0.08)
+
+/// The stage's lyric text scale: 1.1 on a 320dp-tall phone, 1.35 from 800dp.
+pub fn stageTextScale(windowH: float) -> float = min(1.35, max(1.1, 1.1 + (windowH - 320.0) / 480.0 * 0.25))
+
+/// How far (dp) a pull on the header must go to close Now Playing: less on a short window.
+pub fn closePullDistance(stage: bool, availH: float) -> float = if stage { min(80.0, availH * 0.25) } else { 110.0 }

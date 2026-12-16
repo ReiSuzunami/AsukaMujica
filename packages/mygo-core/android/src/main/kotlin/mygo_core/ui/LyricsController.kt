@@ -226,7 +226,7 @@ class LyricsController {
         fun pivotX(width: Int, padH: Float, rtl: Boolean): Float = if (rtl) width - padH else padH
 
         /** The active line's center, px down a viewport this tall. */
-        fun focusOffset(viewportHeight: Int): Int = (viewportHeight * FOCUS_FRACTION).toInt()
+        fun focusOffset(viewportHeight: Int, fraction: Float = FOCUS_FRACTION): Int = (viewportHeight * fraction).toInt()
 
         /**
          * The height the focus and the leading space are measured against: the host's anchor when
@@ -324,8 +324,8 @@ class LyricsController {
          * padding: padding that large leaves TalkBack's page scroll no
          * room): the first row starts just above the focus, without a canyon.
          */
-        fun leadingSpace(viewportHeight: Int, paddingTop: Int): Int =
-            max(0, (viewportHeight * LEADING_FRACTION).toInt() - paddingTop)
+        fun leadingSpace(viewportHeight: Int, paddingTop: Int, fraction: Float = LEADING_FRACTION): Int =
+            max(0, (viewportHeight * fraction).toInt() - paddingTop)
 
         /**
          * The intro dot lane (above the first row, before any line is active):
@@ -335,13 +335,13 @@ class LyricsController {
         fun introLaneHeight(leadingSpace: Int, desiredLane: Int): Int = min(desiredLane, leadingSpace).coerceAtLeast(0)
 
         /** The space after the last row, so it can reach the focus (measured in a [boxHeight] box) too. */
-        fun trailingSpace(viewportHeight: Int, paddingBottom: Int, boxHeight: Int = viewportHeight): Int =
-            max(0, viewportHeight - focusOffset(boxHeight) - paddingBottom)
+        fun trailingSpace(viewportHeight: Int, paddingBottom: Int, boxHeight: Int = viewportHeight, fraction: Float = FOCUS_FRACTION): Int =
+            max(0, viewportHeight - focusOffset(boxHeight, fraction) - paddingBottom)
 
         /** The scroll that puts a view's center at the focus of the box (a smooth scroller's dt). */
-        fun focusDelta(viewStart: Int, viewEnd: Int, boxStart: Int, boxEnd: Int): Int {
+        fun focusDelta(viewStart: Int, viewEnd: Int, boxStart: Int, boxEnd: Int, fraction: Float = FOCUS_FRACTION): Int {
             val center = viewStart + (viewEnd - viewStart) / 2
-            val focus = boxStart + focusOffset(boxEnd - boxStart)
+            val focus = boxStart + focusOffset(boxEnd - boxStart, fraction)
             return focus - center
         }
     }
@@ -353,6 +353,7 @@ class LyricsController {
     var creditIndices: Set<Int> = emptySet()
         private set
     var style: Style = Style.SPOTIFY
+    var geometry = LyricsGeometry.PORTRAIT
 
     /** Which side of a row the interlude's dot lane is on. */
     enum class LaneSide { NONE, TOP, BOTTOM }

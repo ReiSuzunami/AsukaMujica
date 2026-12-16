@@ -315,15 +315,16 @@ component RootShell {
             animate(theme.motion(theme.sheetFling, env.reduceMotion)) {
               player.cancelSheetPull()
             }
-          } else if player.nowPlayingSubpage != "cover" {
+          } else if !player.onNowPlayingStage() {
+            animate(theme.motion(theme.effectsFast, env.reduceMotion)) { player.returnToStage() }
+          } else if player.nowPlayingSubpage == "lyrics" && !player.lyricsStage {
             let availW = max(env.width - env.safeLeft - env.safeRight, 280.0)
             let availH = max(env.height - env.safeTop - env.safeBottom, 300.0)
             let stageStatic = screens.nowPlayingStageStatic(availW, availH, env.fontScale, !player.playback.error.isEmpty())
-            if player.nowPlayingSubpage == "lyrics" && (!stageStatic || env.reduceMotion) {
+            if !stageStatic || env.reduceMotion {
               player.nowPlayingSubpage = "cover"
             } else {
-              let anim = if player.nowPlayingSubpage == "lyrics" { theme.stageSmooth } else { theme.effectsFast }
-              animate(theme.motion(anim, env.reduceMotion)) { player.nowPlayingSubpage = "cover" }
+              animate(theme.motion(theme.stageSmooth, env.reduceMotion)) { player.nowPlayingSubpage = "cover" }
             }
           }
           else { animate(theme.motion(theme.sheetClose, env.reduceMotion)) { player.nowPlayingOpen = false } }

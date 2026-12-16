@@ -151,12 +151,16 @@ internal class BassEnergyEstimator(
 
 /**
  * Passthrough ExoPlayer [BaseAudioProcessor] that taps decoded PCM bass energy
- * into [AudioEnergyTap] only while this player is primary and a smoke seekbar is live.
+ * into [AudioEnergyTap] only while this player is primary and something watches it (a smoke
+ * seekbar, the lyrics stage's backdrop), and into [timeline] by media time.
  */
 @OptIn(UnstableApi::class)
 internal class AudioLevelTapProcessor(
     private val isPrimary: () -> Boolean,
 ) : BaseAudioProcessor() {
+    /** This player's energy by media time, kept for whichever player is primary by the time it is heard. */
+    val timeline = EnergyTimeline()
+    private val meter = EnergyMeter(timeline)
     private var estimator = BassEnergyEstimator()
     private var encoding = C.ENCODING_INVALID
 
@@ -167,12 +171,14 @@ internal class AudioLevelTapProcessor(
         }
         encoding = enc
         estimator = BassEnergyEstimator(inputAudioFormat.sampleRate, inputAudioFormat.channelCount)
+        meter.configure(inputAudioFormat.sampleRate, inputAudioFormat.channelCount)
         return inputAudioFormat
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
         val remaining = inputBuffer.remaining()
         if (remaining <= 0) return
+        meter.process(inputBuffer, float = encoding == C.ENCODING_PCM_FLOAT, measure = AudioEnergyTap.hasObservers())
         if (isPrimary() && AudioEnergyTap.hasObservers()) {
             val level = when (encoding) {
                 C.ENCODING_PCM_16BIT -> estimator.processPcm16(inputBuffer)
@@ -191,11 +197,13 @@ internal class AudioLevelTapProcessor(
 
     override fun onFlush(streamMetadata: AudioProcessor.StreamMetadata) {
         estimator.reset()
+        meter.restart(streamMetadata.positionOffsetUs)
         if (isPrimary()) AudioEnergyTap.bassLevel = 0f
     }
 
     override fun onReset() {
         estimator.reset()
+        timeline.clear()
         encoding = C.ENCODING_INVALID
         if (isPrimary()) AudioEnergyTap.bassLevel = 0f
     }
@@ -250,6 +258,7 @@ internal fun buildMyGoExoPlayer(
         .build()
         .also {
             built = it
+            EnergyTimeline.register(it, tap.timeline)
             it.repeatMode = Player.REPEAT_MODE_OFF
             it.shuffleModeEnabled = false
         }

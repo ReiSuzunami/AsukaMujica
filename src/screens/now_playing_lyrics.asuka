@@ -12,7 +12,8 @@ component PageDots(isLyrics: bool, activeColor: Color) {
 
 /// Leaf lyrics view isolating 1 Hz `player.positionMs` reactivity from NowPlayingOverlay.
 /// Freezes the last seen position while hidden so reopening lyrics never jumps back to line 0.
-component NowPlayingLyrics(live: bool, focusAnchor: float = 0.0) {
+/// focusFraction, textScale and covered (controls over the lyrics): the landscape stage's, see MyGoLyricsView.
+component NowPlayingLyrics(live: bool, focusAnchor: float = 0.0, focusFraction: float = 0.0, textScale: float = 1.0, covered: bool = false) {
   event tapEmpty
   event seeked
   event browsed
@@ -42,7 +43,7 @@ component NowPlayingLyrics(live: bool, focusAnchor: float = 0.0) {
       activeColor: pal.onSurface; inactiveColor: pal.onSurface
       chipBgColor: pal.primaryContainer; chipFgColor: pal.onPrimaryContainer
       backToCurrentLabel: tr.playerBackToCurrent(); emptyLabel: tr.emptyLyrics()
-      focusAnchorDp: focusAnchor; seekHereLabel: tr.playerPlayFromHere()
+      focusAnchorDp: focusAnchor; focusFraction: focusFraction; textScale: textScale; covered: covered; seekHereLabel: tr.playerPlayFromHere()
       selecting: player.lyricsSelectionLive(); selection: player.lyricsSelection.joined(separator: "\n"); shareLineLabel: tr.lyricsShareLine()
       on lineLongPress(id) { if live { player.beginLyricsSelection(id) } }
       on lineToggle(id) { if player.toggleLyricsLine(id) { app.haptic("tick") } }

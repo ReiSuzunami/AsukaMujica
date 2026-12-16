@@ -41,7 +41,7 @@ import kotlin.math.max
 class LyricRowView(context: Context) : View(context) {
     private val metrics: DisplayMetrics get() = resources.displayMetrics
     private fun dp(v: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, metrics)
-    private fun sp(v: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, v, metrics)
+    private fun sp(v: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, v, metrics) * textBoost
 
     /** One paint per emphasis tier (900 / 600 / 500 / 400; all 500 for a credit line). */
     private val tierPaints = Array(LyricsController.MAX_TIER + 1) { TextPaint(Paint.ANTI_ALIAS_FLAG) }
@@ -52,6 +52,8 @@ class LyricRowView(context: Context) : View(context) {
     private var weightTier = LyricsController.MAX_TIER
     private var credit = false
     private var style = LyricsController.Style.SPOTIFY
+    /** Times every text size ([LyricsGeometry.textBoost]). */
+    private var textBoost = 1f
     /** [0] (the widest, Black weight) sets the line breaks and height; [1..3] reuse its breaks, built on demand. */
     private val tierLayouts = arrayOfNulls<StaticLayout>(LyricsController.MAX_TIER + 1)
     private var forcedText: CharSequence = ""
@@ -100,7 +102,7 @@ class LyricRowView(context: Context) : View(context) {
         // Credit lines are metadata in one Medium weight (every tier: no weight jump).
         for ((tier, paint) in tierPaints.withIndex()) {
             paint.textSize = main
-            paint.typeface = weight(LyricsController.fontWeight(tier, credit))
+            paint.typeface = LyricFonts.weight(LyricsController.fontWeight(tier, credit))
         }
         translationPaint.textSize = sp(LyricsController.translationSizeSp(style))
     }
@@ -121,9 +123,10 @@ class LyricRowView(context: Context) : View(context) {
     }
 
     /** The style's text size, line spacing, padding and translation gap (a relayout when it changes). */
-    fun setStyle(v: LyricsController.Style) {
-        if (style == v) return
+    fun setStyle(v: LyricsController.Style, boost: Float = textBoost) {
+        if (style == v && textBoost == boost) return
         style = v
+        textBoost = boost
         updateTextSizes()
         builtWidth = -1
         requestLayout()
@@ -482,19 +485,5 @@ class LyricRowView(context: Context) : View(context) {
         updateTextSizes()
         builtWidth = -1
         requestLayout()
-    }
-
-    private companion object {
-        val MEDIUM_LEGACY: Typeface by lazy { Typeface.create("sans-serif-medium", Typeface.NORMAL) }
-        val BLACK_LEGACY: Typeface by lazy { Typeface.create("sans-serif-black", Typeface.NORMAL) }
-
-        /** The system sans at a weight: exact on API 28+, Black / Bold / Medium / Regular families before. */
-        fun weight(w: Int): Typeface = when {
-            Build.VERSION.SDK_INT >= 28 -> Typeface.create(Typeface.DEFAULT, w, false)
-            w >= 900 -> BLACK_LEGACY
-            w >= 600 -> Typeface.DEFAULT_BOLD
-            w >= 500 -> MEDIUM_LEGACY
-            else -> Typeface.DEFAULT
-        }
     }
 }

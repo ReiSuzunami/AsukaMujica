@@ -1,4 +1,5 @@
 import mygo_core
+import platform/storage
 import std/json
 import ../models
 
@@ -257,3 +258,7 @@ fn playerSetNormalizeEnabled(enabled: bool) {
 fn playerSyncLikedState(pluginId: string, trackId: string, liked: bool, known: bool) {
   do { let player = try mygo_core.MyGoPlayer(); try player.syncLikedState(pluginId, trackId, liked, known) } catch _ {}
 }
+
+let savedPrefersLyricsStage = storage.Value("landscapeLyricsStage", false)
+fn loadPrefersLyricsStage() -> bool = savedPrefersLyricsStage.value
+fn savePrefersLyricsStage(v: bool) { savedPrefersLyricsStage.value = v; storage.flush() }

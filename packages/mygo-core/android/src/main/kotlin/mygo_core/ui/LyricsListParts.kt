@@ -33,6 +33,18 @@ internal fun fillHeightSpec(spec: Int, fallbackPx: Int): Int = View.MeasureSpec.
     View.MeasureSpec.EXACTLY,
 )
 
+/** The lyrics list's fixed setup: its rows, no item animations, no overscroll and fading vertical edges. */
+internal fun setUpLyricsList(list: RecyclerView, layoutManager: RecyclerView.LayoutManager, adapter: RecyclerView.Adapter<*>) {
+    list.layoutManager = layoutManager
+    list.adapter = adapter
+    list.itemAnimator = null
+    // No list padding: with clipToPadding the rows fade out fully at the
+    // viewport's edges (padding outside the fade showed raw glyphs).
+    list.setPadding(0, 0, 0, 0)
+    list.isVerticalFadingEdgeEnabled = true
+    list.overScrollMode = View.OVER_SCROLL_NEVER
+}
+
 internal class LyricRowHolder(val row: LyricRowView) : RecyclerView.ViewHolder(row) {
     /** TalkBack's "share this line" action on this row, if it has one, and its label. */
     var shareAction: Int? = null
@@ -77,6 +89,7 @@ internal class LyricsAdapter(
 
     override fun onBindViewHolder(holder: LyricRowHolder, position: Int) {
         val line = controller.lines[position]
+        holder.row.setStyle(controller.style, controller.geometry.textBoost(holder.row.resources.configuration.fontScale))
         holder.row.bind(line.text, line.translation, credit = controller.isCredit(position), style = controller.style)
         applyRowState(holder)
     }
@@ -98,7 +111,7 @@ internal class LyricsAdapter(
 
     // A cached row comes back without a rebind: bring it up to the current state.
     override fun onViewAttachedToWindow(holder: LyricRowHolder) {
-        holder.row.setStyle(controller.style)
+        holder.row.setStyle(controller.style, controller.geometry.textBoost(holder.row.resources.configuration.fontScale))
         applyRowState(holder)
     }
 

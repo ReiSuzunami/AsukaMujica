@@ -1,0 +1,78 @@
+import ../theme
+import ../models
+import ../stores
+import ../components
+import mygo_core
+
+fn playModeTitle(mode: string) -> string = match mode {
+  "repeatAll" => tr.playerRepeatAll()
+  "repeatOne" => tr.playerRepeatOne()
+  "shuffle" => tr.playerShuffleOn()
+  _ => tr.playerRepeatOff()
+}
+
+fn playModeIcon(mode: string) -> string = match mode {
+  "shuffle" => "shuffle"
+  "repeatOne" => "repeat.1"
+  "repeatAll" => "repeat"
+  _ => "sequence"
+}
+
+/// Previous, play / pause and next, for the portrait, split and landscape controls alike.
+component TransportRow(playSize: float, skipSize: float, skipGlyph: float) {
+  /// Any of the three was used.
+  event activity
+  use app: stores.AppStore
+  use player: stores.PlayerStore
+  let env = environment()
+  let p = player.playback
+  let pal = player.albumPalette
+  let fg = theme.hexColor(pal.onSurface, .label)
+  async fn skip(next: bool) {
+    emit activity
+    let valid = if next { player.canSkipNext() } else { player.canSkipPrev() }
+    app.haptic(if valid { "confirm" } else { "reject" })
+    if valid { if next { report(await player.skipNext()) } else { report(await player.skipPrev()) } }
+  }
+  Row {
+    height: playSize; justify: .center; align: .center
+    components.IconControl("backward.fill", tr.playerPrevious()) { size: skipSize; glyphSize: skipGlyph; fg: fg; dim: !player.canSkipPrev(); on activate { await skip(false) } }
+    mygo_core.MyGoPlayButton {
+      width: playSize; height: playSize; playing: p.playing; loading: p.loading; enabled: player.hasTrack(); reduceMotion: env.reduceMotion
+      containerColor: pal.primary; contentColor: pal.onPrimary; label: if p.playing { tr.playerPause() } else { tr.playerPlay() }; on press { player.togglePlayPause(); emit activity }
+    }
+    components.IconControl("forward.fill", tr.playerNext()) { size: skipSize; glyphSize: skipGlyph; fg: fg; dim: !player.canSkipNext(); on activate { await skip(true) } }
+  }
+}
+
+/// The play mode, one tap per step (sequence, repeat all, repeat one, shuffle).
+component PlayModeButton {
+  event activity
+  use app: stores.AppStore
+  use player: stores.PlayerStore
+  let pal = player.albumPalette
+  let mode = player.playMode()
+  let active = mode != "sequence"
+  components.IconControl(playModeIcon(mode), playModeTitle(mode)) {
+    fgHex: if active { pal.onPrimaryContainer } else { pal.onSurfaceVariant }
+    // uiux-allow K1-HEX: no fill while inactive
+    bg: if active { theme.hexColor(pal.primaryContainer, .accent) } else { #00000000 }
+    fg: if active { theme.hexColor(pal.onPrimaryContainer, .label) } else { theme.hexColor(pal.onSurfaceVariant, .secondaryLabel) }
+    on activate { app.haptic("tick"); let _ = player.cyclePlayMode(); emit activity }
+  }
+}
+
+/// Why playback stopped, with the way out of it (sign in, or the source's settings). maxLines: 0 = as many as it needs.
+component PlaybackErrorRow(maxLines: int = 0) {
+  event settings
+  use app: stores.AppStore
+  use player: stores.PlayerStore
+  let p = player.playback
+  let pal = player.albumPalette
+  Row {
+    padding: [4, 12]; gap: 8; align: .center; radius: 12; background: theme.hexColor(pal.surfaceContainer, .secondaryBackground)
+    Text(stores.formatError(p.errorCode, p.error)) { grow: 1; minWidth: 0; lines: maxLines; font: .callout; color: theme.hexColor(pal.onSurface, .label) }
+    if p.errorCode == "signIn" { components.AlbumButton(tr.librarySignIn(), "person.circle") { filled: true; shrink: 0; on activate { report(await app.startSignIn(p.pluginId)) } } }
+    else if p.errorCode == "setup" { components.AlbumButton(tr.playerOpenSettings(), "gearshape") { shrink: 0; on activate { emit settings } } }
+  }
+}

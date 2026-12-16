@@ -32,6 +32,7 @@ internal class LyricsInterludeDots(
     private val interlude: () -> Boolean,
     /** The list height → the height its focus is measured against ([LyricsController.focusBoxHeight]). */
     private val focusBox: (Int) -> Int,
+    private val geometry: () -> LyricsGeometry,
 ) {
     private var breath = 0f
     private var breathAnimator: ValueAnimator? = null
@@ -149,7 +150,7 @@ internal class LyricsInterludeDots(
             val h = if (parent.height > 0) parent.height else parent.measuredHeight
             if (pos == 0) {
                 // A dot lane above the first row is carved out of this space, so the row never moves.
-                val leading = LyricsController.leadingSpace(focusBox(h), parent.paddingTop)
+                val leading = geometry().leadingSpace(focusBox(h), parent.paddingTop)
                 val lane = if (LyricsController.interludeLaneSide(0, shownActive(), interlude()) == LyricsController.LaneSide.TOP) {
                     LyricsController.introLaneHeight(leading, laneHeight)
                 } else {
@@ -157,14 +158,14 @@ internal class LyricsInterludeDots(
                 }
                 outRect.top = max(0, leading - lane)
             }
-            if (pos == state.itemCount - 1) outRect.bottom = LyricsController.trailingSpace(h, parent.paddingBottom, focusBox(h))
+            if (pos == state.itemCount - 1) outRect.bottom = geometry().trailingSpace(h, parent.paddingBottom, focusBox(h))
         }
     }
 
     /** The intro lane above the first row, capped by the leading space it is carved out of (as [EdgeSpaceDecoration]). */
     private fun introLaneHeight(parent: RecyclerView): Int {
         val h = if (parent.height > 0) parent.height else parent.measuredHeight
-        return LyricsController.introLaneHeight(LyricsController.leadingSpace(focusBox(h), parent.paddingTop), laneHeight)
+        return LyricsController.introLaneHeight(geometry().leadingSpace(focusBox(h), parent.paddingTop), laneHeight)
     }
 
     /** The interlude's own lane: below the anchor row, or above the first. */

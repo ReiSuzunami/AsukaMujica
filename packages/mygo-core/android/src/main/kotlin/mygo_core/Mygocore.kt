@@ -18,12 +18,14 @@ import mygo_core.ui.HapticBridge
 import mygo_core.ui.ImageGallerySave
 import mygo_core.ui.LyricsShareCard
 import mygo_core.ui.MyGoAmbientBackdropImpl
+import mygo_core.ui.MyGoFlowBackdropImpl
 import mygo_core.ui.MyGoArtworkFrameImpl
 import mygo_core.ui.MyGoIconImpl
 import mygo_core.ui.MyGoLoadingIndicatorImpl
 import mygo_core.ui.MyGoLyricsViewImpl
 import mygo_core.ui.MyGoPlayButtonImpl
 import mygo_core.ui.MyGoWavySeekbarImpl
+import mygo_core.ui.MyGoWindowStageImpl
 import mygo_core.ui.ThemePalette
 import mygo_core.ui.WindowPolish
 
@@ -260,10 +262,14 @@ fun makeMyGoPlayButton(events: MyGoPlayButtonEvents): MyGoPlayButton = MyGoPlayB
 
 fun makeMyGoLyricsView(events: MyGoLyricsViewEvents): MyGoLyricsView = MyGoLyricsViewImpl(events)
 
+fun makeMyGoWindowStage(events: MyGoWindowStageEvents): MyGoWindowStage = MyGoWindowStageImpl(events)
+
 fun makeMyGoLoadingIndicator(events: MyGoLoadingIndicatorEvents): MyGoLoadingIndicator = MyGoLoadingIndicatorImpl(events)
 
 fun makeMyGoIcon(events: MyGoIconEvents): MyGoIcon = MyGoIconImpl(events)
 
 fun makeMyGoAmbientBackdrop(events: MyGoAmbientBackdropEvents): MyGoAmbientBackdrop = MyGoAmbientBackdropImpl(events)
+
+fun makeMyGoFlowBackdrop(events: MyGoFlowBackdropEvents): MyGoFlowBackdrop = MyGoFlowBackdropImpl(events)
 
 fun makeMyGoArtworkFrame(events: MyGoArtworkFrameEvents): MyGoArtworkFrame = MyGoArtworkFrameImpl(events)
