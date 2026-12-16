@@ -471,3 +471,9 @@ test "PlayerStore.currentShareText builds stateless share URL without leaking pl
   player.queue = [qItem]
   expect(player.currentShareText() == "https://music.example/song/1")
 }
+
+test "playing from a lyric line starts a paused track, but not a read-only listener's" {
+  expect(stores.lineStartsPlayback(false, false))
+  expect(!stores.lineStartsPlayback(true, false))
+  expect(!stores.lineStartsPlayback(false, true))
+}

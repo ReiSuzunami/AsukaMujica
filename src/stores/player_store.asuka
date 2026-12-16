@@ -419,6 +419,8 @@ pub store PlayerStore {
   pub async fn playItem(itemId: string) -> mygo_core.CallResult = await playerPlayItem(itemId)
   pub fn togglePlayPause() { playerTogglePlayPause(playback.playing) }
   pub fn seekTo(positionMs: int) { playerSeekTo(positionMs) }
+  /// Plays from a lyric line: the seek, then, when paused, playback.
+  pub fn playFrom(positionMs: int) { playerSeekTo(positionMs); if lineStartsPlayback(playback.playing, listenReadOnly()) { playerTogglePlayPause(false) } }
   pub async fn stepQueue(delta: int, itemId: string = "") -> mygo_core.CallResult = await playerStepQueue(delta, itemId)
   pub async fn skipNext() -> mygo_core.CallResult = await playerSkipNext()
   pub async fn skipPrev() -> mygo_core.CallResult = await playerSkipPrev()

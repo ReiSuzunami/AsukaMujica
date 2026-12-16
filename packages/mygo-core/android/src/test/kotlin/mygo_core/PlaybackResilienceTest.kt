@@ -6,6 +6,7 @@ import androidx.media3.common.Player
 import mygo_core.player.CrossfadePolicy
 import mygo_core.player.MyGoMediaSessionService
 import mygo_core.player.PendingRecoveryState
+import mygo_core.player.PlaybackStatus
 import mygo_core.player.RemotePollPolicy
 import mygo_core.player.StreamRecoveryPolicy
 import mygo_core.player.resolveHydratedPosition
@@ -166,5 +167,17 @@ class PlaybackResilienceTest {
         assertEquals(C.WAKE_MODE_LOCAL, wakeModeForTrack("netease", remoteMode = true))
         assertEquals(C.WAKE_MODE_LOCAL, wakeModeForTrack("", remoteMode = false))
         assertEquals(C.WAKE_MODE_NETWORK, wakeModeForTrack("netease", remoteMode = false))
+    }
+
+    @Test
+    fun aPausedTrackIsSeekableBeforeItsAudioIsLoaded() {
+        fun can(loaded: Boolean, loading: Boolean = false, seekable: Boolean = false, ms: Long = 200_000L, listening: Boolean = false) =
+            PlaybackStatus.canSeek(loaded, loading, seekable, ms, listening)
+        assertTrue(can(loaded = false)) // the app just reopened: where play() will start
+        assertFalse(can(loaded = false, ms = 0L)) // a stream of unknown length
+        assertFalse(can(loaded = false, listening = true)) // a room's position is its host's
+        assertFalse(can(loaded = false, loading = true))
+        assertTrue(can(loaded = true, seekable = true))
+        assertFalse(can(loaded = true, seekable = false))
     }
 }

@@ -215,6 +215,9 @@ fn playerTogglePlayPause(playing: bool) {
   } catch _ {}
 }
 
+/// Whether playing from a lyric line has to start playback too (a read-only listener's is the host's to start).
+pub fn lineStartsPlayback(playing: bool, readOnly: bool) -> bool = !playing && !readOnly
+
 fn playerSeekTo(positionMs: int) {
   do { let player = try mygo_core.MyGoPlayer(); try player.seekTo(max(positionMs, 0)) } catch _ {}
 }

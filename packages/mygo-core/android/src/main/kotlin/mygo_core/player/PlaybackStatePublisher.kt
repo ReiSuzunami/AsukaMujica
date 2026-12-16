@@ -77,6 +77,13 @@ internal class PlaybackStatus {
 
     companion object {
         /**
+         * Whether a seek would land. With nothing loaded yet (the app just reopened, paused) it moves where
+         * play() will start, so a track of known length can be sought; a room's position is its host's.
+         */
+        fun canSeek(loaded: Boolean, loading: Boolean, loadedSeekable: Boolean, durationMs: Long, listening: Boolean): Boolean =
+            !loading && if (loaded) loadedSeekable else durationMs > 0L && !listening
+
+        /**
          * Returns true when an ExoPlayer `onPlayWhenReadyChanged` pause must also clear
          * [desiredPlaying] (unplugged headset / disconnected Bluetooth or permanent focus loss),
          * so an in-flight stream resolve or subsequent track step never blasts out of the speaker.
@@ -389,7 +396,9 @@ internal class PlaybackStatePublisher(private val svc: MyGoMediaSessionService) 
                     status.resumePositionMs
                 },
                 durationMs = duration,
-                canSeek = (cur != null && !loading && exo.isCurrentMediaItemSeekable) || (duration > 0L && svc.listen.canSeekDeferredSeed()),
+                canSeek = PlaybackStatus.canSeek(
+                    loaded = cur != null, loading = loading, loadedSeekable = exo.isCurrentMediaItemSeekable, durationMs = duration, listening = svc.listen.active,
+                ) || (duration > 0L && svc.listen.canSeekDeferredSeed()),
                 remoteMode = false,
             )
         }
