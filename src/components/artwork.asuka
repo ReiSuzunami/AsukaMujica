@@ -15,14 +15,20 @@ pub component Artwork(pluginId: string, url: string) {
   use app: stores.AppStore
   state local = ""
   state loadedSource = ""
+  // The source and its generation, one pass late. Switching source changes them in the same pass that
+  // empties a page's list, and a task key mixing them with `url` re-reads that row from the emptied list.
+  state sourceId = peek(pluginId)
+  state generation = peek(app.contentGeneration)
+  task(pluginId) { sourceId = pluginId }
+  task(app.contentGeneration) { generation = app.contentGeneration }
   let env = environment()
   let reqPx = int(size * env.scale)
-  let source = "{pluginId}|{url}|{app.contentGeneration}"
+  let source = "{sourceId}|{url}|{generation}"
   let path = if !resolvedPath.isEmpty() { resolvedPath }
     else if loadedSource == source && !local.isEmpty() { local }
     else if loadedSource == source && !fallbackPath.isEmpty() { fallbackPath }
     else { "" }
-  task("{pluginId}|{url}|{reqPx}|{resolvedPath}|{app.contentGeneration}") {
+  task("{sourceId}|{url}|{reqPx}|{resolvedPath}|{generation}") {
     if !resolvedPath.isEmpty() || url.isEmpty() {
       local = ""
       loadedSource = ""

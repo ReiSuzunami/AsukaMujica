@@ -1,0 +1,30 @@
+import ./src/components
+import ./src/stores
+
+struct Cover { key: string = ""; url: string = "" }
+
+// The Library's playlist list: a task empties it, then loads the next source's.
+component CoverList {
+  use app: stores.AppStore
+  state covers: [Cover] = []
+  task("{app.selectedPluginId}|{app.contentGeneration}") {
+    covers = []
+    let pid = app.selectedPluginId
+    await sleep(20ms)
+    covers = [1, 2, 3].map(i => Cover(key: "{pid}-{i}", url: "http://127.0.0.1/{pid}-{i}.png"))
+  }
+  Scroll { Column {
+    for c in covers key c.key {
+      Row { components.Artwork(app.selectedPluginId, c.url) { seedKey: c.key }; Text(c.key) }
+    }
+  } }
+}
+
+test "switching source while covers are on screen drops them without reading the emptied list" {
+  let app = stores.AppStore()
+  app.selectedPluginId = "a"
+  let ui = mount(CoverList(), provide: app)
+  await sleep(40ms); await ui.idle(); ui.expect("a-1"); ui.expect("a-3")
+  app.selectedPluginId = "b"; app.contentGeneration += 1
+  await sleep(40ms); await ui.idle(); ui.expect("b-1"); ui.expect("b-3"); ui.expectNo("a-1")
+}
