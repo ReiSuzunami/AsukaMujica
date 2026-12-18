@@ -61,6 +61,11 @@ pub component NowPlayingOverlay {
   state grabberTick = 0
   state commentTotal = 0
   state playlistPickerOpen = false
+  let addedToPlaylistMsg = tr.libraryAddedToPlaylist()
+  /// Counts adds to a playlist. The toast comes from this task, which runs once the sheet is gone:
+  /// raised while the sheet still shows, Android puts it on the sheet and it goes down with it.
+  state addedToPlaylist = 0
+  task(addedToPlaylist) { if addedToPlaylist > 0 { snackbar(addedToPlaylistMsg) } }
   task(player.trackKey()) { commentTotal = 0; playlistPickerOpen = false; shareMenuOpen = false; moreMenuOpen = false }
   // Without the static morph (compact or cramped stage) the cover <-> lyrics swap dips the stage
   // and fades it back, the same for taps, swipes and Back.
@@ -432,7 +437,7 @@ pub component NowPlayingOverlay {
     Sheet {
       open: playlistPickerOpen; detents: [.fit]; grabber: true; on dismiss { playlistPickerOpen = false }
       if playlistPickerOpen && !p.pluginId.isEmpty() && !p.trackId.isEmpty() {
-        components.AddToPlaylistSheet(p.pluginId, player.currentTrackModel()) { on close { playlistPickerOpen = false } }
+        components.AddToPlaylistSheet(p.pluginId, player.currentTrackModel()) { on close { playlistPickerOpen = false }; on added { playlistPickerOpen = false; addedToPlaylist += 1 } }
       }
     }
   }

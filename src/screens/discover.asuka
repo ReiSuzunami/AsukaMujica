@@ -203,6 +203,10 @@ component SectionList(snap: models.PluginSnapshot, sections: [models.Section]) {
   prop mixedSources = false
   prop showTrackActions = true
   state pickerTrack(snap.id): models.Track? = none
+  /// Counts adds to a playlist. The toast comes from this task, which runs once the sheet is gone:
+  /// raised while the sheet still shows, Android puts it on the sheet and it goes down with it.
+  state addedToPlaylist = 0
+  task(addedToPlaylist) { if addedToPlaylist > 0 { snackbar(addedToPlaylistMsg) } }
   state pickerPid(snap.id) = ""
   prop contentOpacity = 1.0
   prop carouselMode = false
@@ -212,6 +216,7 @@ component SectionList(snap: models.PluginSnapshot, sections: [models.Section]) {
   use player: stores.PlayerStore
   let removedMessage = tr.libraryRemovedFromPlaylist()
   let addedQueueMsg = tr.trackAddedToQueue()
+  let addedToPlaylistMsg = tr.libraryAddedToPlaylist()
   let pid = snap.id
   let bulkDisabled = player.listenActive() && (player.listenReadOnly() || (!mixedSources && snap.isRemote()))
   fn rowPid(source: string) -> string = if mixedSources && !source.isEmpty() { source } else { pid }
@@ -335,7 +340,7 @@ component SectionList(snap: models.PluginSnapshot, sections: [models.Section]) {
   }
   Sheet {
     open: pickerTrack.isSome(); detents: [.fit]; grabber: true; on dismiss { pickerTrack = none }
-    if let track = pickerTrack { components.AddToPlaylistSheet(if !pickerPid.isEmpty() { pickerPid } else { pid }, track) { on close { pickerTrack = none } } }
+    if let track = pickerTrack { components.AddToPlaylistSheet(if !pickerPid.isEmpty() { pickerPid } else { pid }, track) { on close { pickerTrack = none }; on added { pickerTrack = none; addedToPlaylist += 1 } } }
   }
 }
 component FallbackSourceRow(tabIndex: int) {

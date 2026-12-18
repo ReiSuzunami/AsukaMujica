@@ -15,7 +15,7 @@ import re
 import sys
 from pathlib import Path
 
-from uiux_toasts import toast_issues
+from uiux_toasts import closing_toast_issues, toast_issues
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -458,6 +458,12 @@ def audit_toasts(audit: Audit) -> None:
         "UX-TOAST-01",
         not issues,
         "Toasts share one style in every window and stay off a sheet's buttons" + ("" if not issues else f" ({'; '.join(issues)})"),
+    )
+    closing = closing_toast_issues(ROOT)
+    audit.check(
+        "UX-TOAST-02",
+        not closing,
+        "A toast is raised by the screen after its sheet closes, not by the closing sheet" + ("" if not closing else f" ({'; '.join(closing)})"),
     )
 
 

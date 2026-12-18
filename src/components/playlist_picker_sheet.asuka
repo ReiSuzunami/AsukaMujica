@@ -16,8 +16,9 @@ component PlaylistPickRow(name: string, index: int, count: int) {
 pub component AddToPlaylistSheet(pluginId: string, track: models.Track) {
   use app: stores.AppStore
   event close
+  /// The track is in the playlist; the screen closes the sheet and says so (a toast raised while the sheet shows goes down with it).
+  event added
   state loading = true
-  let addedMessage = tr.libraryAddedToPlaylist()
   state lists: [models.Playlist] = []
   let writable = lists.filter(p => p.mine && !p.fixed)
   state name = ""
@@ -30,7 +31,7 @@ pub component AddToPlaylistSheet(pluginId: string, track: models.Track) {
   async fn add(id: string) {
     let params: [string: json.Value] = ["id": id, "trackIds": [track.id]]
     let r = await app.callPlugin(pluginId, "addToPlaylist", json.encode(params))
-    if r.ok { snackbar(addedMessage); emit close } else { error = stores.formatError(r.code, r.message) }
+    if r.ok { emit added } else { error = stores.formatError(r.code, r.message) }
   }
   task(pluginId) { try await load() }
   Scroll {
